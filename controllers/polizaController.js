@@ -107,6 +107,117 @@ function formatearMontoPoliza(monto, moneda) {
     return `${monedaNormalizada === 'USD' ? '' : '$'}${cantidad} ${monedaNormalizada}`;
 }
 
+function obtenerMontoRecibo(recibo, poliza) {
+    if (recibo && Object.prototype.hasOwnProperty.call(recibo, 'montoRecibo')
+        && recibo.montoRecibo !== null && recibo.montoRecibo !== undefined) {
+        const montoRecibo = Number(recibo.montoRecibo);
+        return Number.isFinite(montoRecibo) && montoRecibo >= 0 ? montoRecibo : 0;
+    }
+
+    const montosAlternativos = [
+        recibo?.monto,
+        poliza?.montoCalculado,
+        poliza?.montoPagar,
+        poliza?.primerPago,
+        poliza?.montoAbono
+    ];
+    for (const montoAlternativo of montosAlternativos) {
+        if (montoAlternativo === null || montoAlternativo === undefined || montoAlternativo === '') continue;
+        const monto = Number(montoAlternativo);
+        if (Number.isFinite(monto) && monto >= 0) return monto;
+    }
+
+    const primaTotal = Number(poliza?.primaTotal);
+    if (!Number.isFinite(primaTotal) || primaTotal < 0) return 0;
+    const cantidadRecibos = obtenerNumeroRecibosPorTipo(poliza?.tipoPago, poliza?.duracionMeses);
+    return cantidadRecibos > 0 ? primaTotal / cantidadRecibos : primaTotal;
+}
+
+function obtenerMontoAlternativoRecibo(recibo, poliza) {
+    const montoPrincipal = obtenerMontoRecibo(recibo, poliza);
+    const montosAlternativos = [
+        recibo?.monto,
+        recibo?.montoCalculado,
+        poliza?.montoCalculado
+    ];
+    return montosAlternativos
+        .map(monto => monto === null || monto === undefined || monto === '' ? null : Number(monto))
+        .find(monto => Number.isFinite(monto) && monto >= 0 && Math.abs(monto - montoPrincipal) > 0.01) ?? null;
+}
+
+function crearResumenCobranzaDashboard(polizas, fechaActual = new Date()) {
+    const hoy = new Date(fechaActual);
+    hoy.setHours(0, 0, 0, 0);
+    const limiteGracia = new Date(hoy);
+    limiteGracia.setDate(limiteGracia.getDate() + 7);
+    const inicioMes = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
+    const finMes = new Date(hoy.getFullYear(), hoy.getMonth() + 1, 0);
+    const crearIndicador = () => ({ recibos: 0, montoMXN: 0, montoUSD: 0 });
+    const resumen = {
+        totalPendiente: crearIndicador(),
+        vencidos: crearIndicador(),
+        gracia7Dias: crearIndicador(),
+        mesActual: crearIndicador()
+    };
+    const sumar = (indicador, monto, moneda) => {
+        indicador.recibos += 1;
+        if (moneda === 'USD') indicador.montoUSD += monto;
+        else indicador.montoMXN += monto;
+    };
+    const normalizarFecha = valor => {
+        if (!valor) return null;
+        const fecha = new Date(valor);
+        if (Number.isNaN(fecha.getTime())) return null;
+        fecha.setHours(0, 0, 0, 0);
+        return fecha;
+    };
+
+    for (const poliza of polizas) {
+        if (poliza.estado !== 'Activa' || poliza.estadoPago === 'pagado_completo') continue;
+        const moneda = poliza.moneda === 'USD' ? 'USD' : 'MXN';
+        const recibos = [
+            ...(Array.isArray(poliza.recibos) ? poliza.recibos : []),
+            ...(Array.isArray(poliza.endosos) ? poliza.endosos : [])
+        ];
+        const pendientes = recibos.length
+            ? recibos.filter(recibo => ['pendiente', 'atrasado'].includes(
+                String(recibo.estadoRecibo || recibo.estado || '').toLowerCase()
+            ))
+            : poliza.proximoPago
+                ? [{
+                    estadoRecibo: 'pendiente',
+                    fechaVencimientoRecibo: poliza.proximoPago,
+                    montoRecibo: Number(poliza.saldoRestante) > 0
+                        ? Number(poliza.saldoRestante)
+                        : undefined
+                }]
+                : [];
+
+        for (const recibo of pendientes) {
+            const monto = obtenerMontoRecibo(recibo, poliza);
+            sumar(resumen.totalPendiente, monto, moneda);
+            const vencimiento = normalizarFecha(
+                recibo.fechaVencimientoRecibo || recibo.fechaVencimiento || poliza.proximoPago
+            );
+            const finGracia = normalizarFecha(obtenerFechaFinGraciaRecibo(recibo, poliza.proximoPago));
+            if (vencimiento && vencimiento < hoy) sumar(resumen.vencidos, monto, moneda);
+            if (finGracia && finGracia >= hoy && finGracia <= limiteGracia) {
+                sumar(resumen.gracia7Dias, monto, moneda);
+            }
+            if (vencimiento && vencimiento >= hoy
+                && vencimiento >= inicioMes && vencimiento <= finMes) {
+                sumar(resumen.mesActual, monto, moneda);
+            }
+        }
+    }
+
+    for (const indicador of Object.values(resumen)) {
+        indicador.montoMXN = financialCalculator.roundMoney(indicador.montoMXN);
+        indicador.montoUSD = financialCalculator.roundMoney(indicador.montoUSD);
+    }
+    return resumen;
+}
+
 function construirCorreoCobranza({
     cliente,
     mensaje,
@@ -232,6 +343,8 @@ function sumarMesesSeguro(fechaBaseStr, mesesASumar) {
 function calcularProximoPago(fechaBase, tipoPago) {
     const proximoPago = new Date(fechaBase);
     switch (tipoPago) {
+        case 'contado':
+            return proximoPago;
         case 'mensual':
             proximoPago.setMonth(proximoPago.getMonth() + 1);
             break;
@@ -331,6 +444,149 @@ const calcularMontosRecibos = ({
 const validarImportesRecibos = (recibos, primaTotal) => {
     return financialCalculator.validarImportesRecibos(recibos, primaTotal);
 };
+
+function analizarImportesRecibosP1(recibos, primaTotal) {
+    const primaTotalNumero = Number(primaTotal);
+    const primaTotalCentavos = Number.isFinite(primaTotalNumero)
+        ? Math.round(primaTotalNumero * 100)
+        : 0;
+    const detalleRecibos = (Array.isArray(recibos) ? recibos : []).map((recibo, indice) => {
+        const monto = Number(recibo?.montoRecibo);
+        return {
+            numeroRecibo: recibo?.numeroRecibo || `Recibo ${indice + 1}`,
+            montoRecibo: Number.isFinite(monto) ? Number(monto.toFixed(2)) : null,
+            montoValido: Number.isFinite(monto) && monto >= 0,
+            requiereRevision: Number.isFinite(monto) && monto >= 0 && monto <= 0.01
+        };
+    });
+    const recibosInvalidos = detalleRecibos.filter(recibo => recibo.requiereRevision);
+    const sumaCentavos = detalleRecibos.reduce((total, recibo) =>
+        total + (recibo.montoValido ? Math.round(recibo.montoRecibo * 100) : 0), 0);
+    const diferenciaCentavos = sumaCentavos - primaTotalCentavos;
+    const tieneRecibos = detalleRecibos.length > 0;
+    const requiereConfirmacion = tieneRecibos && (
+        recibosInvalidos.length > 0
+        || (primaTotalCentavos > 0 && Math.abs(diferenciaCentavos) > 500)
+    );
+
+    return {
+        requiereConfirmacion,
+        primaTotal: primaTotalCentavos / 100,
+        sumaRecibos: sumaCentavos / 100,
+        diferencia: diferenciaCentavos / 100,
+        diferenciaAbsoluta: Math.abs(diferenciaCentavos) / 100,
+        recibosInvalidos,
+        recibos: detalleRecibos
+    };
+}
+
+function validarImportesRecibosConConfirmacion(res, recibos, primaTotal, confirmado = false) {
+    const analisis = analizarImportesRecibosP1(recibos, primaTotal);
+    const montosNoValidos = analisis.recibos.filter(recibo => !recibo.montoValido);
+    if (montosNoValidos.length) {
+        res.status(400).json({
+            success: false,
+            code: 'RECIBOS_IMPORTES_INVALIDOS',
+            error: 'Los montos de recibo deben ser números válidos mayores o iguales a cero.',
+            analisis
+        });
+        return true;
+    }
+
+    if (analisis.requiereConfirmacion && confirmado !== true) {
+        res.status(409).json({
+            success: false,
+            code: 'MONTOS_RECIBOS_INCOHERENTES',
+            error: 'Confirma que deseas guardar recibos en cero o una diferencia mayor a $5.00 contra la prima total.',
+            analisis
+        });
+        return true;
+    }
+
+    const errorImportes = validarImportesRecibos(recibos, primaTotal);
+    if (errorImportes && !(analisis.requiereConfirmacion && confirmado === true)) {
+        res.status(400).json({ success: false, error: errorImportes, analisis });
+        return true;
+    }
+    return false;
+}
+
+const VALORES_IDENTIFICADOR_VEHICULO_GENERICO = new Set([
+    'NA',
+    'TRAMITE',
+    'SINPLACAS',
+    'SN'
+]);
+
+function normalizarIdentificadorVehiculo(valor) {
+    const normalizado = String(valor ?? '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '');
+    return normalizado && !VALORES_IDENTIFICADOR_VEHICULO_GENERICO.has(normalizado)
+        ? normalizado
+        : '';
+}
+
+function crearRegexIdentificadorVehiculo(normalizado) {
+    return new RegExp(`^[^A-Z0-9]*${normalizado.split('').join('[^A-Z0-9]*')}[^A-Z0-9]*$`, 'i');
+}
+
+function obtenerCoincidenciasIdentificadoresVehiculo(poliza, serie, placas) {
+    const seriesExistentes = [
+        poliza.numeroSerie,
+        ...(poliza.unidadesFlotilla || []).map(unidad => unidad.serie)
+    ].map(normalizarIdentificadorVehiculo).filter(Boolean);
+    const placasExistentes = [
+        poliza.placas,
+        ...(poliza.unidadesFlotilla || []).map(unidad => unidad.placas)
+    ].map(normalizarIdentificadorVehiculo).filter(Boolean);
+    const coincidencias = [];
+    if (serie && seriesExistentes.includes(serie)) coincidencias.push('Serie (VIN)');
+    if (placas && placasExistentes.includes(placas)) coincidencias.push('Placas');
+    return coincidencias;
+}
+
+function reestructurarRecibosPorPrimerMonto(recibos, primaTotal, montoPrimerRecibo) {
+    if (!Array.isArray(recibos) || !recibos.length || !Number.isFinite(Number(montoPrimerRecibo))) {
+        return recibos;
+    }
+    const recibosResultado = recibos.map(recibo =>
+        recibo?.toObject ? recibo.toObject() : { ...recibo }
+    );
+    const primero = recibosResultado[0];
+    const estadoPrimero = String(primero.estadoRecibo || primero.estado || '').toLowerCase();
+    if (!['pendiente', 'atrasado'].includes(estadoPrimero)) return recibosResultado;
+
+    const primerMontoCentavos = Math.round(Number(montoPrimerRecibo) * 100);
+    primero.montoRecibo = primerMontoCentavos / 100;
+    const recibosRestantesPendientes = recibosResultado
+        .slice(1)
+        .map((recibo, indice) => ({ recibo, indice: indice + 1 }))
+        .filter(({ recibo }) =>
+            ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || recibo.estado || '').toLowerCase())
+        );
+    if (!recibosRestantesPendientes.length) return recibosResultado;
+
+    const montoBloqueadoCentavos = recibosResultado
+        .slice(1)
+        .filter(recibo => !['pendiente', 'atrasado'].includes(
+            String(recibo.estadoRecibo || recibo.estado || '').toLowerCase()
+        ))
+        .reduce((total, recibo) => total + Math.round((Number(recibo.montoRecibo) || 0) * 100), 0);
+    const totalCentavos = Math.round((Number(primaTotal) || 0) * 100);
+    const saldoCentavos = Math.max(0, totalCentavos - primerMontoCentavos - montoBloqueadoCentavos);
+    const montoBaseCentavos = Math.floor(saldoCentavos / recibosRestantesPendientes.length);
+    let centavosRestantes = saldoCentavos - montoBaseCentavos * recibosRestantesPendientes.length;
+
+    recibosRestantesPendientes.forEach(({ recibo }) => {
+        const montoCentavos = montoBaseCentavos + (centavosRestantes > 0 ? 1 : 0);
+        if (centavosRestantes > 0) centavosRestantes -= 1;
+        recibo.montoRecibo = montoCentavos / 100;
+    });
+    return recibosResultado;
+}
 
 const generarCalendarioRecibos = (primaTotal, fechaInicio, tipoPago, primerPago, montoAbono, opciones = {}) => {
     const recibos = [];
@@ -639,8 +895,19 @@ async function vincularOCrearCliente({
 }
 
 const crearPoliza = async (req, res) => {
+    let nuevaPoliza;
+    let polizaAnteriorRenovada = null;
+    let estadoAnteriorPolizaAnterior;
+    let yaRenovadaAnterior;
     try {
         const { numeroPoliza, cliente, clienteEmail, clienteTelefono, numeroSerie, descripcionVehiculo, vehiculo, placas, motor, tipoPago, conductoPago, duracionMeses: duracionMesesSolicitada, tipoSeguro, tipoPoliza, aseguradora, fechas, primaTotal, moneda, primaNeta, otrosServiciosContratados: otrosServiciosSolicitados, gastosExpedicion, recargoPagoFraccionado, iva, emisionEnPrimerPago, documentoDriveId, inciso, paquete, montoAbono, primerPago, diasAnticipacionAviso, clienteId, asesorId, estado } = req.body;
+        if (String(clienteTelefono || '').replace(/\D/g, '').length < 10) {
+            return res.status(400).json({ success: false, error: 'El teléfono del cliente debe contener al menos 10 dígitos.' });
+        }
+        const duplicateAction = req.body.duplicateAction || null;
+        if (duplicateAction && !['independent', 'renewal'].includes(duplicateAction)) {
+            return res.status(400).json({ success: false, error: 'La acción para resolver duplicados no es válida.' });
+        }
         const cargoAutomatico = validarCamposCargoAutomatico(req.body);
         if (cargoAutomatico.error) {
             return res.status(400).json({ error: cargoAutomatico.error });
@@ -670,7 +937,8 @@ const crearPoliza = async (req, res) => {
         // Respetar la empresa seleccionada por el tenant filter, si existe.
         const empresaId = req.tenantFilter?.empresaId || req.user.empresaId;
 
-        const filtroTenant = req.tenantFilter || {};
+        const filtroTenant = { ...(req.tenantFilter || {}), empresaId };
+        const numeroSerieIngresado = numeroSerie || req.body.serie || '';
         const numeroPolizaNormalizado = typeof numeroPoliza === 'string'
             ? numeroPoliza.trim()
             : numeroPoliza;
@@ -708,10 +976,137 @@ const crearPoliza = async (req, res) => {
             });
         }
 
+        const serieNormalizada = normalizarIdentificadorVehiculo(numeroSerieIngresado);
+        const placasNormalizadas = normalizarIdentificadorVehiculo(placas);
+        const condicionesIdentificador = [];
+        if (serieNormalizada) {
+            const serieRegex = crearRegexIdentificadorVehiculo(serieNormalizada);
+            condicionesIdentificador.push(
+                { numeroSerie: serieRegex },
+                { 'unidadesFlotilla.serie': serieRegex }
+            );
+        }
+        if (placasNormalizadas) {
+            const placasRegex = crearRegexIdentificadorVehiculo(placasNormalizadas);
+            condicionesIdentificador.push(
+                { placas: placasRegex },
+                { 'unidadesFlotilla.placas': placasRegex }
+            );
+        }
+
+        let coincidenciasVehiculo = [];
+        if (duplicateAction !== 'independent' && condicionesIdentificador.length) {
+            const polizasCoincidentes = await Poliza.find({
+                ...filtroTenant,
+                $and: [
+                    {
+                        $or: [
+                            { deletedAt: { $ne: null } },
+                            {
+                                deletedAt: null,
+                                estado: { $in: ['Activa', 'Por Vencer', 'Vencida', 'PendienteRenovacion'] }
+                            }
+                        ]
+                    },
+                    { $or: condicionesIdentificador }
+                ]
+            })
+                .select('_id numeroPoliza cliente aseguradora fechas estado yaRenovada deletedAt numeroSerie placas unidadesFlotilla.serie unidadesFlotilla.placas')
+                .limit(25)
+                .lean();
+
+            coincidenciasVehiculo = polizasCoincidentes.map(poliza => ({
+                _id: poliza._id,
+                numeroPoliza: poliza.numeroPoliza,
+                cliente: poliza.cliente,
+                aseguradora: poliza.aseguradora,
+                fechas: poliza.fechas,
+                estado: poliza.estado,
+                yaRenovada: poliza.yaRenovada === true,
+                deletedAt: poliza.deletedAt || null,
+                identificadoresCoincidentes: obtenerCoincidenciasIdentificadoresVehiculo(
+                    poliza,
+                    serieNormalizada,
+                    placasNormalizadas
+                )
+            })).filter(poliza => poliza.identificadoresCoincidentes.length > 0);
+        }
+
+        if (duplicateAction === 'renewal') {
+            const polizaAnteriorId = String(req.body.polizaAnteriorId || '');
+            const coincidenciaSeleccionada = coincidenciasVehiculo.find(poliza =>
+                String(poliza._id) === polizaAnteriorId && !poliza.deletedAt
+            );
+            if (!coincidenciaSeleccionada) {
+                return res.status(409).json({
+                    success: false,
+                    code: 'POLIZA_VEHICULO_DUPLICADA_CAMBIO',
+                    error: 'La póliza seleccionada ya no está disponible para vincular la renovación.'
+                });
+            }
+            polizaAnteriorRenovada = await Poliza.findOne({
+                _id: coincidenciaSeleccionada._id,
+                ...filtroTenant,
+                deletedAt: null
+            });
+            if (!polizaAnteriorRenovada) {
+                return res.status(409).json({
+                    success: false,
+                    code: 'POLIZA_VEHICULO_DUPLICADA_CAMBIO',
+                    error: 'La póliza anterior ya no está disponible para vincular la renovación.'
+                });
+            }
+            estadoAnteriorPolizaAnterior = polizaAnteriorRenovada.estado;
+            yaRenovadaAnterior = polizaAnteriorRenovada.yaRenovada;
+        } else if (coincidenciasVehiculo.length > 0) {
+            return res.status(409).json({
+                success: false,
+                code: 'POLIZA_VEHICULO_DUPLICADA',
+                error: 'Se encontraron pólizas con la misma serie o placas.',
+                coincidencias: coincidenciasVehiculo
+            });
+        }
+
         // Si no se especifica asesorId, asignar automáticamente el del usuario que crea la póliza
         const asesorIdFinal = asesorId || (req.user._id || req.user.id);
         const fechasNormalizadas = normalizarFechasPoliza(fechas);
         const tipoPagoFinal = tipoPago || 'anual';
+        let recibosIniciales = [];
+        if (tipoPagoFinal !== 'anual'
+            || duracionMeses > 12
+            || (req.body.montoPrimerReciboManual !== undefined
+                && req.body.montoPrimerReciboManual !== null)) {
+            recibosIniciales = generarCalendarioRecibos(
+                primaTotal,
+                fechasNormalizadas.inicio,
+                tipoPagoFinal,
+                primerPago,
+                montoAbono,
+                {
+                    duracionMeses,
+                    primaNeta: Number(primaNeta) || 0,
+                    otrosServiciosContratados,
+                    gastosExpedicion: Number(gastosExpedicion) || 0,
+                    emisionEnPrimerPago: emisionEnPrimerPago === true
+                }
+            );
+            if (req.body.montoPrimerReciboManual !== undefined
+                && req.body.montoPrimerReciboManual !== null) {
+                recibosIniciales = reestructurarRecibosPorPrimerMonto(
+                    recibosIniciales,
+                    primaTotal,
+                    Number(req.body.montoPrimerReciboManual)
+                );
+            }
+            if (validarImportesRecibosConConfirmacion(
+                res,
+                recibosIniciales,
+                Number(primaTotal) || 0,
+                req.body.confirmarMontosIncoherentes === true
+            )) {
+                return;
+            }
+        }
 
         const clienteVinculado = await vincularOCrearCliente({
             empresaId,
@@ -730,14 +1125,15 @@ const crearPoliza = async (req, res) => {
             }
         }
 
-        const nuevaPoliza = new Poliza({
+        nuevaPoliza = new Poliza({
             empresaId,
             asesorId: asesorIdFinal,
+            polizaAnteriorId: polizaAnteriorRenovada?._id || null,
             numeroPoliza,
             cliente: clienteVinculado.nombre || cliente,
             clienteEmail: clienteVinculado.email || clienteEmail || '',
             clienteTelefono: clienteVinculado.telefono || clienteTelefono || '',
-            numeroSerie: numeroSerie || '',
+            numeroSerie: numeroSerieIngresado,
             descripcionVehiculo: descripcionVehiculo || '',
             vehiculo: vehiculo || '',
             placas: placas || '',
@@ -754,6 +1150,7 @@ const crearPoliza = async (req, res) => {
             aseguradora,
             fechas: fechasNormalizadas,
             primaTotal,
+            recibos: recibosIniciales,
             moneda,
             primaNeta: Number(primaNeta) || 0,
             otrosServiciosContratados: Number(otrosServiciosContratados) || 0,
@@ -773,26 +1170,6 @@ const crearPoliza = async (req, res) => {
             ...(estado !== undefined ? { estado } : {})
         });
 
-        if (tipoPagoFinal !== 'anual' || duracionMeses > 12) {
-            nuevaPoliza.recibos = generarCalendarioRecibos(
-                nuevaPoliza.primaTotal,
-                fechasNormalizadas.inicio,
-                tipoPagoFinal,
-                nuevaPoliza.primerPago || primerPago,
-                nuevaPoliza.montoAbono || montoAbono,
-                {
-                    duracionMeses,
-                    primaNeta: nuevaPoliza.primaNeta,
-                    otrosServiciosContratados: nuevaPoliza.otrosServiciosContratados,
-                    gastosExpedicion: nuevaPoliza.gastosExpedicion,
-                    emisionEnPrimerPago: nuevaPoliza.emisionEnPrimerPago
-                }
-            );
-            const errorImportes = validarImportesRecibos(nuevaPoliza.recibos, nuevaPoliza.primaTotal);
-            if (errorImportes) {
-                return res.status(400).json({ error: errorImportes });
-            }
-        }
         if (nuevaPoliza.recibos.length > 0) {
             const primerPendiente = nuevaPoliza.recibos.find(recibo =>
                 recibo.estadoRecibo?.toLowerCase() === 'pendiente'
@@ -803,8 +1180,50 @@ const crearPoliza = async (req, res) => {
         }
 
         const polizaGuardada = await nuevaPoliza.save();
+        if (polizaAnteriorRenovada) {
+            const vencimientoAnterior = polizaAnteriorRenovada.fechas?.vencimiento
+                ? new Date(polizaAnteriorRenovada.fechas.vencimiento)
+                : null;
+            polizaAnteriorRenovada.yaRenovada = true;
+            polizaAnteriorRenovada.estado = vencimientoAnterior
+                && !Number.isNaN(vencimientoAnterior.getTime())
+                && vencimientoAnterior > new Date()
+                ? 'Activa'
+                : 'Renovada';
+            try {
+                await polizaAnteriorRenovada.save();
+            } catch (error) {
+                try {
+                    await Poliza.deleteOne({ _id: polizaGuardada._id, ...filtroTenant });
+                } catch (cleanupError) {
+                    console.error('[crearPoliza] No se pudo revertir la nueva póliza tras fallar el relevo:', cleanupError);
+                }
+                polizaAnteriorRenovada.estado = estadoAnteriorPolizaAnterior;
+                polizaAnteriorRenovada.yaRenovada = yaRenovadaAnterior;
+                try {
+                    await polizaAnteriorRenovada.save();
+                } catch (restoreError) {
+                    console.error('[crearPoliza] No se pudo restaurar el estado anterior tras fallar el relevo:', restoreError);
+                }
+                throw error;
+            }
+            return res.status(201).json({
+                success: true,
+                poliza: polizaGuardada,
+                polizaAnterior: {
+                    _id: polizaAnteriorRenovada._id,
+                    numeroPoliza: polizaAnteriorRenovada.numeroPoliza,
+                    estado: polizaAnteriorRenovada.estado,
+                    yaRenovada: polizaAnteriorRenovada.yaRenovada
+                }
+            });
+        }
         res.status(201).json(polizaGuardada);
     } catch (error) {
+        if (polizaAnteriorRenovada) {
+            polizaAnteriorRenovada.estado = estadoAnteriorPolizaAnterior;
+            polizaAnteriorRenovada.yaRenovada = yaRenovadaAnterior;
+        }
         console.error('Error al crear póliza:', error);
         res.status(500).json({ error: 'Error al crear la póliza', details: error.message });
     }
@@ -1620,9 +2039,25 @@ const actualizarPoliza = async (req, res) => {
         if (cargoAutomatico.error) {
             return res.status(400).json({ error: cargoAutomatico.error });
         }
+        if (Object.prototype.hasOwnProperty.call(req.body, 'clienteTelefono')
+            && String(req.body.clienteTelefono || '').replace(/\D/g, '').length < 10) {
+            return res.status(400).json({ error: 'El teléfono del cliente debe contener al menos 10 dígitos.' });
+        }
         const forzarRecalculo = req.body.forzarRecalculo === true;
         const datosActualizacion = { ...req.body };
         Object.assign(datosActualizacion, cargoAutomatico.campos);
+        const reciboPrimerSolicitado = Array.isArray(req.body.recibos) ? req.body.recibos[0] : null;
+        const montoPrimerSolicitadoRaw = req.body.montoPrimerReciboManual
+            ?? reciboPrimerSolicitado?.montoRecibo;
+        const montoPrimerReciboSolicitado = montoPrimerSolicitadoRaw === ''
+            || montoPrimerSolicitadoRaw === null
+            || montoPrimerSolicitadoRaw === undefined
+            ? null
+            : Number(montoPrimerSolicitadoRaw);
+        const montoPrimerReciboActual = Number(polizaExistente.recibos?.[0]?.montoRecibo);
+        const montoPrimerReciboCambio = Number.isFinite(montoPrimerReciboSolicitado)
+            && (!Number.isFinite(montoPrimerReciboActual)
+                || Math.round(montoPrimerReciboSolicitado * 100) !== Math.round(montoPrimerReciboActual * 100));
         const { esCargoAutomatico, datosTarjeta } = req.body;
         const tieneFlagCargoAutomatico = Object.prototype.hasOwnProperty.call(req.body, 'esCargoAutomatico');
         const esCargoAutomaticoFinal = tieneFlagCargoAutomatico
@@ -1638,6 +2073,10 @@ const actualizarPoliza = async (req, res) => {
         datosActualizacion.datosTarjeta = tarjetaFinal;
         delete datosActualizacion.forzarRecalculo;
         delete datosActualizacion.recalcularRecibos;
+        delete datosActualizacion.confirmarMontosIncoherentes;
+        delete datosActualizacion.montoPrimerReciboManual;
+        delete datosActualizacion.duplicateAction;
+        delete datosActualizacion.polizaAnteriorId;
         if (datosActualizacion.estado !== undefined && !ESTADOS_POLIZA_VALIDOS.includes(datosActualizacion.estado)) {
             return res.status(400).json({ error: 'El estado de póliza no es válido.' });
         }
@@ -1710,6 +2149,7 @@ const actualizarPoliza = async (req, res) => {
             || duracionMesesCambio
             || cambioImportePlan
             || cambioEmisionEnPrimerPago
+            || montoPrimerReciboCambio
             || req.body.recalcularRecibos === true
             || forzarRecalculo
         );
@@ -1727,6 +2167,59 @@ const actualizarPoliza = async (req, res) => {
                 datosActualizacion.proximoPago = proximoPago;
             } else if (vencimiento && polizaExistente.proximoPago && polizaExistente.proximoPago > vencimiento) {
                 datosActualizacion.proximoPago = vencimiento;
+            }
+        }
+
+        if (planRecibosCambio) {
+            const primaTotal = Number(datosActualizacion.primaTotal ?? polizaExistente.primaTotal) || 0;
+            const primerPago = Number(datosActualizacion.primerPago ?? polizaExistente.primerPago) || 0;
+            const montoAbono = Number(datosActualizacion.montoAbono ?? polizaExistente.montoAbono) || 0;
+            const tipoPago = datosActualizacion.tipoPago || polizaExistente.tipoPago || 'anual';
+            const duracionMeses = datosActualizacion.duracionMeses ?? duracionMesesActual;
+            const fechaInicio = datosActualizacion.fechas?.inicio || polizaExistente.fechas?.inicio;
+            datosActualizacion.recibos = regenerarRecibosPendientes({
+                recibosActuales: polizaExistente.recibos || [],
+                primaTotal,
+                fechaInicio,
+                tipoPago,
+                duracionMeses,
+                primerPago,
+                montoAbono,
+                primaNeta: datosActualizacion.primaNeta ?? polizaExistente.primaNeta,
+                otrosServiciosContratados: datosActualizacion.otrosServiciosContratados ?? polizaExistente.otrosServiciosContratados,
+                gastosExpedicion: datosActualizacion.gastosExpedicion ?? polizaExistente.gastosExpedicion,
+                emisionEnPrimerPago: datosActualizacion.emisionEnPrimerPago ?? polizaExistente.emisionEnPrimerPago,
+                forzarRecalculo
+            });
+            if (montoPrimerReciboCambio) {
+                datosActualizacion.recibos = reestructurarRecibosPorPrimerMonto(
+                    datosActualizacion.recibos,
+                    primaTotal,
+                    montoPrimerReciboSolicitado
+                );
+            }
+            if (validarImportesRecibosConConfirmacion(
+                res,
+                datosActualizacion.recibos,
+                primaTotal,
+                req.body.confirmarMontosIncoherentes === true
+            )) {
+                return;
+            }
+            const recibosPendientes = datosActualizacion.recibos.filter(recibo => !esReciboPagado(recibo));
+            datosActualizacion.saldoRestante = Number(recibosPendientes
+                .reduce((total, recibo) => total + (Number(recibo.montoRecibo) || 0), 0)
+                .toFixed(2));
+            datosActualizacion.estadoPago = datosActualizacion.saldoRestante === 0 ? 'pagado_completo' : 'al_corriente';
+            datosActualizacion.proximoPago = recibosPendientes[0]?.fechaVencimientoRecibo || null;
+        } else if (Array.isArray(datosActualizacion.recibos)) {
+            if (validarImportesRecibosConConfirmacion(
+                res,
+                datosActualizacion.recibos,
+                Number(datosActualizacion.primaTotal ?? polizaExistente.primaTotal) || 0,
+                req.body.confirmarMontosIncoherentes === true
+            )) {
+                return;
             }
         }
 
@@ -1757,39 +2250,6 @@ const actualizarPoliza = async (req, res) => {
                     ? (clienteVinculado.telefono || datosActualizacion.clienteTelefono)
                     : (clienteVinculado.telefono || polizaExistente.clienteTelefono || '');
             }
-        }
-
-        if (planRecibosCambio) {
-            const primaTotal = Number(datosActualizacion.primaTotal ?? polizaExistente.primaTotal) || 0;
-            const primerPago = Number(datosActualizacion.primerPago ?? polizaExistente.primerPago) || 0;
-            const montoAbono = Number(datosActualizacion.montoAbono ?? polizaExistente.montoAbono) || 0;
-            const tipoPago = datosActualizacion.tipoPago || polizaExistente.tipoPago || 'anual';
-            const duracionMeses = datosActualizacion.duracionMeses ?? duracionMesesActual;
-            const fechaInicio = datosActualizacion.fechas?.inicio || polizaExistente.fechas?.inicio;
-            datosActualizacion.recibos = regenerarRecibosPendientes({
-                recibosActuales: polizaExistente.recibos || [],
-                primaTotal,
-                fechaInicio,
-                tipoPago,
-                duracionMeses,
-                primerPago,
-                montoAbono,
-                primaNeta: datosActualizacion.primaNeta ?? polizaExistente.primaNeta,
-                otrosServiciosContratados: datosActualizacion.otrosServiciosContratados ?? polizaExistente.otrosServiciosContratados,
-                gastosExpedicion: datosActualizacion.gastosExpedicion ?? polizaExistente.gastosExpedicion,
-                emisionEnPrimerPago: datosActualizacion.emisionEnPrimerPago ?? polizaExistente.emisionEnPrimerPago,
-                forzarRecalculo
-            });
-            const errorImportes = validarImportesRecibos(datosActualizacion.recibos, primaTotal);
-            if (errorImportes) {
-                return res.status(400).json({ error: errorImportes });
-            }
-            const recibosPendientes = datosActualizacion.recibos.filter(recibo => !esReciboPagado(recibo));
-            datosActualizacion.saldoRestante = Number(recibosPendientes
-                .reduce((total, recibo) => total + (Number(recibo.montoRecibo) || 0), 0)
-                .toFixed(2));
-            datosActualizacion.estadoPago = datosActualizacion.saldoRestante === 0 ? 'pagado_completo' : 'al_corriente';
-            datosActualizacion.proximoPago = recibosPendientes[0]?.fechaVencimientoRecibo || null;
         }
 
         polizaExistente.set(datosActualizacion);
@@ -1849,9 +2309,21 @@ const recalcularRecibos = async (req, res) => {
             gastosExpedicion: req.body.gastosExpedicion ?? poliza.gastosExpedicion,
             emisionEnPrimerPago
         });
-        const errorImportes = validarImportesRecibos(poliza.recibos, primaTotal);
-        if (errorImportes) {
-            return res.status(400).json({ error: errorImportes });
+        if (req.body.montoPrimerReciboManual !== undefined
+            && req.body.montoPrimerReciboManual !== null) {
+            poliza.recibos = reestructurarRecibosPorPrimerMonto(
+                poliza.recibos,
+                primaTotal,
+                Number(req.body.montoPrimerReciboManual)
+            );
+        }
+        if (validarImportesRecibosConConfirmacion(
+            res,
+            poliza.recibos,
+            primaTotal,
+            req.body.confirmarMontosIncoherentes === true
+        )) {
+            return;
         }
 
         poliza.primaTotal = primaTotal;
@@ -2289,7 +2761,7 @@ const calcularVistaPreviaPoliza = async (req, res) => {
         const otrosServicios = Number(body.otrosServicios ?? body.otrosServiciosContratados) || 0;
         const ivaPct = body.ivaPct === undefined ? 16 : Number(body.ivaPct);
         const duracionMeses = normalizarDuracionMeses(body.duracionMeses);
-        const tiposPagoPermitidos = new Set(['anual', 'semestral', 'trimestral', 'mensual']);
+        const tiposPagoPermitidos = new Set(['anual', 'semestral', 'trimestral', 'mensual', 'contado']);
         if (!Number.isFinite(primaTotal) || primaTotal <= 0
             || !Number.isFinite(primaNeta) || primaNeta < 0
             || !Number.isFinite(derechoEmision) || derechoEmision < 0
@@ -2330,10 +2802,11 @@ const calcularVistaPreviaPoliza = async (req, res) => {
                 || body.emisionEnPrimerPago === true,
             forzarRecalculo: body.forzarRecalculo === true
         });
-        const errorImportes = validarImportesRecibos(recibos, primaTotal);
-        if (errorImportes) {
-            return res.status(400).json({ success: false, error: errorImportes });
-        }
+        const recibosPrevisualizados = body.montoPrimerReciboManual !== undefined
+            && body.montoPrimerReciboManual !== null
+            ? reestructurarRecibosPorPrimerMonto(recibos, primaTotal, Number(body.montoPrimerReciboManual))
+            : recibos;
+        const analisisImportes = analizarImportesRecibosP1(recibosPrevisualizados, primaTotal);
         const resumenFinanciero = {
             primaNeta,
             otrosServiciosContratados: otrosServicios,
@@ -2357,7 +2830,8 @@ const calcularVistaPreviaPoliza = async (req, res) => {
         return res.json({
             success: true,
             desglose,
-            recibos,
+            recibos: recibosPrevisualizados,
+            analisisImportes,
             sumaPagados,
             saldoRestante,
             cuotasPendientes,
@@ -2400,7 +2874,9 @@ const obtenerMetricasSeguros = async (req, res) => {
             if (asesorId) filtroBase.asesorId = asesorId;
         }
 
-        const polizas = await Poliza.find(filtroBase).lean();
+        const polizas = await Poliza.find(filtroBase)
+            .select('numeroPoliza cliente aseguradora estado fechas yaRenovada fechaLimiteRenovacion diasGracia recibos endosos pagos proximoPago estadoPago tipoPago primaTotal primerPago montoAbono saldoRestante moneda asesorId asesorNombre')
+            .lean();
         const filtroEmisiones = { ...filtroTenant, deletedAt: null };
         if (!esAdmin) {
             const asesorId = usuario._id || usuario.id;
@@ -2535,7 +3011,8 @@ const obtenerMetricasSeguros = async (req, res) => {
             proyeccionCobranzaMes: proyeccionCobranza,
             proyeccionCobranzaMXN,
             proyeccionCobranzaUSD,
-            renovacionesUrgentes
+            renovacionesUrgentes,
+            cobranzaResumen: crearResumenCobranzaDashboard(polizasFormateadas)
         };
 
         const filtro = req.query.filtroTiempo || 'mensual';
@@ -2550,7 +3027,7 @@ const obtenerMetricasSeguros = async (req, res) => {
         const pendiente = Array(labels.length).fill(0);
         const polizasMes = Array(labels.length).fill(0);
         const polizasPorPeriodoAsesor = {};
-        const numeroPagosPorTipo = { mensual: 12, trimestral: 4, semestral: 2, anual: 1 };
+        const numeroPagosPorTipo = { mensual: 12, trimestral: 4, semestral: 2, anual: 1, contado: 1 };
         const obtenerIndicePeriodo = fecha => {
             if (!fecha || Number.isNaN(fecha.getTime())) return -1;
             if (filtro === 'mensual') {
@@ -3055,21 +3532,37 @@ const obtenerEventosAgenda = async (req, res) => {
 
                 // Bucle para generar pagos recurrentes
                 // Condición ESTRICTAMENTE MENOR (<) para no generar pago en fecha de vencimiento
-                while (fechaIterada < fechaLimite && index < 100) { // Límite de seguridad: 100 iteraciones
+                const limiteEventos = String(poliza.tipoPago).toLowerCase() === 'contado' ? 1 : 100;
+                while (fechaIterada < fechaLimite && index < limiteEventos) { // Límite de seguridad: 100 iteraciones
                     // Determinar monto del pago según si es el primer pago o subsecuente
-                    let montoPago = montoFraccionado; // fallback por defecto
+                    let montoPagoCalculado = montoFraccionado;
                     
                     if (index === 0) {
                         // Primer pago: usar campo primerPago si existe y es mayor a 0
                         if (poliza.primerPago && poliza.primerPago > 0) {
-                            montoPago = poliza.primerPago;
+                            montoPagoCalculado = poliza.primerPago;
                         }
                     } else {
                         // Pagos subsecuentes: usar campo montoAbono si existe y es mayor a 0
                         if (poliza.montoAbono && poliza.montoAbono > 0) {
-                            montoPago = poliza.montoAbono;
+                            montoPagoCalculado = poliza.montoAbono;
                         }
                     }
+
+                    const fechaPagoClave = fechaIterada.toISOString().split('T')[0];
+                    const reciboAgenda = (poliza.recibos || []).find(recibo => {
+                        const fechaRecibo = recibo.fechaVencimientoRecibo || recibo.fechaVencimiento;
+                        if (!fechaRecibo) return false;
+                        const fechaReciboParseada = new Date(fechaRecibo);
+                        return !Number.isNaN(fechaReciboParseada.getTime())
+                            && fechaReciboParseada.toISOString().split('T')[0] === fechaPagoClave;
+                    });
+                    const montoPago = reciboAgenda
+                        ? obtenerMontoRecibo(reciboAgenda, poliza)
+                        : montoPagoCalculado;
+                    const montoAlternativo = reciboAgenda
+                        ? obtenerMontoAlternativoRecibo(reciboAgenda, poliza)
+                        : null;
 
                     eventos.push({
                         id: `pago-${poliza._id}_${index}`,
@@ -3084,6 +3577,8 @@ const obtenerEventosAgenda = async (req, res) => {
                             polizaId: poliza._id,
                             cliente: poliza.cliente,
                             montoPago: montoPago,
+                            montoAlternativo,
+                            moneda: poliza.moneda || 'MXN',
                             tipoPago: poliza.tipoPago
                         }
                     });
@@ -3453,6 +3948,7 @@ const obtenerCobranzaDiaria = async (req, res) => {
         const aseguradora = String(req.query.aseguradora || '').trim();
         const asesorId = String(req.query.asesorId || '').trim();
         const filtroDias = String(req.query.filtroDias || 'todos').trim();
+        const filtroEstadoPoliza = String(req.query.estadoPoliza || 'vigentes').trim();
         if (!Number.isSafeInteger(page) || page < 1
             || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
             return res.status(400).json({ success: false, error: 'La página debe ser positiva y el límite debe estar entre 1 y 100.' });
@@ -3463,6 +3959,9 @@ const obtenerCobranzaDiaria = async (req, res) => {
         if (!['todos', 'urgentes', 'atencion', 'gracia'].includes(filtroDias)) {
             return res.status(400).json({ success: false, error: 'El filtro de días seleccionado no es válido.' });
         }
+        if (!['vigentes', 'canceladas', 'todas'].includes(filtroEstadoPoliza)) {
+            return res.status(400).json({ success: false, error: 'El filtro de estado seleccionado no es válido.' });
+        }
         if (userRole === 'admin' && asesorId && !mongoose.Types.ObjectId.isValid(asesorId)) {
             return res.status(400).json({ success: false, error: 'El asesor seleccionado no es válido.' });
         }
@@ -3472,18 +3971,28 @@ const obtenerCobranzaDiaria = async (req, res) => {
         const hoyInicio = { $dateFromString: { dateString: hoyString, timezone: COBRANZA_TZ } };
         const estadoPendienteRenovacionRegex =
             /^(?:pendiente(?:[\s_-]*de)?[\s_-]*renovaci[oó]n|en[\s_-]*renovaci[oó]n|renovaci[oó]n)$/i;
-        const estadosPolizaSinRecibos = [
-            /^activa/i,
-            /^pendiente.*renovaci[oó]n/i,
-            /^pendienterenovacion/i,
-            /^renovaci[oó]n/i
-        ];
+        const estadosReciboCobranza = filtroEstadoPoliza === 'vigentes'
+            ? ['pendiente']
+            : ['pendiente', 'cancelado'];
+        const estadosPolizaSinRecibos = filtroEstadoPoliza === 'canceladas'
+            ? [/^cancelada$/i]
+            : [
+                /^activa/i,
+                /^pendiente.*renovaci[oó]n/i,
+                /^pendienterenovacion/i,
+                /^renovaci[oó]n/i,
+                ...(filtroEstadoPoliza === 'todas' ? [/^cancelada$/i, /^vencida$/i, /^renovada$/i] : [])
+            ];
 
         const matchInicial = {
             empresaId: new mongoose.Types.ObjectId(empresaId),
-            estado: { $nin: [/^renovada$/i, /^vencida$/i, /^cancelada$/i] },
             $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }]
         };
+        if (filtroEstadoPoliza === 'vigentes') {
+            matchInicial.estado = { $nin: [/^renovada$/i, /^vencida$/i, /^cancelada$/i] };
+        } else if (filtroEstadoPoliza === 'canceladas') {
+            matchInicial.estado = /^cancelada$/i;
+        }
         if (userRole !== 'admin') {
             matchInicial.asesorId = new mongoose.Types.ObjectId(userId);
         } else if (asesorId) {
@@ -3509,12 +4018,73 @@ const obtenerCobranzaDiaria = async (req, res) => {
 
         const pipeline = [
             { $match: matchInicial },
+            ...(filtroEstadoPoliza === 'vigentes' ? [{
+                $match: {
+                    $or: [
+                        { yaRenovada: { $ne: true } },
+                        {
+                            $expr: {
+                                $gte: [
+                                    {
+                                        $convert: {
+                                            input: '$fechas.vencimiento',
+                                            to: 'date',
+                                            onError: null,
+                                            onNull: null
+                                        }
+                                    },
+                                    hoyInicio
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }] : []),
             {
-                $addFields: {
-                    esCargoAutomatico: { $eq: [{ $ifNull: ['$esCargoAutomatico', false] }, true] },
+                $project: {
+                    _id: 1,
+                    asesorId: 1,
+                    numeroPoliza: 1,
+                    numeroSerie: 1,
+                    descripcionVehiculo: 1,
+                    vehiculo: 1,
+                    placas: 1,
+                    cliente: 1,
+                    clienteTelefono: 1,
+                    clienteEmail: 1,
+                    esCargoAutomatico: 1,
                     tieneDatosTarjeta: {
                         $ne: [{ $ifNull: ['$datosTarjeta', ''] }, '']
                     },
+                    tipoSeguro: 1,
+                    tipoPago: 1,
+                    moneda: 1,
+                    montoAbono: 1,
+                    primaTotal: 1,
+                    primerPago: 1,
+                    montoCalculado: 1,
+                    montoPagar: 1,
+                    saldoRestante: 1,
+                    fechaFinGraciaRecibo: 1,
+                    proximoPago: 1,
+                    fechas: 1,
+                    estado: 1,
+                    yaRenovada: 1,
+                    estadoPago: 1,
+                    tipoGestion: 1,
+                    diasGracia: 1,
+                    fechaLimiteRenovacion: 1,
+                    aseguradora: 1,
+                    enlacePago: 1,
+                    historialNotificaciones: 1,
+                    recibos: 1,
+                    endosos: 1,
+                    pagos: 1
+                }
+            },
+            {
+                $addFields: {
+                    esCargoAutomatico: { $eq: [{ $ifNull: ['$esCargoAutomatico', false] }, true] },
                     _fechaVencimiento: {
                         $cond: {
                             if: { $ne: [{ $ifNull: ['$fechas.vencimiento', null] }, null] },
@@ -3542,9 +4112,9 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                             input: { $ifNull: ['$recibos', []] },
                                             as: 'recibo',
                                             cond: {
-                                                $eq: [
+                                                $in: [
                                                     { $toLower: { $ifNull: ['$$recibo.estadoRecibo', ''] } },
-                                                    'pendiente'
+                                                    estadosReciboCobranza
                                                 ]
                                             }
                                         }
@@ -3590,9 +4160,9 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                             input: { $ifNull: ['$endosos', []] },
                                             as: 'endoso',
                                             cond: {
-                                                $eq: [
+                                                $in: [
                                                     { $toLower: { $ifNull: ['$$endoso.estadoRecibo', ''] } },
-                                                    'pendiente'
+                                                    estadosReciboCobranza
                                                 ]
                                             }
                                         }
@@ -3627,7 +4197,6 @@ const obtenerCobranzaDiaria = async (req, res) => {
             { $unwind: { path: '$_cobranzaItems', preserveNullAndEmptyArrays: true } },
             {
                 $match: {
-                    estado: { $not: /^cancelada/i },
                     $or: [
                         {
                             $expr: {
@@ -3639,7 +4208,6 @@ const obtenerCobranzaDiaria = async (req, res) => {
                         },
                         {
                             recibos: null,
-                            yaRenovada: { $ne: true },
                             estado: { $in: estadosPolizaSinRecibos }
                         }
                     ]
@@ -3920,7 +4488,7 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                 ]
                             }
                         },
-                        { $sort: { diasRestantes: 1, fechaFinGraciaRecibo: 1 } },
+                        { $sort: { diasRestantes: 1, fechaFinGraciaRecibo: 1, _id: 1, reciboPendienteIndex: 1, reciboPendienteTipo: 1 } },
                         { $skip: skipCount },
                         { $limit: limit },
                         {
@@ -3928,6 +4496,10 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                 _id: 1,
                                 asesorId: 1,
                                 numeroPoliza: 1,
+                                numeroSerie: 1,
+                                descripcionVehiculo: 1,
+                                vehiculo: 1,
+                                placas: 1,
                                 cliente: 1,
                                 clienteTelefono: 1,
                                 clienteEmail: 1,
@@ -3956,6 +4528,7 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                 vencimiento: '$_fechaVencimiento',
                                 proximoPago: '$_fechaProximoPago',
                                 estado: 1,
+                                yaRenovada: 1,
                                 estadoPago: 1,
                                 tipoGestion: 1,
                                 diasRestantes: 1,
@@ -4021,6 +4594,7 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                 vencimiento: '$_fechaVencimiento',
                                 proximoPago: '$_fechaProximoPago',
                                 estado: 1,
+                                yaRenovada: 1,
                                 estadoPago: 1,
                                 tipoGestion: 1,
                                 diasRestantes: 1,
@@ -4068,6 +4642,7 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                 vencimiento: '$_fechaVencimiento',
                                 proximoPago: '$_fechaProximoPago',
                                 estado: 1,
+                                yaRenovada: 1,
                                 estadoPago: 1,
                                 tipoGestion: 1,
                                 diasRestantes: 1,
@@ -4115,6 +4690,7 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                 vencimiento: '$_fechaVencimiento',
                                 proximoPago: '$_fechaProximoPago',
                                 estado: 1,
+                                yaRenovada: 1,
                                 estadoPago: 1,
                                 tipoGestion: 1,
                                 diasRestantes: 1,
@@ -4142,9 +4718,13 @@ const obtenerCobranzaDiaria = async (req, res) => {
 
         const filtroAseguradoras = {
             empresaId: new mongoose.Types.ObjectId(empresaId),
-            estado: { $not: /^Cancelada$/i },
             $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }]
         };
+        if (filtroEstadoPoliza === 'vigentes') {
+            filtroAseguradoras.estado = { $nin: [/^Cancelada$/i, /^Renovada$/i, /^Vencida$/i] };
+        } else if (filtroEstadoPoliza === 'canceladas') {
+            filtroAseguradoras.estado = /^Cancelada$/i;
+        }
         if (userRole !== 'admin') {
             filtroAseguradoras.asesorId = new mongoose.Types.ObjectId(userId);
         }
@@ -4161,10 +4741,34 @@ const obtenerCobranzaDiaria = async (req, res) => {
 
         const mapPolizaRespuesta = (poliza) => {
             const reciboPendiente = poliza.reciboPendiente || null;
+            const montoRecibo = obtenerMontoRecibo(reciboPendiente, {
+                ...poliza,
+                montoAbono: poliza.montoCalculado
+            });
+            const montoAlternativo = reciboPendiente
+                ? obtenerMontoAlternativoRecibo(reciboPendiente, poliza)
+                : null;
+            const historialWhatsApp = reciboPendiente?.historialComentarios || [];
+            const fechaUltimaAperturaWhatsApp = historialWhatsApp
+                .filter(evento => evento.texto === 'Plantilla de WhatsApp abierta')
+                .reduce((fecha, evento) => {
+                    const fechaEvento = new Date(evento.fecha || 0).getTime();
+                    return Math.max(fecha, Number.isFinite(fechaEvento) ? fechaEvento : 0);
+                }, 0);
+            const fechaUltimaConfirmacionWhatsApp = historialWhatsApp
+                .filter(evento => evento.texto === 'Recordatorio enviado por WhatsApp')
+                .reduce((fecha, evento) => {
+                    const fechaEvento = new Date(evento.fecha || 0).getTime();
+                    return Math.max(fecha, Number.isFinite(fechaEvento) ? fechaEvento : 0);
+                }, 0);
             return {
                 polizaId: poliza._id,
                 asesorId: poliza.asesorId,
                 numeroPoliza: poliza.numeroPoliza,
+                numeroSerie: poliza.numeroSerie || '',
+                descripcionVehiculo: poliza.descripcionVehiculo || '',
+                vehiculo: poliza.vehiculo || '',
+                placas: poliza.placas || '',
                 cliente: poliza.cliente || 'Sin nombre',
                 telefono: poliza.clienteTelefono || '',
                 email: poliza.clienteEmail || '',
@@ -4173,17 +4777,24 @@ const obtenerCobranzaDiaria = async (req, res) => {
                 tipoSeguro: poliza.tipoSeguro,
                 tipoPago: poliza.tipoPago,
                 moneda: poliza.moneda || 'MXN',
-                montoPagar: reciboPendiente?.montoRecibo ?? poliza.montoCalculado ?? 0,
+                montoPagar: montoRecibo,
+                montoAlternativo,
                 reciboPendiente: reciboPendiente ? {
                     _id: reciboPendiente._id,
                     tipoCobranza: reciboPendiente._tipoCobranza,
                     numeroRecibo: reciboPendiente.numeroRecibo,
                     periodoCobertura: reciboPendiente.periodoCobertura,
-                    montoRecibo: reciboPendiente.montoRecibo,
+                    referenciaPago: reciboPendiente.referenciaPago || '',
+                    convenio: reciboPendiente.convenio || '',
+                    cuentaPago: reciboPendiente.cuentaPago || '',
+                    montoRecibo,
+                    monto: reciboPendiente.monto,
+                    montoCalculado: reciboPendiente.montoCalculado,
                     fechaVencimientoRecibo: reciboPendiente.fechaVencimientoRecibo
                         || reciboPendiente.fechaVencimiento,
                     fechaFinGraciaRecibo: reciboPendiente.fechaFinGraciaRecibo,
-                    comentarioCobranza: reciboPendiente.comentarioCobranza || ''
+                    comentarioCobranza: reciboPendiente.comentarioCobranza || '',
+                    whatsappPendienteConfirmacion: fechaUltimaAperturaWhatsApp > fechaUltimaConfirmacionWhatsApp
                 } : null,
                 reciboPendienteIndex: poliza.reciboPendienteIndex,
                 reciboPendienteTipo: poliza.reciboPendienteTipo,
@@ -4192,6 +4803,7 @@ const obtenerCobranzaDiaria = async (req, res) => {
                 vencimiento: poliza.vencimiento,
                 proximoPago: poliza.proximoPago,
                 estado: poliza.estado,
+                yaRenovada: poliza.yaRenovada === true,
                 estadoPago: poliza.estadoPago,
                 tipoGestion: poliza.tipoGestion,
                 diasRestantes: poliza.diasRestantes,
@@ -5618,6 +6230,65 @@ const obtenerReporteCobranza = async (req, res) => {
     }
 };
 
+const actualizarDatosPagoRecibo = async (req, res) => {
+    try {
+        const empresaId = req.user?.empresaId || req.tenantFilter?.empresaId;
+        const userId = req.user?._id || req.user?.id;
+        const { id, reciboIndex } = req.params;
+        const indiceRecibo = Number(reciboIndex);
+        const tipoCobranza = String(req.body?.tipoCobranza || 'recibo');
+        const camposPermitidos = ['referenciaPago', 'convenio', 'cuentaPago'];
+        const datos = {};
+
+        if (!empresaId || !userId) {
+            return res.status(403).json({ success: false, error: 'No se pudo determinar la empresa o el usuario.' });
+        }
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ success: false, error: 'La póliza indicada no es válida.' });
+        }
+        if (!/^\d+$/.test(reciboIndex) || !Number.isSafeInteger(indiceRecibo)) {
+            return res.status(400).json({ success: false, error: 'El número de recibo no es válido.' });
+        }
+        if (!['recibo', 'endosoLegacy'].includes(tipoCobranza)) {
+            return res.status(400).json({ success: false, error: 'Este tipo de cobranza no admite datos de referencia.' });
+        }
+        for (const campo of camposPermitidos) {
+            if (!Object.prototype.hasOwnProperty.call(req.body || {}, campo)) continue;
+            if (typeof req.body[campo] !== 'string' || req.body[campo].trim().length > 250) {
+                return res.status(400).json({ success: false, error: `El campo ${campo} debe ser texto de hasta 250 caracteres.` });
+            }
+            datos[campo] = req.body[campo].trim();
+        }
+        if (Object.keys(datos).length === 0) {
+            return res.status(400).json({ success: false, error: 'No se recibieron datos de referencia para actualizar.' });
+        }
+
+        const filtro = { _id: id, empresaId, deletedAt: null };
+        if (req.user.role !== 'admin') filtro.asesorId = userId;
+        const poliza = await Poliza.findOne(excluirPolizasCanceladas(filtro));
+        if (!poliza) {
+            return res.status(404).json({ success: false, error: 'Póliza no encontrada.' });
+        }
+        const recibo = poliza.recibos?.[indiceRecibo];
+        if (!recibo) {
+            return res.status(404).json({ success: false, error: 'Recibo no encontrado.' });
+        }
+
+        Object.assign(recibo, datos);
+        await poliza.save();
+        return res.json({
+            success: true,
+            reciboIndex: indiceRecibo,
+            referenciaPago: recibo.referenciaPago || '',
+            convenio: recibo.convenio || '',
+            cuentaPago: recibo.cuentaPago || ''
+        });
+    } catch (error) {
+        console.error('[actualizarDatosPagoRecibo] Error:', error);
+        return res.status(500).json({ success: false, error: 'Error al actualizar los datos de pago del recibo.' });
+    }
+};
+
 const guardarNotaCobranza = async (req, res) => {
     try {
         const empresaId = req.user?.empresaId || req.tenantFilter?.empresaId;
@@ -5666,6 +6337,85 @@ const guardarNotaCobranza = async (req, res) => {
     } catch (error) {
         console.error('[guardarNotaCobranza] Error:', error);
         return res.status(500).json({ success: false, error: 'Error al guardar la nota de cobranza.' });
+    }
+};
+
+const registrarEventoWhatsAppCobranza = async (req, res) => {
+    try {
+        const empresaId = req.user?.empresaId || req.tenantFilter?.empresaId;
+        const userId = req.user?._id || req.user?.id;
+        const { id, reciboIndex } = req.params;
+        const indiceRecibo = Number(reciboIndex);
+        const accion = String(req.body?.accion || '');
+        const tipoCobranza = String(req.body?.tipoCobranza || 'recibo');
+
+        if (!empresaId || !userId) {
+            return res.status(403).json({ success: false, error: 'No se pudo determinar la empresa o el usuario.' });
+        }
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ success: false, error: 'La póliza indicada no es válida.' });
+        }
+        if (!/^\d+$/.test(reciboIndex) || !Number.isSafeInteger(indiceRecibo)) {
+            return res.status(400).json({ success: false, error: 'El número de recibo no es válido.' });
+        }
+        if (!['abierta', 'confirmada'].includes(accion) || !['recibo', 'endoso', 'endosoLegacy'].includes(tipoCobranza)) {
+            return res.status(400).json({ success: false, error: 'La acción o el tipo de recibo no es válido.' });
+        }
+
+        const filtro = { _id: id, empresaId, deletedAt: null };
+        if (req.user.role !== 'admin') filtro.asesorId = userId;
+        const poliza = await Poliza.findOne(filtro);
+        if (!poliza) {
+            return res.status(404).json({ success: false, error: 'Póliza no encontrada.' });
+        }
+        if (['cancelada', 'renovada'].includes(String(poliza.estado || '').toLowerCase())) {
+            return res.status(409).json({ success: false, error: 'No se puede registrar un recordatorio para esta póliza.' });
+        }
+
+        const recibos = tipoCobranza === 'endoso' ? poliza.endosos : poliza.recibos;
+        const recibo = recibos?.[indiceRecibo];
+        if (!recibo) {
+            return res.status(404).json({ success: false, error: 'Recibo no encontrado.' });
+        }
+
+        const textoAbierto = 'Plantilla de WhatsApp abierta';
+        const textoConfirmado = 'Recordatorio enviado por WhatsApp';
+        if (accion === 'confirmada') {
+            const eventos = recibo.historialComentarios || [];
+            const fechaUltimaApertura = eventos
+                .filter(evento => evento.texto === textoAbierto)
+                .reduce((fecha, evento) => Math.max(fecha, new Date(evento.fecha || 0).getTime()), 0);
+            const fechaUltimaConfirmacion = eventos
+                .filter(evento => evento.texto === textoConfirmado)
+                .reduce((fecha, evento) => Math.max(fecha, new Date(evento.fecha || 0).getTime()), 0);
+            if (!fechaUltimaApertura || fechaUltimaConfirmacion >= fechaUltimaApertura) {
+                return res.status(409).json({ success: false, error: 'No hay una apertura pendiente de confirmar.' });
+            }
+        }
+
+        const evento = {
+            texto: accion === 'abierta' ? textoAbierto : textoConfirmado,
+            fecha: new Date(),
+            gestor: userId,
+            tipo: 'recordatorio'
+        };
+        if (!Array.isArray(recibo.historialComentarios)) recibo.historialComentarios = [];
+        if (!Array.isArray(poliza.historialComentarios)) poliza.historialComentarios = [];
+        recibo.historialComentarios.push(evento);
+        poliza.historialComentarios.push(evento);
+        await poliza.save();
+
+        return res.json({
+            success: true,
+            accion,
+            evento: {
+                texto: evento.texto,
+                fecha: evento.fecha
+            }
+        });
+    } catch (error) {
+        console.error('[registrarEventoWhatsAppCobranza] Error:', error);
+        return res.status(500).json({ success: false, error: 'No se pudo guardar el evento de WhatsApp.' });
     }
 };
 
@@ -8161,6 +8911,7 @@ async function auditarVencidasReales(req, res) {
 
 module.exports = {
     construirCorreoCobranza,
+    obtenerMontoRecibo,
     crearPoliza,
     importarPolizasExcel,
     obtenerPolizas,
@@ -8194,6 +8945,8 @@ module.exports = {
     obtenerCobranzaDiaria,
     obtenerReporteCobranza,
     guardarNotaCobranza,
+    registrarEventoWhatsAppCobranza,
+    actualizarDatosPagoRecibo,
     actualizarEstatusReciboReporte,
     marcarCobranzaResuelta,
     enviarCorreoCobranzaDiaria,

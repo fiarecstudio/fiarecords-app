@@ -63,6 +63,7 @@ function obtenerIntervaloMeses(tipoPago) {
 function obtenerNumeroRecibosPorTipo(tipoPago, duracionMeses = 12) {
     const duration = normalizarDuracionMeses(duracionMeses);
     if (!duration) throw new RangeError('La duración de la póliza debe ser de al menos un mes.');
+    if (String(tipoPago || '').toLowerCase() === 'contado') return 1;
     return Math.ceil(duration / obtenerIntervaloMeses(tipoPago));
 }
 
@@ -121,7 +122,7 @@ function generarTablaRecibos({
     const interval = obtenerIntervaloMeses(tipoPago);
     const duration = normalizarDuracionMeses(duracionMeses);
     if (!duration) throw new RangeError('La duración de la póliza debe ser de al menos un mes.');
-    const count = Math.ceil(duration / interval);
+    const count = obtenerNumeroRecibosPorTipo(tipoPago, duration);
     const startDate = parseStartDate(fechaInicio);
     const abonoCents = toCents(montoAbono);
     const firstPaymentCents = toCents(primerPago);

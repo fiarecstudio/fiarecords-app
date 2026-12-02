@@ -14,6 +14,11 @@
     // PASO 7: Flags para evitar bucle infinito de refresh
     let isRefreshing = false;
     let refreshPromise = null;
+    let proactiveRefreshTimer = null;
+    let scheduledToken = null;
+    let lastUserActivity = Date.now();
+    const TOKEN_REFRESH_SKEW_MS = 2 * 60 * 1000;
+    const USER_ACTIVITY_WINDOW_MS = 5 * 60 * 1000;
 
     // Referencias a funciones globales que se inicializan en script.js
     function getShowLogin() {
@@ -169,12 +174,127 @@
         return window.hideLoader || (() => {});
     }
 
+    function programarRenovacionProactiva(token = localStorage.getItem('token'), retrasoForzado = null) {
+        if (proactiveRefreshTimer) clearTimeout(proactiveRefreshTimer);
+        proactiveRefreshTimer = null;
+        scheduledToken = token || null;
+        if (!token) return;
+
+        let retraso = retrasoForzado;
+        if (retraso === null) {
+            try {
+                const payload = JSON.parse(atob(token.split('.')[1]));
+                if (!Number.isFinite(payload.exp)) return;
+                retraso = Math.max(1000, payload.exp * 1000 - Date.now() - TOKEN_REFRESH_SKEW_MS);
+            } catch (error) {
+                console.warn('[Auth] No se pudo programar la renovación proactiva del token:', error);
+                return;
+            }
+        }
+        proactiveRefreshTimer = setTimeout(intentarRenovacionProactiva, Math.max(1000, retraso));
+    }
+
+    async function renovarAccessToken() {
+        if (!isRefreshing) {
+            const refreshToken = localStorage.getItem('refreshToken');
+            if (!refreshToken) {
+                const error = new Error('No hay refresh token disponible.');
+                error.status = 401;
+                throw error;
+            }
+            isRefreshing = true;
+            refreshPromise = (async () => {
+                const response = await fetch(`${API_URL}/api/auth/refresh`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ refreshToken })
+                });
+                const data = await response.json();
+                if (!response.ok) {
+                    const error = new Error(data.message || data.error || 'No se pudo renovar la sesión.');
+                    error.status = response.status;
+                    throw error;
+                }
+                if (!data.accessToken) throw new Error('El servidor no devolvió un token de acceso.');
+                localStorage.setItem('token', data.accessToken);
+                if (data.user) localStorage.setItem('user', JSON.stringify(data.user));
+                programarRenovacionProactiva(data.accessToken);
+                return data.accessToken;
+            })();
+        }
+        try {
+            return await refreshPromise;
+        } finally {
+            isRefreshing = false;
+            refreshPromise = null;
+        }
+    }
+
+    function limpiarSesionPorRefreshInvalido() {
+        localStorage.removeItem('token');
+        localStorage.removeItem('user');
+        localStorage.removeItem('refreshToken');
+        programarRenovacionProactiva(null);
+        getShowLogin()();
+    }
+
+    async function intentarRenovacionProactiva() {
+        proactiveRefreshTimer = null;
+        if (!navigator.onLine) {
+            programarRenovacionProactiva(scheduledToken, 30000);
+            return;
+        }
+        if (Date.now() - lastUserActivity > USER_ACTIVITY_WINDOW_MS) {
+            programarRenovacionProactiva(scheduledToken, 60000);
+            return;
+        }
+        try {
+            await renovarAccessToken();
+        } catch (error) {
+            if (error.status === 401 || error.status === 403) {
+                limpiarSesionPorRefreshInvalido();
+                return;
+            }
+            console.warn('[Auth] Renovación proactiva fallida; se reintentará:', error);
+            programarRenovacionProactiva(scheduledToken, 30000);
+        }
+    }
+
+    function registrarActividadUsuario() {
+        lastUserActivity = Date.now();
+        const token = localStorage.getItem('token');
+        if (!token) {
+            if (proactiveRefreshTimer) clearTimeout(proactiveRefreshTimer);
+            proactiveRefreshTimer = null;
+            scheduledToken = null;
+            return;
+        }
+        try {
+            const payload = JSON.parse(atob(token.split('.')[1]));
+            if (Number.isFinite(payload.exp)
+                && payload.exp * 1000 - Date.now() <= TOKEN_REFRESH_SKEW_MS) {
+                programarRenovacionProactiva(token, 1000);
+                return;
+            }
+        } catch (error) {
+            console.warn('[Auth] No se pudo comprobar la expiración del token:', error);
+        }
+        if (!proactiveRefreshTimer || scheduledToken !== token) {
+            programarRenovacionProactiva(token);
+        }
+    }
+
+    ['pointerdown', 'keydown', 'touchstart', 'input'].forEach(eventName => {
+        document.addEventListener(eventName, registrarActividadUsuario, { passive: true });
+    });
+
     // ==================================================================
     // FUNCIÓN PRINCIPAL: fetchAPI con interceptor de refresh token
     // ==================================================================
     async function fetchAPI(url, options = {}) {
         if (!url.startsWith('/') && !url.startsWith('http')) { url = '/' + url; }
         let token = localStorage.getItem('token');
+        if (token && scheduledToken !== token) programarRenovacionProactiva(token);
         const isPublic = url.includes('/auth/') || url.includes('/configuracion/public');
         const isSensitiveRequest = options.sensitive === true;
 
@@ -273,65 +393,14 @@
             // PASO 7: Manejar 401 con intento de refresh token
             if (res.status === 401 && !isPublic) {
                 console.log('[Auth] Token expirado, intentando refresh...');
-
-                const refreshToken = localStorage.getItem('refreshToken');
-
-                if (!refreshToken) {
-                    console.log('[Auth] No hay refresh token, redirigiendo a login');
-                    getShowLogin()();
-                    throw new Error('Sesión expirada.');
-                }
-
-                // Evitar múltiples llamadas simultáneas de refresh
-                if (!isRefreshing) {
-                    isRefreshing = true;
-                    refreshPromise = fetch(`${API_URL}/api/auth/refresh`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ refreshToken })
-                    });
-                }
-
                 try {
-                    const refreshRes = await refreshPromise;
-                    const refreshData = await refreshRes.json();
-
-                    if (!refreshRes.ok) {
-                        console.log('[Auth] Refresh token inválido o expirado');
-                        localStorage.removeItem('token');
-                        localStorage.removeItem('user');
-                        localStorage.removeItem('refreshToken');
-                        isRefreshing = false;
-                        refreshPromise = null;
-                        getShowLogin()();
-                        throw new Error('Sesión expirada. Por favor inicia sesión nuevamente.');
-                    }
-
-                    // Refresh exitoso, guardar nuevo token y usuario
-                    console.log('[Auth] Token refrescado exitosamente');
-                    localStorage.setItem('token', refreshData.accessToken);
-                    if (refreshData.user) {
-                        localStorage.setItem('user', JSON.stringify(refreshData.user));
-                    }
-
-                    // Reintentar petición original con nuevo token
-                    token = refreshData.accessToken;
+                    token = await renovarAccessToken();
                     fetchOptions.headers['Authorization'] = `Bearer ${token}`;
-
-                    isRefreshing = false;
-                    refreshPromise = null;
-
                     console.log('[Auth] Reintentando petición original:', url);
                     res = await fetch(`${API_URL}${url}`, fetchOptions);
-
                 } catch (refreshError) {
-                    isRefreshing = false;
-                    refreshPromise = null;
                     console.error('[Auth] Error al refrescar token:', refreshError);
-                    localStorage.removeItem('token');
-                    localStorage.removeItem('user');
-                    localStorage.removeItem('refreshToken');
-                    getShowLogin()();
+                    limpiarSesionPorRefreshInvalido();
                     throw new Error('Error al renovar sesión. Por favor inicia sesión nuevamente.');
                 }
             }
@@ -430,6 +499,7 @@
     window.API_URL = API_URL;
     window.fetchAPI = fetchAPI;
     window.fetchPublic = fetchPublic;
+    window.programarRenovacionProactiva = programarRenovacionProactiva;
 
     // Logs de inicialización (solo en desarrollo)
     if (window.Logger) Logger.debug('api.js', 'Módulo de API cargado');

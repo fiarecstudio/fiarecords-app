@@ -25,6 +25,21 @@ const reciboSchema = new mongoose.Schema({
         type: Number,
         min: [0, 'El pago neto del recibo debe ser mayor o igual a 0']
     },
+    referenciaPago: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    convenio: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    cuentaPago: {
+        type: String,
+        trim: true,
+        default: ''
+    },
     fechaEmision: {
         type: Date,
         default: Date.now
@@ -267,7 +282,7 @@ const polizaSchema = new mongoose.Schema({
     },
     tipoPago: {
         type: String,
-        enum: ['anual', 'trimestral', 'semestral', 'mensual'],
+        enum: ['anual', 'trimestral', 'semestral', 'mensual', 'contado'],
         default: 'anual'
     },
     conductoPago: {

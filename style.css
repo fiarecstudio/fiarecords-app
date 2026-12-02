@@ -3255,3 +3255,388 @@ body.dark-mode .fc-button-primary:active {
         flex: 1 1 100%;
     }
 }
+
+/* Cobranza Diaria: barra de acciones y filtros */
+html,
+body {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+}
+
+#app-wrapper {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+}
+
+.main-content,
+main,
+.section-view,
+#cobranza-diaria,
+#cobranza-diaria .card,
+#cobranza-diaria .card-body {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.main-content {
+    width: 100%;
+}
+
+main,
+.section-view,
+#cobranza-diaria {
+    width: 100%;
+}
+
+#main-content > main .table-responsive,
+#cobranza-diaria .table-responsive {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+}
+
+#cobranza-diaria .card {
+    overflow: hidden;
+}
+
+#cobranza-diaria .cobranza-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 1rem 1.25rem 0.75rem;
+    border: 0;
+}
+
+#cobranza-diaria .cobranza-title {
+    flex: 0 0 auto;
+    font-size: 1.35rem;
+    white-space: nowrap;
+}
+
+#cobranza-diaria .cobranza-header-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+#cobranza-diaria .cobranza-header-actions .cobranza-header-btn,
+#cobranza-diaria .cobranza-date-badge {
+    display: inline-flex;
+    height: 36px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    font-size: 0.85rem;
+    white-space: nowrap;
+}
+
+#cobranza-diaria .cobranza-header-actions .cobranza-header-btn {
+    padding: 0 0.75rem;
+}
+
+#cobranza-diaria .cobranza-header-actions .btn-success {
+    background: #15803d;
+    color: #fff;
+}
+
+#cobranza-diaria #btnExportarCobranzaPDF {
+    border: 1px solid #fecaca;
+    background: #fff7f7;
+    color: #b91c1c;
+}
+
+#cobranza-diaria #btnExportarCobranzaExcel {
+    border: 1px solid #bbf7d0;
+    background: #f0fdf4;
+    color: #15803d;
+}
+
+#cobranza-diaria #btn-actualizar-cobranza {
+    border: 1px solid #cbd5e1;
+    background: transparent;
+    color: #475569;
+}
+
+#cobranza-diaria .cobranza-date-badge {
+    padding: 0 0.75rem;
+    font-weight: 600;
+}
+
+#cobranza-diaria .cobranza-card-body {
+    padding: 0.5rem 1.25rem 1.25rem;
+}
+
+#cobranza-diaria .cobranza-filter-card {
+    display: grid;
+    gap: 1rem;
+    margin-bottom: 1rem;
+    padding: 0.9rem;
+    border: 1px solid #334155;
+    border-radius: 12px;
+    background: #1e293b;
+    color: #e2e8f0;
+}
+
+#cobranza-diaria .cobranza-filter-top,
+#cobranza-diaria .cobranza-urgency-tabs,
+#cobranza-diaria .cobranza-filter-quick-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+#cobranza-diaria .cobranza-filter-top {
+    justify-content: space-between;
+    flex-wrap: wrap;
+}
+
+#cobranza-diaria .cobranza-urgency-tabs {
+    flex-wrap: wrap;
+}
+
+#cobranza-diaria .cobranza-urgency-tabs [data-filtro-dias] {
+    display: inline-flex;
+    min-height: 32px;
+    align-items: center;
+    justify-content: center;
+    padding: 0.25rem 0.7rem;
+    border: 1px solid #475569;
+    border-radius: 999px;
+    background: transparent;
+    color: #cbd5e1;
+    font-size: 0.8rem;
+}
+
+#cobranza-diaria .cobranza-urgency-tabs [data-filtro-dias].active {
+    border-color: #3b82f6;
+    background: #2563eb;
+    color: #fff;
+}
+
+#cobranza-diaria .cobranza-filter-quick-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
+#cobranza-diaria .cobranza-record-count {
+    color: #e2e8f0;
+    font-size: 0.82rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+#cobranza-diaria .cobranza-page-size-label {
+    margin: 0 0 0 0.25rem;
+    color: #94a3b8;
+    font-size: 0.75rem;
+    white-space: nowrap;
+}
+
+#cobranza-diaria .cobranza-page-size {
+    width: auto;
+    min-width: 76px;
+    height: 36px;
+    padding: 0.35rem 1.8rem 0.35rem 0.65rem;
+    border: 1px solid #475569;
+    border-radius: 8px;
+    background-color: #0f172a;
+    color: #e2e8f0;
+    font-size: 0.85rem;
+}
+
+#cobranza-diaria .cobranza-advanced-toggle,
+#cobranza-diaria .cobranza-clear-filters {
+    display: inline-flex;
+    min-height: 36px;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0.35rem 0.75rem;
+    border: 1px solid #475569;
+    border-radius: 999px;
+    background: #273449;
+    color: #e2e8f0;
+    font-size: 0.82rem;
+    white-space: nowrap;
+}
+
+#cobranza-diaria .cobranza-advanced-toggle:hover,
+#cobranza-diaria .cobranza-clear-filters:hover {
+    background: #334155;
+}
+
+#cobranza-diaria .cobranza-advanced-toggle[aria-expanded="true"] .bi-chevron-down {
+    transform: rotate(180deg);
+}
+
+#cobranza-diaria .cobranza-advanced-toggle .bi-chevron-down {
+    transition: transform 0.2s ease;
+}
+
+#cobranza-diaria .cobranza-filter-count {
+    display: inline-flex;
+    min-width: 18px;
+    height: 18px;
+    align-items: center;
+    justify-content: center;
+    padding: 0 0.25rem;
+    border-radius: 999px;
+    background: #2563eb;
+    color: #fff;
+    font-size: 0.7rem;
+    font-weight: 700;
+}
+
+#cobranza-diaria .cobranza-filter-count[hidden] {
+    display: none;
+}
+
+#cobranza-diaria .cobranza-main-filters {
+    display: grid;
+    grid-template-columns: minmax(240px, 2fr) minmax(130px, 0.8fr) minmax(110px, 0.7fr) minmax(180px, 1.1fr);
+    gap: 0.75rem;
+    align-items: end;
+}
+
+#cobranza-diaria .cobranza-advanced-panel[hidden] {
+    display: none;
+}
+
+#cobranza-diaria .cobranza-advanced-panel {
+    padding-top: 0.9rem;
+    border-top: 1px solid #334155;
+}
+
+#cobranza-diaria .cobranza-advanced-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.75rem;
+}
+
+#cobranza-diaria .cobranza-filter-field {
+    min-width: 0;
+}
+
+#cobranza-diaria .cobranza-filter-field .form-label {
+    display: block;
+    margin: 0 0 4px;
+    color: #94a3b8;
+    font-size: 0.75rem;
+}
+
+#cobranza-diaria .cobranza-filter-field .form-control,
+#cobranza-diaria .cobranza-filter-field .form-select {
+    width: 100%;
+    min-width: 0;
+    height: 36px;
+    min-height: 36px;
+    padding: 0.35rem 0.75rem;
+    border: 1px solid #475569;
+    border-radius: 8px;
+    background-color: #0f172a;
+    color: #e2e8f0;
+    font-size: 0.85rem;
+}
+
+#cobranza-diaria .cobranza-filter-field .form-control::placeholder {
+    color: #94a3b8;
+}
+
+@media (max-width: 1200px) {
+    #cobranza-diaria .cobranza-card-header {
+        align-items: flex-start;
+        flex-wrap: wrap;
+    }
+
+    #cobranza-diaria .cobranza-header-actions {
+        justify-content: flex-start;
+        flex-wrap: wrap;
+        width: 100%;
+    }
+}
+
+@media (max-width: 1024px) {
+    .sidebar {
+        z-index: 1050;
+    }
+
+    #sidebar-overlay {
+        z-index: 1040;
+        background: rgba(2, 6, 23, 0.68);
+    }
+
+    #cobranza-diaria .cobranza-card-header {
+        align-items: flex-start;
+        flex-wrap: wrap;
+    }
+
+    #cobranza-diaria .cobranza-header-actions {
+        justify-content: flex-start;
+        flex-wrap: wrap;
+        width: 100%;
+    }
+
+    #cobranza-diaria .cobranza-filter-top {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    #cobranza-diaria .cobranza-filter-quick-actions {
+        justify-content: flex-start;
+    }
+
+    #cobranza-diaria .cobranza-main-filters {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    #cobranza-diaria .cobranza-filter-search {
+        grid-column: 1 / -1;
+    }
+
+    #cobranza-diaria .cobranza-advanced-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 575px) {
+    #cobranza-diaria .cobranza-card-header,
+    #cobranza-diaria .cobranza-card-body {
+        padding-right: 0.75rem;
+        padding-left: 0.75rem;
+    }
+
+    #cobranza-diaria .cobranza-header-actions {
+        gap: 0.4rem;
+    }
+
+    #cobranza-diaria .cobranza-header-actions .cobranza-header-btn {
+        flex: 1 1 calc(50% - 0.4rem);
+        padding-right: 0.5rem;
+        padding-left: 0.5rem;
+    }
+
+    #cobranza-diaria .cobranza-date-badge {
+        flex: 1 1 100%;
+    }
+
+    #cobranza-diaria .cobranza-filter-card {
+        padding: 0.7rem;
+    }
+
+    #cobranza-diaria .cobranza-main-filters,
+    #cobranza-diaria .cobranza-advanced-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    #cobranza-diaria .cobranza-filter-search {
+        grid-column: auto;
+    }
+}

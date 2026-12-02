@@ -652,9 +652,11 @@ let proyectoIdEnEdicion = null;
     let clientesCacheScope = null;
     let paginaActualClientes = 1;
     let filtroGlobalClientes = '';
-    let cobranzaGlobales = [];
+    let registrosFiltradosCompletos = [];
     let paginaActualCobranza = 1;
-    let cobranzaPaginacionServidor = null;
+    let tamanoPaginaCobranza = 25;
+    let filtrosServidorCobranzaCargados = null;
+    let cobranzaRegistrosCompletosDisponibles = false;
     let dashboardStatsCache = null;
     let dashboardCacheScope = null;
     const dashboardSegurosCache = new Map();
@@ -794,6 +796,49 @@ let proyectoIdEnEdicion = null;
         }).format(Number.isFinite(value) ? value : 0);
     }
 
+    function obtenerMontoRecibo(recibo, poliza) {
+        if (recibo && Object.prototype.hasOwnProperty.call(recibo, 'montoRecibo')
+            && recibo.montoRecibo !== null && recibo.montoRecibo !== undefined) {
+            const montoRecibo = Number(recibo.montoRecibo);
+            return Number.isFinite(montoRecibo) && montoRecibo >= 0 ? montoRecibo : 0;
+        }
+
+        for (const montoAlternativo of [recibo?.monto, poliza?.montoCalculado, poliza?.montoPagar, poliza?.primerPago, poliza?.montoAbono]) {
+            if (montoAlternativo === null || montoAlternativo === undefined || montoAlternativo === '') continue;
+            const monto = Number(montoAlternativo);
+            if (Number.isFinite(monto) && monto >= 0) return monto;
+        }
+
+        const primaTotal = Number(poliza?.primaTotal);
+        if (!Number.isFinite(primaTotal) || primaTotal < 0) return 0;
+        const intervalos = { mensual: 1, trimestral: 3, semestral: 6, anual: 12 };
+        const intervaloMeses = intervalos[String(poliza?.tipoPago || 'anual').toLowerCase()] || 12;
+        const duracionMeses = Number(poliza?.duracionMeses) || 12;
+        const cantidadRecibos = Math.ceil(duracionMeses / intervaloMeses);
+        return cantidadRecibos > 0 ? primaTotal / cantidadRecibos : primaTotal;
+    }
+
+    function obtenerDiscrepanciaMontoRecibo(recibo, poliza) {
+        const montoPrincipal = obtenerMontoRecibo(recibo, poliza);
+        const montosAlternativos = [
+            { monto: recibo?.monto, origen: 'monto alternativo del recibo' },
+            { monto: recibo?.montoCalculado, origen: 'monto calculado del recibo' },
+            { monto: poliza?.montoAlternativo, origen: 'monto calculado de póliza' },
+            { monto: poliza?.montoCalculado, origen: 'monto calculado de póliza' }
+        ];
+        return montosAlternativos
+            .map(item => ({ ...item, monto: item.monto === null || item.monto === undefined || item.monto === '' ? null : Number(item.monto) }))
+            .find(item => Number.isFinite(item.monto) && item.monto >= 0 && Math.abs(item.monto - montoPrincipal) > 0.01)
+            || null;
+    }
+
+    function renderizarAdvertenciaMontoRecibo(recibo, poliza, moneda = 'MXN') {
+        const discrepancia = obtenerDiscrepanciaMontoRecibo(recibo, poliza);
+        if (!discrepancia) return '';
+        const montoPrincipal = obtenerMontoRecibo(recibo, poliza);
+        return `<i class="bi bi-exclamation-triangle-fill text-warning ms-1" role="img" aria-label="Discrepancia de monto" title="${escapeHTML(`Monto del recibo: ${formatCurrency(montoPrincipal, moneda)}; ${discrepancia.origen}: ${formatCurrency(discrepancia.monto, moneda)}`)}"></i>`;
+    }
+
     function createEmptyStateMarkup({ icon, title, message, actionLabel, actionKey }) {
         const actionMarkup = actionLabel && actionKey
             ? `<button type="button" class="btn btn-primary btn-sm" data-empty-action="${escapeHTML(actionKey)}">${escapeHTML(actionLabel)}</button>`
@@ -891,6 +936,36 @@ let proyectoIdEnEdicion = null;
     }
 
     function escapeHTML(str) { return String(str || '').replace(/[&<>'"]/g, tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#039;', '"': '&quot;' }[tag])); }
+    async function copiarAlPortapapeles(valor, mensaje = 'Copiado al portapapeles.') {
+        const texto = String(valor || '').trim();
+        if (!texto) {
+            showToast('No hay información para copiar.', 'warning');
+            return false;
+        }
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(texto);
+            } else {
+                const temporal = document.createElement('textarea');
+                temporal.value = texto;
+                temporal.setAttribute('readonly', '');
+                temporal.style.position = 'fixed';
+                temporal.style.opacity = '0';
+                document.body.appendChild(temporal);
+                temporal.select();
+                const copiado = document.execCommand('copy');
+                temporal.remove();
+                if (!copiado) throw new Error('El navegador no permitió copiar el texto.');
+            }
+            showToast(mensaje, 'success');
+            return true;
+        } catch (error) {
+            console.error('[copiarAlPortapapeles] Error:', error);
+            showToast('No se pudo copiar. Revisa los permisos del navegador.', 'error');
+            return false;
+        }
+    }
+    window.copiarAlPortapapeles = copiarAlPortapapeles;
     function showLoader() { const l = document.getElementById('loader-overlay'); if(l) l.style.display = 'flex'; }
     function hideLoader() { const l = document.getElementById('loader-overlay'); if(l) l.style.display = 'none'; }
     
@@ -1857,9 +1932,10 @@ let proyectoIdEnEdicion = null;
                     const montoConfigurado = index === 0
                         ? Number(poliza.primerPago) || 0
                         : Number(poliza.montoAbono) || 0;
-                    const monto = Number(recibo.montoRecibo) > 0
-                        ? Number(recibo.montoRecibo)
-                        : montoConfigurado || (Number(poliza.primaTotal) || 0) / cantidadPagos;
+                    const monto = obtenerMontoRecibo(recibo, {
+                        ...poliza,
+                        montoCalculado: montoConfigurado || (Number(poliza.primaTotal) || 0) / cantidadPagos
+                    });
                     if (estado === 'pagado') cobrado[indice] += monto;
                     else pendiente[indice] += monto;
                 });
@@ -1993,6 +2069,47 @@ let proyectoIdEnEdicion = null;
         dashboardAnoDefaultAsignado = true;
     }
 
+    function renderizarTarjetasCobranzaDashboard(resumen = {}) {
+        const contenedor = document.getElementById('tarjetas-cobranza-seguros');
+        if (!contenedor) return;
+        const indicadores = [
+            { key: 'totalPendiente', tipo: 'pendiente', titulo: 'Total pendiente por cobrar', color: 'primary', icono: 'bi-wallet2' },
+            { key: 'vencidos', tipo: 'vencidos', titulo: 'Recibos vencidos', color: 'danger', icono: 'bi-exclamation-circle' },
+            { key: 'gracia7Dias', tipo: 'gracia', titulo: 'Gracia vence en ≤ 7 días', color: 'warning', icono: 'bi-hourglass-split' },
+            { key: 'mesActual', tipo: 'mes', titulo: 'Cobranza del mes actual', color: 'success', icono: 'bi-calendar2-check' }
+        ];
+
+        contenedor.innerHTML = `<div class="row g-3 mb-4">${indicadores.map(indicador => {
+            const datos = resumen[indicador.key] || {};
+            const cantidad = Number(datos.recibos) || 0;
+            const montoMXN = Number(datos.montoMXN) || 0;
+            const montoUSD = Number(datos.montoUSD) || 0;
+            const esTotal = indicador.tipo === 'pendiente';
+            const montoPrincipalUSD = montoMXN <= 0 && montoUSD > 0;
+            const principal = esTotal
+                ? formatCurrency(montoPrincipalUSD ? montoUSD : montoMXN, montoPrincipalUSD ? 'USD' : 'MXN')
+                : `${cantidad} recibos`;
+            const detalle = esTotal
+                ? `${cantidad} recibos · MXN ${formatCurrency(montoMXN, 'MXN')} · USD ${formatCurrency(montoUSD, 'USD')}`
+                : `MXN ${formatCurrency(montoMXN, 'MXN')} · USD ${formatCurrency(montoUSD, 'USD')}`;
+            return `
+                <div class="col-12 col-sm-6 col-xl-3">
+                    <div class="card kpi-card h-100 border-start border-4 border-${indicador.color} p-3" role="button" tabindex="0"
+                        onclick="app.abrirCobranzaDesdeDashboard('${indicador.tipo}')"
+                        onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();app.abrirCobranzaDesdeDashboard('${indicador.tipo}')}">
+                        <div class="d-flex justify-content-between align-items-start gap-2">
+                            <div>
+                                <h6 class="mb-1">${indicador.titulo}</h6>
+                                <h3 class="mb-1">${principal}</h3>
+                                <small class="text-muted">${detalle}</small>
+                            </div>
+                            <i class="bi ${indicador.icono} fs-2 text-${indicador.color}" aria-hidden="true"></i>
+                        </div>
+                    </div>
+                </div>`;
+        }).join('')}</div>`;
+    }
+
     // FASE 6: DASHBOARD DE SEGUROS
     async function cargarDashboardSeguros(filtroTiempo, forzarRecarga = false, respuestaActualizada = null) {
         try {
@@ -2024,6 +2141,7 @@ let proyectoIdEnEdicion = null;
             dashboardSegurosCache.set(claveCache, response);
             guardarRespaldoOffline('backup_dashboard_seguros', response, claveCache);
             const data = response.metricas || {};
+            renderizarTarjetasCobranzaDashboard(data.cobranzaResumen);
             const datosGraficas = response.graficas || {};
             const detalles = response.detalles || {};
             let metricasPredictivas = {};
@@ -3077,9 +3195,19 @@ let proyectoIdEnEdicion = null;
                             icon: 'warning'
                         });
                     } else if (props.tipo === 'pago') {
+                        const reciboAgenda = {
+                            montoRecibo: props.montoPago,
+                            monto: props.montoAlternativo
+                        };
+                        const montoPago = obtenerMontoRecibo(reciboAgenda, {});
+                        const advertenciaMonto = renderizarAdvertenciaMontoRecibo(
+                            reciboAgenda,
+                            {},
+                            props.moneda || 'MXN'
+                        );
                         Swal.fire({
                             title: 'Próximo Pago',
-                            html: `<p><strong>Cliente:</strong> ${escapeHTML(props.cliente || 'N/A')}</p><p><strong>Pago a cobrar:</strong> $${safeMoney(props.montoPago || 0)}</p><p><strong>Fecha:</strong> ${info.event.start.toLocaleDateString('es-ES')}</p>`,
+                            html: `<p><strong>Cliente:</strong> ${escapeHTML(props.cliente || 'N/A')}</p><p><strong>Pago a cobrar:</strong> ${formatCurrency(montoPago, props.moneda || 'MXN')}${advertenciaMonto}</p><p><strong>Fecha:</strong> ${info.event.start.toLocaleDateString('es-ES')}</p>`,
                             icon: 'info'
                         });
                     }
@@ -8296,7 +8424,12 @@ Fecha de firma: {{FECHA}}`;
         if (!query) return vistaPagosGlobales;
 
         return vistaPagosGlobales.filter(poliza => {
-            const montoPagado = poliza.pagos?.reduce((total, pago) => total + (pago.monto || 0), 0) || 0;
+            const recibosPagados = obtenerRecibosParaVistaPagos(poliza).filter(recibo =>
+                String(recibo?.estadoRecibo || recibo?.estado || '').toLowerCase() === 'pagado'
+            );
+            const montoPagado = recibosPagados.length
+                ? recibosPagados.reduce((total, recibo) => total + obtenerMontoRecibo(recibo, poliza), 0)
+                : poliza.pagos?.reduce((total, pago) => total + (Number(pago.monto) || 0), 0) || 0;
             const primaTotal = poliza.primaTotal || 0;
             const saldoRestante = poliza.saldoRestante !== undefined ? poliza.saldoRestante : primaTotal - montoPagado;
             const valores = [
@@ -8372,9 +8505,15 @@ Fecha de firma: {{FECHA}}`;
                 : 'N/A';
             const estado = calcularEstadoPago(p.proximoPago);
             
-            const montoPagado = p.pagos && p.pagos.length > 0 
-                ? p.pagos.reduce((sum, pago) => sum + (pago.monto || 0), 0)
-                : 0;
+            const recibosPoliza = obtenerRecibosParaVistaPagos(p);
+            const recibosPagados = recibosPoliza.filter(recibo =>
+                String(recibo?.estadoRecibo || recibo?.estado || '').toLowerCase() === 'pagado'
+            );
+            const montoPagado = recibosPagados.length
+                ? recibosPagados.reduce((sum, recibo) => sum + obtenerMontoRecibo(recibo, p), 0)
+                : p.pagos && p.pagos.length > 0
+                    ? p.pagos.reduce((sum, pago) => sum + (Number(pago.monto) || 0), 0)
+                    : 0;
             
             const primaTotal = p.primaTotal || 0;
             const saldoRestante = p.saldoRestante !== undefined ? p.saldoRestante : (primaTotal - montoPagado);
@@ -8480,7 +8619,7 @@ Fecha de firma: {{FECHA}}`;
                     <div class="fw-bold">${escapeHTML(item.cliente)}</div>
                     <small class="text-muted">${escapeHTML(item.numeroPoliza)}</small>
                 </td>
-                <td>$${safeMoney(item.total)}</td>
+                <td>${formatCurrency(item.total, item.moneda || 'MXN')}<small class="text-muted d-block">Recibo: ${formatCurrency(item.monto, item.moneda || 'MXN')}${item.advertenciaMonto || ''}</small></td>
                 <td>$${safeMoney(item.montoPagado || 0)}</td>
                 <td class="text-danger fw-bold">$${safeMoney((item.total || 0) - (item.montoPagado || 0))}</td>
                 <td>
@@ -8526,7 +8665,7 @@ Fecha de firma: {{FECHA}}`;
                 <tr>
                     <td>${safeDate(item.fecha)}</td>
                     <td>${escapeHTML(`${item.cliente} / ${item.numeroPoliza}`)}</td>
-                    <td>$${safeMoney(item.monto || 0)}</td>
+                    <td>${formatCurrency(item.monto || 0, item.moneda || 'MXN')}${item.advertenciaMonto || ''}</td>
                     <td><span class="badge bg-success">${escapeHTML(item.metodo || 'N/A')}</span></td>
                     <td>
                         <button class="btn btn-sm btn-outline-primary" onclick="app.abrirModalPagos(${JSON.stringify(item.poliza).replace(/"/g, '&quot;')})"><i class="bi bi-clock-history"></i> Ver Recibos</button>
@@ -8598,13 +8737,18 @@ Fecha de firma: {{FECHA}}`;
 
     function obtenerRecibosParaVistaPagos(poliza) {
         const recibos = Array.isArray(poliza.recibos) ? poliza.recibos : [];
-        if (recibos.length) return recibos;
+        if (recibos.length) {
+            return recibos.map(recibo => ({
+                ...recibo,
+                montoRecibo: obtenerMontoRecibo(recibo, poliza)
+            }));
+        }
 
         const pagosLegacy = Array.isArray(poliza.pagos) ? poliza.pagos : [];
         return pagosLegacy.map(pago => ({
             ...pago,
             estadoRecibo: pago.estadoRecibo || pago.estado || '',
-            montoRecibo: pago.montoRecibo ?? pago.monto,
+            montoRecibo: obtenerMontoRecibo(pago, poliza),
             fechaVencimientoRecibo: pago.fechaVencimientoRecibo || pago.fechaPago,
             metodoPago: pago.metodoPago || pago.metodo
         }));
@@ -8625,19 +8769,22 @@ Fecha de firma: {{FECHA}}`;
                 const total = Number(poliza.primaTotal || 0);
                 const montoPagado = recibos
                     .filter(recibo => String(recibo?.estadoRecibo || recibo?.estado || '').toLowerCase() === 'pagado')
-                    .reduce((sum, recibo) => sum + (Number(recibo.montoRecibo) || 0), 0);
+                    .reduce((sum, recibo) => sum + obtenerMontoRecibo(recibo, poliza), 0);
 
                 recibos.forEach((recibo, index) => {
                     const estado = String(recibo?.estadoRecibo || recibo?.estado || '').toLowerCase();
                     if (estado !== 'pendiente') return;
+                    const montoRecibo = obtenerMontoRecibo(recibo, poliza);
                     pendientes.push({
                         _id: poliza._id,
                         cliente: poliza.cliente || 'Cliente sin nombre',
                         numeroPoliza: poliza.numeroPoliza || `P-${index + 1}`,
-                        total: total || Number(recibo.montoRecibo) || 0,
+                        total: total || montoRecibo,
                         montoPagado: montoPagado,
                         fecha: recibo.fechaVencimientoRecibo || poliza.fechas?.inicio || new Date(),
-                        monto: Number(recibo.montoRecibo) || 0,
+                        monto: montoRecibo,
+                        moneda: poliza.moneda || 'MXN',
+                        advertenciaMonto: renderizarAdvertenciaMontoRecibo(recibo, poliza, poliza.moneda || 'MXN'),
                         metodo: recibo.metodoPago || 'N/A',
                         estatus: 'pendiente',
                         reciboIndex: index,
@@ -8685,7 +8832,9 @@ Fecha de firma: {{FECHA}}`;
                         fecha: recibo.fechaPago || recibo.fechaVencimientoRecibo || poliza.fechas?.inicio || new Date(),
                         cliente: poliza.cliente || 'Cliente sin nombre',
                         numeroPoliza: poliza.numeroPoliza || `P-${index + 1}`,
-                        monto: Number(recibo.montoRecibo) || 0,
+                        monto: obtenerMontoRecibo(recibo, poliza),
+                        moneda: poliza.moneda || 'MXN',
+                        advertenciaMonto: renderizarAdvertenciaMontoRecibo(recibo, poliza, poliza.moneda || 'MXN'),
                         metodo: recibo.metodoPago || 'N/A',
                         estatus: 'pagado',
                         proyectoId: poliza._id,
@@ -9876,6 +10025,202 @@ Fecha de firma: {{FECHA}}`;
         return usuario.role === 'admin' ? `${nombre} (Admin)` : nombre;
     }
 
+    async function guardarPolizaConConfirmacionMontos(url, method, datos) {
+        let payload = { ...datos };
+        let montoConfirmado = false;
+        while (true) {
+            try {
+                return await ejecutarOEncolar(url, {
+                    method,
+                    body: JSON.stringify(payload)
+                });
+            } catch (error) {
+                if (error.code !== 'MONTOS_RECIBOS_INCOHERENTES' || montoConfirmado) throw error;
+                const analisis = error.response?.analisis || {};
+                const moneda = payload.moneda || 'MXN';
+                const recibos = Array.isArray(analisis.recibos) ? analisis.recibos : [];
+                const recibosHTML = recibos.map(recibo => `
+                    <li>${escapeHTML(recibo.numeroRecibo || 'Recibo')}:
+                        <strong>${formatCurrency(recibo.montoRecibo ?? 0, moneda)}</strong>
+                        ${recibo.requiereRevision ? '<span class="text-danger">(monto en cero o ≤ $0.01)</span>' : ''}
+                    </li>
+                `).join('');
+                const diferenciaTexto = Number(analisis.diferencia) < 0
+                    ? 'Faltan'
+                    : 'Sobran';
+                const decision = await Swal.fire({
+                    title: 'Revisar montos de recibos',
+                    icon: 'warning',
+                    html: `
+                        <p>La prima total es <strong>${formatCurrency(analisis.primaTotal || 0, moneda)}</strong>
+                        y la suma de recibos es <strong>${formatCurrency(analisis.sumaRecibos || 0, moneda)}</strong>.</p>
+                        <p>${diferenciaTexto} <strong>${formatCurrency(analisis.diferenciaAbsoluta || 0, moneda)}</strong>
+                        respecto a la prima total.</p>
+                        ${analisis.recibosInvalidos?.length
+                            ? `<p class="text-danger">Recibos en cero o prácticamente en cero: ${analisis.recibosInvalidos.map(recibo => escapeHTML(recibo.numeroRecibo)).join(', ')}.</p>`
+                            : ''}
+                        ${recibosHTML ? `<ul class="text-start small mb-1" style="max-height: 180px; overflow: auto;">${recibosHTML}</ul>` : ''}
+                        <p class="mb-0">Confirma explícitamente si deseas continuar con estos importes.</p>
+                    `,
+                    showCancelButton: true,
+                    confirmButtonText: 'Confirmar y continuar',
+                    cancelButtonText: 'Volver a revisar',
+                    confirmButtonColor: '#b45309'
+                });
+                if (!decision.isConfirmed) return null;
+                payload = { ...payload, confirmarMontosIncoherentes: true };
+                montoConfirmado = true;
+            }
+        }
+    }
+
+    async function crearPolizaConResolucionDuplicados(url, datos) {
+        let payload = { ...datos };
+        for (let intento = 0; intento < 25; intento += 1) {
+            let respuesta;
+            try {
+                respuesta = await guardarPolizaConConfirmacionMontos(url, 'POST', payload);
+            } catch (error) {
+                if (error.code !== 'POLIZA_VEHICULO_DUPLICADA') throw error;
+                const coincidencias = Array.isArray(error.response?.coincidencias)
+                    ? error.response.coincidencias
+                    : [];
+                const fechaLegible = valor => {
+                    if (!valor) return 'No disponible';
+                    const fecha = new Date(valor);
+                    return Number.isNaN(fecha.getTime())
+                        ? 'No disponible'
+                        : fecha.toLocaleDateString('es-MX', { timeZone: 'UTC' });
+                };
+                const polizaEnPapelera = coincidencias.find(poliza => poliza.deletedAt);
+                if (polizaEnPapelera) {
+                    const vigencia = polizaEnPapelera.fechas || {};
+                    const decision = await Swal.fire({
+                        title: 'Coincidencia encontrada en papelera',
+                        icon: 'warning',
+                        html: `
+                            <p>La serie o las placas coinciden con una póliza eliminada.</p>
+                            <p><strong>Póliza:</strong> ${escapeHTML(polizaEnPapelera.numeroPoliza || 'Sin número')}</p>
+                            <p><strong>Cliente:</strong> ${escapeHTML(polizaEnPapelera.cliente || 'No especificado')}</p>
+                            <p><strong>Aseguradora:</strong> ${escapeHTML(polizaEnPapelera.aseguradora || 'No especificada')}</p>
+                            <p><strong>Vigencia:</strong> ${fechaLegible(vigencia.inicio)} - ${fechaLegible(vigencia.vencimiento)}</p>
+                            <p><strong>Coincidencia:</strong> ${escapeHTML((polizaEnPapelera.identificadoresCoincidentes || []).join(', '))}</p>
+                        `,
+                        showDenyButton: true,
+                        showCancelButton: true,
+                        confirmButtonText: 'Restaurar póliza',
+                        denyButtonText: 'Eliminar de papelera y crear nueva',
+                        cancelButtonText: 'Cancelar',
+                        confirmButtonColor: '#198754',
+                        denyButtonColor: '#b91c1c'
+                    });
+                    if (decision.isConfirmed) {
+                        const restauracion = await ejecutarOEncolar(
+                            `/api/polizas/papelera/restaurar/${encodeURIComponent(polizaEnPapelera._id)}`,
+                            { method: 'PUT' }
+                        );
+                        const polizaRestaurada = restauracion?.poliza
+                            || await fetchAPI(`/api/polizas/${encodeURIComponent(polizaEnPapelera._id)}`);
+                        await cargarPolizas(true);
+                        await abrirModalPoliza(polizaRestaurada);
+                        return { restaurada: true };
+                    }
+                    if (!decision.isDenied) return null;
+                    await ejecutarOEncolar(
+                        `/api/polizas/papelera/definitivo/${encodeURIComponent(polizaEnPapelera._id)}`,
+                        { method: 'DELETE' }
+                    );
+                    continue;
+                }
+
+                const polizasActivas = coincidencias.filter(poliza => !poliza.deletedAt);
+                if (!polizasActivas.length) throw error;
+                const opciones = polizasActivas.map(poliza => {
+                    const vigencia = poliza.fechas || {};
+                    const etiqueta = [
+                        poliza.numeroPoliza || 'Sin número',
+                        poliza.aseguradora || 'Sin aseguradora',
+                        poliza.estado || 'Sin estado',
+                        `${fechaLegible(vigencia.inicio)} - ${fechaLegible(vigencia.vencimiento)}`
+                    ].join(' · ');
+                    return `<option value="${escapeHTML(poliza._id)}">${escapeHTML(etiqueta)}</option>`;
+                }).join('');
+                const listaCoincidencias = polizasActivas.map(poliza => {
+                    const vigencia = poliza.fechas || {};
+                    return `<li><strong>${escapeHTML(poliza.numeroPoliza || 'Sin número')}</strong>
+                        · ${escapeHTML(poliza.aseguradora || 'Sin aseguradora')}
+                        · Estado: ${escapeHTML(poliza.estado || 'Sin estado')}
+                        · Vigencia: ${fechaLegible(vigencia.inicio)} - ${fechaLegible(vigencia.vencimiento)}
+                        · Coincidencia: ${escapeHTML((poliza.identificadoresCoincidentes || []).join(', '))}</li>`;
+                }).join('');
+                const decision = await Swal.fire({
+                    title: 'Posible póliza duplicada',
+                    icon: 'warning',
+                    html: `
+                        <p>La serie (VIN) o las placas coinciden con una póliza vigente o vencida:</p>
+                        <ul class="text-start small">${listaCoincidencias}</ul>
+                        <label class="form-label text-start d-block" for="poliza-duplicada-renovacion">Póliza anterior</label>
+                        <select id="poliza-duplicada-renovacion" class="swal2-select">${opciones}</select>
+                        <p class="small mb-0">Elige renovación para vincularla y aplicar el relevo por vigencia, o crea una póliza independiente.</p>
+                    `,
+                    showDenyButton: true,
+                    showCancelButton: true,
+                    confirmButtonText: 'Registrar como renovación',
+                    denyButtonText: 'Crear póliza independiente',
+                    cancelButtonText: 'Cancelar',
+                    confirmButtonColor: '#0d6efd',
+                    denyButtonColor: '#64748b',
+                    preConfirm: () => {
+                        const polizaAnteriorId = document.getElementById('poliza-duplicada-renovacion')?.value;
+                        if (!polizaAnteriorId) {
+                            Swal.showValidationMessage('Selecciona la póliza anterior que se renovará.');
+                            return false;
+                        }
+                        return polizaAnteriorId;
+                    }
+                });
+                if (decision.isConfirmed) {
+                    payload = {
+                        ...payload,
+                        duplicateAction: 'renewal',
+                        polizaAnteriorId: decision.value
+                    };
+                    continue;
+                }
+                if (decision.isDenied) {
+                    payload = { ...payload, duplicateAction: 'independent' };
+                    continue;
+                }
+                return null;
+            }
+            if (!respuesta) return null;
+            return respuesta;
+        }
+        throw new Error('No fue posible resolver todas las coincidencias de serie o placas.');
+    }
+
+    function formatearFechaPagoReal(valor) {
+        if (!valor) return '—';
+        const fecha = new Date(valor);
+        if (Number.isNaN(fecha.getTime())) return '—';
+        const fechaISO = String(valor);
+        const esFechaSinHora = /^\d{4}-\d{2}-\d{2}$/.test(fechaISO)
+            || /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?Z$/.test(fechaISO);
+        return esFechaSinHora
+            ? fecha.toLocaleDateString('es-MX', { timeZone: 'UTC' })
+            : fecha.toLocaleString('es-MX');
+    }
+
+    function obtenerClaveBorradorPoliza(clienteId) {
+        const usuario = getUserRoleAndId();
+        if (!usuario.id) return null;
+        const empresaId = localStorage.getItem('selected_empresa_id')
+            || localStorage.getItem('empresaActiva')
+            || 'all';
+        const contextoCliente = String(clienteId || 'general').replace(/[^a-zA-Z0-9_-]/g, '_');
+        return `fiarecords:borrador-poliza:${empresaId}:${usuario.id}:${contextoCliente}`;
+    }
+
     async function abrirModalPoliza(poliza = null, datosIniciales = {}) {
         const editando = Boolean(poliza?._id);
         const datosPrellenados = editando ? {
@@ -9890,6 +10235,36 @@ Fecha de firma: {{FECHA}}`;
             duracionMeses: poliza.duracionMeses || 12,
             clienteId: poliza.clienteId?._id || poliza.clienteId || null
         } : datosIniciales;
+        const claveBorradorPoliza = !editando && !window.polizaARenovar
+            ? obtenerClaveBorradorPoliza(datosPrellenados.clienteId)
+            : null;
+        let borradorPoliza = null;
+        if (claveBorradorPoliza) {
+            try {
+                const borradorGuardado = localStorage.getItem(claveBorradorPoliza);
+                if (borradorGuardado) {
+                    const borradorParseado = JSON.parse(borradorGuardado);
+                    if (borradorParseado?.fields && typeof borradorParseado.fields === 'object') {
+                        const decisionBorrador = await Swal.fire({
+                            title: 'Borrador de póliza pendiente',
+                            text: 'Hay una captura sin guardar. ¿Quieres restaurarla o descartarla?',
+                            icon: 'question',
+                            showDenyButton: true,
+                            confirmButtonText: 'Restaurar borrador',
+                            denyButtonText: 'Descartar'
+                        });
+                        if (decisionBorrador.isConfirmed) borradorPoliza = borradorParseado;
+                        if (decisionBorrador.isDenied) localStorage.removeItem(claveBorradorPoliza);
+                    } else {
+                        localStorage.removeItem(claveBorradorPoliza);
+                        showToast('Se descartó un borrador de póliza inválido.', 'warning');
+                    }
+                }
+            } catch (error) {
+                console.error('[abrirModalPoliza] No se pudo recuperar el borrador:', error);
+                showToast('No se pudo leer el borrador guardado de póliza.', 'warning');
+            }
+        }
         const clienteId = datosPrellenados.clienteId || null;
         const estadoFormulario = datosPrellenados.estado || 'Activa';
         const tipoPolizaFormulario = datosPrellenados.tipoPoliza === 'Flotilla' ? 'Flotilla' : 'Individual';
@@ -9912,6 +10287,13 @@ Fecha de firma: {{FECHA}}`;
         }
 
         let recibosRecalculados = false;
+        let montoPrimerReciboManual = borradorPoliza?.montoPrimerReciboManual !== null
+            && borradorPoliza?.montoPrimerReciboManual !== undefined
+            && Number.isFinite(Number(borradorPoliza.montoPrimerReciboManual))
+            ? Number(borradorPoliza.montoPrimerReciboManual)
+            : null;
+        let errorGuardadoBorradorMostrado = false;
+        let asesorIdCambio = '';
         const { value: formValues } = await Swal.fire({
             title: editando ? 'Editar Póliza' : (window.polizaARenovar ? 'Revisar Renovación de Póliza' : 'Registrar Nueva Póliza'),
             width: 'min(920px, 95vw)',
@@ -9979,7 +10361,7 @@ Fecha de firma: {{FECHA}}`;
                         </div>
                         <div class="col-6 mb-3">
                             <label class="form-label" for="poliza-telefono">Teléfono</label>
-                            <input id="poliza-telefono" type="tel" class="swal2-input" value="${escapeHTML(datosPrellenados.clienteTelefono || '')}" placeholder="5512345678">
+                            <input id="poliza-telefono" type="tel" class="swal2-input" value="${escapeHTML(datosPrellenados.clienteTelefono || '')}" placeholder="5512345678" required>
                         </div>
                     </div>
                     <div class="mb-3">
@@ -9989,6 +10371,7 @@ Fecha de firma: {{FECHA}}`;
                             <option value="semestral" ${datosPrellenados.tipoPago === 'semestral' ? 'selected' : ''}>Semestral</option>
                             <option value="trimestral" ${datosPrellenados.tipoPago === 'trimestral' ? 'selected' : ''}>Trimestral</option>
                             <option value="mensual" ${datosPrellenados.tipoPago === 'mensual' ? 'selected' : ''}>Mensual</option>
+                            <option value="contado" ${datosPrellenados.tipoPago === 'contado' ? 'selected' : ''}>Contado</option>
                         </select>
                     </div>
                     <div class="mb-3">
@@ -10132,7 +10515,7 @@ Fecha de firma: {{FECHA}}`;
                         <p id="resumenVistaPreviaRecibos" class="small mb-2"></p>
                         <div class="table-responsive" style="max-height: 240px; overflow-y: auto;">
                             <table class="table table-sm table-bordered mb-0">
-                                <thead><tr><th>Recibo</th><th>Periodo</th><th>Monto</th><th>Pago Neto</th><th>Vencimiento</th><th>Estado</th></tr></thead>
+                                <thead><tr><th>Recibo</th><th>Periodo</th><th>Monto del recibo</th><th>Pago Neto</th><th>Vencimiento</th><th>Estado</th></tr></thead>
                                 <tbody id="tablaVistaPreviaRecibos"></tbody>
                             </table>
                         </div>
@@ -10143,10 +10526,22 @@ Fecha de firma: {{FECHA}}`;
             showCancelButton: true,
             confirmButtonText: editando ? 'Actualizar' : (window.polizaARenovar ? 'Confirmar Renovación' : 'Guardar'),
             cancelButtonText: 'Cancelar',
-            didOpen: () => {
+            didOpen: async popup => {
                 // Mapear datos después de que el modal se abre
                 if (datosPrellenados && Object.keys(datosPrellenados).length > 0) {
                     mapearDatosAFormulario(datosPrellenados);
+                }
+                if (borradorPoliza?.fields) {
+                    popup.querySelectorAll('[id]').forEach(control => {
+                        if (!Object.prototype.hasOwnProperty.call(borradorPoliza.fields, control.id)
+                            || control.id === 'poliza-datos-tarjeta'
+                            || control.type === 'file') return;
+                        if (control.type === 'checkbox') {
+                            control.checked = borradorPoliza.fields[control.id] === true;
+                        } else {
+                            control.value = String(borradorPoliza.fields[control.id] ?? '');
+                        }
+                    });
                 }
                 const selectorTipoPoliza = document.getElementById('tipoPoliza');
                 const actualizarCamposVehiculo = () => {
@@ -10218,6 +10613,7 @@ Fecha de firma: {{FECHA}}`;
                                 montoAbono: nuevoMontoAbono,
                                 forzarDerechoPrimerPago: document.getElementById('emisionEnPrimerPago').checked,
                                 recibos: Array.isArray(poliza?.recibos) ? poliza.recibos : [],
+                                ...(montoPrimerReciboManual !== null ? { montoPrimerReciboManual } : {}),
                                 forzarRecalculo: document.getElementById('poliza-forzar-recalculo')?.checked === true
                             })
                         });
@@ -10230,15 +10626,23 @@ Fecha de firma: {{FECHA}}`;
                     planRecibosCambio = resultadoPreview.recibos;
                     recibosRecalculados = true;
                     const moneda = document.getElementById('poliza-moneda').value || 'MXN';
-                    document.getElementById('tablaVistaPreviaRecibos').innerHTML = planRecibosCambio.map(recibo => `
-                        <tr>
+                    document.getElementById('tablaVistaPreviaRecibos').innerHTML = planRecibosCambio.map((recibo, indice) => {
+                        const esPrimerReciboPendiente = indice === 0
+                            && !['pagado', 'pagado_completo'].includes(String(recibo.estadoRecibo || '').toLowerCase());
+                        const montoHTML = esPrimerReciboPendiente
+                            ? `<input type="number" min="0" step="0.01" class="form-control form-control-sm"
+                                data-monto-primer-recibo value="${escapeHTML(Number(recibo.montoRecibo || 0).toFixed(2))}"
+                                aria-label="Monto del primer recibo">`
+                            : formatCurrency(recibo.montoRecibo, moneda);
+                        return `<tr>
                             <td>${escapeHTML(recibo.numeroRecibo)}</td>
                             <td>${escapeHTML(recibo.periodoCobertura)}</td>
-                            <td class="currency-value">${formatCurrency(recibo.montoRecibo, moneda)}</td>
+                            <td class="currency-value">${montoHTML}</td>
                             <td class="currency-value">${formatCurrency(recibo.montoPagoNeto, moneda)}</td>
                             <td class="date-value">${new Date(recibo.fechaVencimientoRecibo).toLocaleDateString('es-MX')}</td>
                             <td>${escapeHTML(recibo.estadoRecibo)}</td>
-                        </tr>`).join('');
+                        </tr>`;
+                    }).join('');
                     document.getElementById('resumenVistaPreviaRecibos').textContent =
                         `Pagado corregido: ${formatCurrency(resultadoPreview.sumaPagados, moneda)} · Saldo: ${formatCurrency(resultadoPreview.saldoRestante, moneda)}`;
                     document.getElementById('vistaPreviaRecibos').hidden = false;
@@ -10267,6 +10671,44 @@ Fecha de firma: {{FECHA}}`;
                         }));
                 });
                 document.getElementById('emisionEnPrimerPago')?.addEventListener('change', actualizarVistaPreviaRecibos);
+                document.getElementById('tablaVistaPreviaRecibos')?.addEventListener('change', event => {
+                    const input = event.target.closest('[data-monto-primer-recibo]');
+                    if (!input) return;
+                    const monto = Number(input.value);
+                    if (!Number.isFinite(monto) || monto < 0) {
+                        Swal.showValidationMessage('El monto del primer recibo debe ser un número mayor o igual a cero.');
+                        return;
+                    }
+                    montoPrimerReciboManual = monto;
+                    const campoPrimerPago = document.getElementById('poliza-primer-pago');
+                    if (campoPrimerPago) campoPrimerPago.value = String(monto);
+                    actualizarVistaPreviaRecibos({ mostrarError: true });
+                });
+                const guardarBorrador = () => {
+                    if (!claveBorradorPoliza) return;
+                    const fields = {};
+                    popup.querySelectorAll('input[id], select[id], textarea[id]').forEach(control => {
+                        if (control.id === 'poliza-datos-tarjeta' || control.type === 'file') return;
+                        fields[control.id] = control.type === 'checkbox' ? control.checked : control.value;
+                    });
+                    try {
+                        localStorage.setItem(claveBorradorPoliza, JSON.stringify({
+                            fields,
+                            montoPrimerReciboManual,
+                            updatedAt: new Date().toISOString()
+                        }));
+                    } catch (error) {
+                        console.error('[abrirModalPoliza] No se pudo guardar el borrador:', error);
+                        if (!errorGuardadoBorradorMostrado) {
+                            errorGuardadoBorradorMostrado = true;
+                            showToast('No se pudo guardar el borrador en este navegador.', 'warning');
+                        }
+                    }
+                };
+                popup.addEventListener('input', guardarBorrador);
+                popup.addEventListener('change', guardarBorrador);
+                guardarBorrador();
+                if (borradorPoliza) await actualizarVistaPreviaRecibos();
             },
             preConfirm: async () => {
                 const numero = document.getElementById('poliza-numero').value.trim();
@@ -10321,6 +10763,10 @@ Fecha de firma: {{FECHA}}`;
                     Swal.showValidationMessage('Por favor completa todos los campos obligatorios');
                     return;
                 }
+                if (clienteTelefono.replace(/\D/g, '').length < 10) {
+                    Swal.showValidationMessage('Ingresa un teléfono del cliente con al menos 10 dígitos.');
+                    return;
+                }
                 if (!Number.isInteger(duracionMeses) || duracionMeses < 1) {
                     Swal.showValidationMessage('La duración debe ser un número entero de meses igual o mayor a 1.');
                     return;
@@ -10336,19 +10782,10 @@ Fecha de firma: {{FECHA}}`;
                     return;
                 }
 
-                if (editando && asesorId) {
-                    try {
-                        await ejecutarOEncolar(`/api/polizas/${poliza._id}/asignar-asesor`, {
-                            method: 'PUT',
-                            body: JSON.stringify({ nuevoAsesorId: asesorId })
-                        });
-                    } catch (error) {
-                        Swal.showValidationMessage('Error al reasignar asesor: ' + error.message);
-                        return;
-                    }
-                }
+                if (editando) asesorIdCambio = asesorId;
 
                 return {
+                    ...(montoPrimerReciboManual !== null ? { montoPrimerReciboManual } : {}),
                     ...(editando ? {
                     recalcularRecibos: recibosRecalculados
                         || document.getElementById('poliza-forzar-recalculo')?.checked === true,
@@ -10410,10 +10847,29 @@ Fecha de firma: {{FECHA}}`;
 
         try {
             if (editando) {
-                await ejecutarOEncolar(`/api/polizas/${poliza._id}`, {
-                    method: 'PUT',
-                    body: JSON.stringify(formValues)
-                });
+                const respuesta = await guardarPolizaConConfirmacionMontos(
+                    `/api/polizas/${poliza._id}`,
+                    'PUT',
+                    formValues
+                );
+                if (!respuesta) return;
+                if (asesorIdCambio) {
+                    try {
+                        await ejecutarOEncolar(`/api/polizas/${poliza._id}/asignar-asesor`, {
+                            method: 'PUT',
+                            body: JSON.stringify({ nuevoAsesorId: asesorIdCambio })
+                        });
+                    } catch (error) {
+                        console.error('[abrirModalPoliza] Póliza actualizada pero falló la reasignación:', error);
+                        await Swal.fire(
+                            'Póliza actualizada con advertencia',
+                            `Los datos de la póliza se guardaron, pero no se pudo reasignar el asesor: ${escapeHTML(error.message || 'Error desconocido')}`,
+                            'warning'
+                        );
+                        await cargarPolizas(true);
+                        return;
+                    }
+                }
                 await Swal.fire('Éxito', 'Póliza actualizada correctamente', 'success');
                 await cargarPolizas(true);
                 return;
@@ -10431,10 +10887,11 @@ Fecha de firma: {{FECHA}}`;
 
             let responseBody;
             try {
-                responseBody = await ejecutarOEncolar(url, {
-                    method: method,
-                    body: JSON.stringify(formValues)
-                });
+                responseBody = esRenovacion
+                    ? await guardarPolizaConConfirmacionMontos(url, method, formValues)
+                    : await crearPolizaConResolucionDuplicados(url, formValues);
+                if (!responseBody) return;
+                if (responseBody.restaurada) return;
             } catch (error) {
                 if (!esRenovacion && error.code === 'POLIZA_DUPLICADA') {
                     await Swal.fire(
@@ -10491,10 +10948,9 @@ Fecha de firma: {{FECHA}}`;
                             `/api/polizas/papelera/definitivo/${encodeURIComponent(polizaExistente._id)}`,
                             { method: 'DELETE' }
                         );
-                        responseBody = await ejecutarOEncolar(url, {
-                            method: method,
-                            body: JSON.stringify(formValues)
-                        });
+                        responseBody = await crearPolizaConResolucionDuplicados(url, formValues);
+                        if (!responseBody) return;
+                        if (responseBody.restaurada) return;
                     } else {
                         return;
                     }
@@ -10503,6 +10959,14 @@ Fecha de firma: {{FECHA}}`;
                 }
             }
 
+            if (claveBorradorPoliza && !responseBody?.offline) {
+                try {
+                    localStorage.removeItem(claveBorradorPoliza);
+                } catch (error) {
+                    console.error('[abrirModalPoliza] No se pudo limpiar el borrador guardado:', error);
+                    showToast('La póliza se guardó, pero no se pudo limpiar su borrador local.', 'warning');
+                }
+            }
             await Swal.fire('Éxito', window.polizaARenovar ? 'Póliza renovada correctamente' : 'Póliza registrada correctamente', 'success');
             const polizaCreada = responseBody?.poliza
                 || responseBody?.data?.poliza
@@ -11286,8 +11750,11 @@ Fecha de firma: {{FECHA}}`;
 
     // Cobranza Diaria: estado en memoria y UI
     let debounceCobranzaDiaria;
+    let debounceFiltradoCobranza;
     let cobranzaDiariaEventosListos = false;
     let filtroDiasCobranza = 'todos';
+    let filtroEstadoPolizaCobranza = 'vigentes';
+    let filtroDashboardCobranzaPreset = null;
     let estadoCobranza = {
         registros: [],
         fecha: null,
@@ -11313,13 +11780,90 @@ Fecha de firma: {{FECHA}}`;
         });
     }
 
+    function obtenerFiltrosServidorCobranza() {
+        return {
+            filtroDias: filtroDiasCobranza,
+            estadoPoliza: document.getElementById('filtro-estado-poliza-cobranza')?.value || filtroEstadoPolizaCobranza,
+            aseguradora: document.getElementById('filtro-aseguradora-cobranza')?.value || '',
+            asesorId: document.getElementById('filtro-asesor-cobranza')?.value || ''
+        };
+    }
+
+    function obtenerClaveFiltrosServidorCobranza() {
+        return JSON.stringify(obtenerFiltrosServidorCobranza());
+    }
+
+    function existeBusquedaORangoFechasCobranza() {
+        return Boolean(
+            document.getElementById('buscadorCobranzaDiaria')?.value.trim()
+            || document.getElementById('fechaDesdeCobranza')?.value
+            || document.getElementById('fechaHastaCobranza')?.value
+        );
+    }
+
     function filtrarCobranzaUI() {
+        if (debounceFiltradoCobranza) clearTimeout(debounceFiltradoCobranza);
+        debounceFiltradoCobranza = setTimeout(() => {
+            filtroDashboardCobranzaPreset = null;
+            actualizarIndicadorPresetCobranza();
+            filtroEstadoPolizaCobranza = document.getElementById('filtro-estado-poliza-cobranza')?.value || 'vigentes';
+            actualizarIndicadorFiltrosAvanzadosCobranza();
+            if (filtroDiasCobranza === 'urgentes' && existeBusquedaORangoFechasCobranza()) {
+                filtroDiasCobranza = 'todos';
+                actualizarFiltrosDiasCobranza();
+                showToast('El filtro de días cambió a Todos para no ocultar resultados del cliente o rango seleccionado.', 'info');
+            }
+            paginaActualCobranza = 1;
+            const claveFiltrosActuales = obtenerClaveFiltrosServidorCobranza();
+            if (!cobranzaRegistrosCompletosDisponibles || claveFiltrosActuales !== filtrosServidorCobranzaCargados) {
+                cobranzaRegistrosCompletosDisponibles = false;
+                cargarCobranzaDiaria();
+            } else {
+                renderizarTablaCobranza(estadoCobranza.registros);
+            }
+        }, 250);
+    }
+
+    function actualizarIndicadorFiltrosAvanzadosCobranza() {
+        const filtrosActivos = [
+            document.getElementById('filtro-asesor-cobranza')?.value,
+            document.getElementById('filtro-aseguradora-cobranza')?.value,
+            document.getElementById('fechaDesdeCobranza')?.value
+                || document.getElementById('fechaHastaCobranza')?.value
+        ].filter(Boolean).length;
+        const indicador = document.getElementById('contadorFiltrosAvanzadosCobranza');
+        if (!indicador) return;
+        indicador.textContent = String(filtrosActivos);
+        indicador.hidden = filtrosActivos === 0;
+    }
+
+    function cambiarTamanoPaginaCobranza() {
+        const valor = document.getElementById('tamanoPaginaCobranza')?.value || '25';
+        tamanoPaginaCobranza = valor === 'todos' ? 'todos' : Math.max(1, Number(valor) || 25);
         paginaActualCobranza = 1;
-        if (cobranzaPaginacionServidor) {
-            cargarCobranzaDiaria();
-        } else {
-            renderizarTablaCobranza(estadoCobranza.registros);
-        }
+        renderizarPaginaCobranza();
+    }
+
+    function limpiarFiltrosCobranza() {
+        filtroDashboardCobranzaPreset = null;
+        actualizarIndicadorPresetCobranza();
+        document.getElementById('filtro-estado-poliza-cobranza').value = 'vigentes';
+        document.getElementById('filtro-aseguradora-cobranza').value = '';
+        document.getElementById('filtro-asesor-cobranza').value = '';
+        document.getElementById('buscadorCobranzaDiaria').value = '';
+        document.getElementById('tipoFechaCobranza').value = 'vencimiento';
+        document.getElementById('fechaDesdeCobranza').value = '';
+        document.getElementById('fechaHastaCobranza').value = '';
+        document.getElementById('numeroReciboCobranza').value = '';
+        document.getElementById('tamanoPaginaCobranza').value = '25';
+        filtroEstadoPolizaCobranza = 'vigentes';
+        filtroDiasCobranza = 'todos';
+        tamanoPaginaCobranza = 25;
+        paginaActualCobranza = 1;
+        cobranzaRegistrosCompletosDisponibles = false;
+        actualizarIndicadorFiltrosAvanzadosCobranza();
+        actualizarFiltrosDiasCobranza();
+        cargarCobranzaDiaria();
     }
 
     function initEventosCobranzaDiaria() {
@@ -11330,8 +11874,35 @@ Fecha de firma: {{FECHA}}`;
             console.warn('[initEventosCobranzaDiaria] Sección cobranza-diaria no encontrada');
             return;
         }
+        actualizarIndicadorFiltrosAvanzadosCobranza();
 
         seccion.addEventListener('click', async (e) => {
+            const copiarTelefono = e.target.closest('[data-copiar-telefono-cobranza]');
+            if (copiarTelefono) {
+                e.preventDefault();
+                await copiarAlPortapapeles(copiarTelefono.dataset.copiarTelefonoCobranza, 'Teléfono copiado.');
+                return;
+            }
+            const copiarReferencia = e.target.closest('[data-copiar-referencia-cobranza]');
+            if (copiarReferencia) {
+                e.preventDefault();
+                await copiarAlPortapapeles(copiarReferencia.dataset.copiarReferenciaCobranza, 'Referencia de pago copiada.');
+                return;
+            }
+            const toggleFiltrosAvanzados = e.target.closest('[data-cobranza-toggle-advanced]');
+            if (toggleFiltrosAvanzados) {
+                e.preventDefault();
+                const panelFiltrosAvanzados = document.getElementById('panelFiltrosAvanzadosCobranza');
+                if (!panelFiltrosAvanzados) {
+                    console.error('[Cobranza] No se encontró el panel de filtros avanzados.');
+                    return;
+                }
+                const abierto = panelFiltrosAvanzados.hidden;
+                panelFiltrosAvanzados.hidden = !abierto;
+                toggleFiltrosAvanzados.setAttribute('aria-expanded', String(abierto));
+                return;
+            }
+
             if (e.target.closest('#btn-actualizar-cobranza')) {
                 e.preventDefault();
                 cargarCobranzaDiaria();
@@ -11341,9 +11912,16 @@ Fecha de firma: {{FECHA}}`;
             const filtroDiasBtn = e.target.closest('[data-filtro-dias]');
             if (filtroDiasBtn) {
                 e.preventDefault();
-                const filtro = filtroDiasBtn.getAttribute('data-filtro-dias');
+                filtroDashboardCobranzaPreset = null;
+                actualizarIndicadorPresetCobranza();
+                let filtro = filtroDiasBtn.getAttribute('data-filtro-dias');
                 if (['todos', 'urgentes', 'atencion', 'gracia'].includes(filtro)) {
+                    if (filtro === 'urgentes' && existeBusquedaORangoFechasCobranza()) {
+                        filtro = 'todos';
+                        showToast('Hay una búsqueda o rango de fechas activo; se mostrarán Todos los días para no ocultar pagos.', 'info');
+                    }
                     filtroDiasCobranza = filtro;
+                    cobranzaRegistrosCompletosDisponibles = false;
                     actualizarFiltrosDiasCobranza();
                     paginaActualCobranza = 1;
                     cargarCobranzaDiaria();
@@ -11356,19 +11934,37 @@ Fecha de firma: {{FECHA}}`;
                 const polizaId = recordatorioBtn.getAttribute('data-poliza-id');
                 const reciboIndex = Number(recordatorioBtn.getAttribute('data-recibo-index'));
                 const canal = recordatorioBtn.getAttribute('data-cobranza-log-channel');
-                let comentarioPrevio = '';
-                try {
-                    comentarioPrevio = decodeURIComponent(recordatorioBtn.getAttribute('data-comentario') || '');
-                } catch (error) {
-                    console.error('[Cobranza] No se pudo leer el historial previo del recibo:', error);
-                }
+                const tipoCobranza = recordatorioBtn.getAttribute('data-recibo-tipo') || 'recibo';
                 if (polizaId && Number.isSafeInteger(reciboIndex) && reciboIndex >= 0) {
-                    registrarEventoRecordatorioCobranza(polizaId, reciboIndex, canal, comentarioPrevio)
+                    guardarEventoWhatsAppCobranza(polizaId, reciboIndex, canal, tipoCobranza)
                         .catch(error => {
                             console.error('[Cobranza] No se pudo registrar el recordatorio:', error);
-                            showToast('El recordatorio se abrió, pero no se pudo guardar en el historial.', 'warning');
+                            showToast('WhatsApp se abrió, pero no se pudo registrar su apertura en el historial.', 'warning');
                         });
                 }
+            }
+
+            const confirmarWhatsAppBtn = e.target.closest('[data-cobranza-whatsapp-confirm]');
+            if (confirmarWhatsAppBtn) {
+                e.preventDefault();
+                confirmarWhatsAppBtn.disabled = true;
+                const polizaId = confirmarWhatsAppBtn.getAttribute('data-poliza-id');
+                const reciboIndex = Number(confirmarWhatsAppBtn.getAttribute('data-recibo-index'));
+                const tipoCobranza = confirmarWhatsAppBtn.getAttribute('data-recibo-tipo') || 'recibo';
+                try {
+                    await guardarEventoWhatsAppCobranza(
+                        polizaId,
+                        reciboIndex,
+                        'confirmada',
+                        tipoCobranza
+                    );
+                    showToast('Envío de WhatsApp confirmado y guardado.', 'success');
+                } catch (error) {
+                    confirmarWhatsAppBtn.disabled = false;
+                    console.error('[Cobranza] No se pudo confirmar el envío de WhatsApp:', error);
+                    await Swal.fire('Error', error.message || 'No se pudo confirmar el envío.', 'error');
+                }
+                return;
             }
 
             const actionBtn = e.target.closest('[data-cobranza-action]');
@@ -11451,12 +12047,139 @@ Fecha de firma: {{FECHA}}`;
         cobranzaDiariaEventosListos = true;
     }
 
+    function coincidePresetCobranzaDashboard(poliza) {
+        if (!filtroDashboardCobranzaPreset || filtroDashboardCobranzaPreset === 'pendiente') return true;
+        const hoy = new Date();
+        hoy.setHours(0, 0, 0, 0);
+        const recibo = poliza.reciboPendiente || {};
+        const fechaVencimiento = recibo.fechaVencimientoRecibo
+            || recibo.fechaVencimiento
+            || poliza.vencimiento
+            || poliza.proximoPago;
+        const fechaTexto = String(fechaVencimiento || '');
+        const fechaPartes = /^(\d{4})-(\d{2})-(\d{2})/.exec(fechaTexto);
+        const fecha = fechaPartes
+            ? new Date(Number(fechaPartes[1]), Number(fechaPartes[2]) - 1, Number(fechaPartes[3]))
+            : fechaVencimiento ? new Date(fechaVencimiento) : null;
+        if (fecha && !Number.isNaN(fecha.getTime())) fecha.setHours(0, 0, 0, 0);
+
+        if (filtroDashboardCobranzaPreset === 'vencidos') {
+            return Boolean(fecha && fecha < hoy);
+        }
+        if (filtroDashboardCobranzaPreset === 'gracia') {
+            const diasGracia = Number(poliza.diasRestantesGracia);
+            return Number.isFinite(diasGracia) && diasGracia >= 0 && diasGracia <= 7;
+        }
+        if (filtroDashboardCobranzaPreset === 'mes') {
+            return Boolean(fecha
+                && fecha >= hoy
+                && fecha.getMonth() === hoy.getMonth()
+                && fecha.getFullYear() === hoy.getFullYear());
+        }
+        return true;
+    }
+
+    function actualizarIndicadorPresetCobranza() {
+        const indicador = document.getElementById('indicadorPresetCobranza');
+        if (!indicador) return;
+        const etiquetas = {
+            pendiente: 'Filtro rápido: Total pendiente',
+            vencidos: 'Filtro rápido: Recibos vencidos',
+            gracia: 'Filtro rápido: Gracia vence en ≤ 7 días',
+            mes: 'Filtro rápido: Vencen este mes'
+        };
+        indicador.textContent = etiquetas[filtroDashboardCobranzaPreset] || '';
+        indicador.hidden = !filtroDashboardCobranzaPreset;
+    }
+
+    async function abrirCobranzaDesdeDashboard(filtro) {
+        filtroDashboardCobranzaPreset = ['pendiente', 'vencidos', 'gracia', 'mes'].includes(filtro)
+            ? filtro
+            : 'pendiente';
+        actualizarIndicadorPresetCobranza();
+        const valoresIniciales = {
+            'filtro-estado-poliza-cobranza': 'vigentes',
+            'filtro-aseguradora-cobranza': '',
+            'filtro-asesor-cobranza': '',
+            buscadorCobranzaDiaria: '',
+            tipoFechaCobranza: 'vencimiento',
+            fechaDesdeCobranza: '',
+            fechaHastaCobranza: '',
+            numeroReciboCobranza: '',
+            tamanoPaginaCobranza: '25'
+        };
+        Object.entries(valoresIniciales).forEach(([id, value]) => {
+            const input = document.getElementById(id);
+            if (input) input.value = value;
+        });
+        filtroDiasCobranza = 'todos';
+        filtroEstadoPolizaCobranza = 'vigentes';
+        tamanoPaginaCobranza = 25;
+        paginaActualCobranza = 1;
+        actualizarFiltrosDiasCobranza();
+        await mostrarSeccion('cobranza-diaria');
+    }
+
     function actualizarFiltrosDiasCobranza() {
         document.querySelectorAll('[data-filtro-dias]').forEach((btn) => {
             const activo = btn.getAttribute('data-filtro-dias') === filtroDiasCobranza;
             btn.classList.toggle('active', activo);
             btn.setAttribute('aria-pressed', activo ? 'true' : 'false');
         });
+    }
+
+    async function obtenerTodasLasPaginasCobranza(parametrosBase, forzarRecarga, primeraPeticionSilenciosa) {
+        const limite = 100;
+        const cacheBuster = forzarRecarga ? String(Date.now()) : '';
+        const solicitarPagina = async (pagina, silent) => {
+            const params = new URLSearchParams(parametrosBase);
+            params.set('page', String(pagina));
+            params.set('limit', String(limite));
+            if (cacheBuster) params.set('_', cacheBuster);
+            return fetchAPI(`/api/polizas/cobranza-diaria?${params.toString()}`, {
+                silent,
+                ...(forzarRecarga ? { cache: 'no-store' } : {})
+            });
+        };
+        const primeraRespuesta = await solicitarPagina(1, primeraPeticionSilenciosa);
+        if (primeraRespuesta?.offline) return primeraRespuesta;
+        if (!Array.isArray(primeraRespuesta?.registros)) {
+            throw new Error('El servidor devolvió una respuesta de Cobranza Diaria sin registros.');
+        }
+
+        const totalPaginas = Math.max(1, Number(primeraRespuesta.pagination?.registros?.totalPages) || 1);
+        const registros = [...primeraRespuesta.registros];
+        for (let primeraPaginaLote = 2; primeraPaginaLote <= totalPaginas; primeraPaginaLote += 4) {
+            const paginasLote = [];
+            for (let pagina = primeraPaginaLote; pagina < primeraPaginaLote + 4 && pagina <= totalPaginas; pagina += 1) {
+                paginasLote.push(pagina);
+            }
+            const respuestasLote = await Promise.all(paginasLote.map(pagina => solicitarPagina(pagina, true)));
+            respuestasLote.forEach(respuesta => {
+                if (!Array.isArray(respuesta?.registros)) {
+                    throw new Error('Una página de Cobranza Diaria llegó sin registros.');
+                }
+                registros.push(...respuesta.registros);
+            });
+        }
+
+        const registrosUnicos = new Map();
+        registros.forEach(registro => {
+            const recibo = registro.reciboPendiente || {};
+            const identificadorRecibo = recibo._id
+                || `${registro.reciboPendienteTipo || ''}:${registro.reciboPendienteIndex ?? recibo.numeroRecibo ?? ''}`;
+            registrosUnicos.set(`${registro.polizaId || ''}:${identificadorRecibo}`, registro);
+        });
+        const totalEsperado = Number(primeraRespuesta.pagination?.registros?.total);
+        if (Number.isFinite(totalEsperado) && registrosUnicos.size !== totalEsperado) {
+            throw new Error('El total de registros cambió durante la carga. Actualiza Cobranza Diaria e inténtalo nuevamente.');
+        }
+        return {
+            ...primeraRespuesta,
+            registros: Array.from(registrosUnicos.values()),
+            pagination: null,
+            registrosCompletos: true
+        };
     }
 
     async function cargarCobranzaDiaria(forzarRecarga = false) {
@@ -11477,12 +12200,13 @@ Fecha de firma: {{FECHA}}`;
             }
 
             const paginacion = document.getElementById('paginacionCobranza');
+            filtroEstadoPolizaCobranza = document.getElementById('filtro-estado-poliza-cobranza')?.value || filtroEstadoPolizaCobranza;
+            const claveFiltrosServidorSolicitados = obtenerClaveFiltrosServidorCobranza();
             const renderizar = datos => {
                 estadoCobranza.registros = datos.registros
                     || [...(datos.vencidas || []), ...(datos.cobrosHoy || []), ...(datos.porVencer || [])];
-                cobranzaPaginacionServidor = datos.pagination?.registros
-                    ? datos.pagination
-                    : null;
+                cobranzaRegistrosCompletosDisponibles = datos.registrosCompletos === true;
+                filtrosServidorCobranzaCargados = claveFiltrosServidorSolicitados;
                 estadoCobranza.fecha = datos.fecha || null;
                 estadoCobranza.totales = datos.totales || {
                     vencidas: 0,
@@ -11512,26 +12236,44 @@ Fecha de firma: {{FECHA}}`;
                 if (kpiCobranzaHoy) kpiCobranzaHoy.textContent = estadoCobranza.totales.cobrosHoy || 0;
             };
 
-            const claveCacheCobranza = `backup_cobranza_diaria_${filtroDiasCobranza}`;
+            const filtrosServidor = obtenerFiltrosServidorCobranza();
+            const claveCacheCobranza = `backup_cobranza_diaria_v2_${encodeURIComponent(JSON.stringify(filtrosServidor))}`;
             const datosCacheados = forzarRecarga
                 ? null
-                : leerRespaldoOffline(claveCacheCobranza)
-                    || (filtroDiasCobranza === 'todos' ? leerRespaldoOffline('backup_cobranza_diaria') : null);
+                : leerRespaldoOffline(claveCacheCobranza);
             const tieneCache = datosCacheados && typeof datosCacheados === 'object';
+            const renderizarSeguro = datos => {
+                try {
+                    renderizar(datos);
+                    return true;
+                } catch (error) {
+                    console.error('[cargarCobranzaDiaria] Error al renderizar la respuesta:', error);
+                    tabla.removeAttribute('aria-busy');
+                    tabla.innerHTML = '<tr><td colspan="7" class="text-center text-danger">No se pudo mostrar la cobranza por un error de renderizado.</td></tr>';
+                    if (sinCobranza) sinCobranza.style.display = 'none';
+                    registrosFiltradosCompletos = [];
+                    paginaActualCobranza = 1;
+                    if (paginacion) paginacion.innerHTML = '';
+                    cobranzaRegistrosCompletosDisponibles = false;
+                    filtrosServidorCobranzaCargados = null;
+                    return false;
+                }
+            };
+            let cacheRenderizado = false;
             if (tieneCache) {
-                renderizar(datosCacheados);
+                cacheRenderizado = renderizarSeguro(datosCacheados);
             } else {
-                renderTableSkeleton(tabla, ['Cliente', 'Tipo de Póliza', 'Monto a Pagar', 'Vencimiento', 'Estado', 'Días Restantes', 'Acciones']);
-                cobranzaGlobales = [];
+                renderTableSkeleton(tabla, ['Cliente', 'Tipo de Póliza', 'Monto a Pagar', 'Vencimiento', 'Estado de póliza', 'Días Restantes', 'Acciones']);
+                registrosFiltradosCompletos = [];
                 paginaActualCobranza = 1;
                 if (paginacion) paginacion.innerHTML = '';
                 if (sinCobranza) sinCobranza.style.display = 'none';
             }
 
             if (!navigator.onLine) {
-                if (!tieneCache) {
+                if (!cacheRenderizado || !cobranzaRegistrosCompletosDisponibles) {
                     tabla.removeAttribute('aria-busy');
-                    tabla.innerHTML = '<tr><td colspan="7" class="text-center text-muted">No hay datos locales disponibles.</td></tr>';
+                    tabla.innerHTML = '<tr><td colspan="7" class="text-center text-muted">Conéctate para cargar el listado completo de cobranza; no hay un respaldo completo disponible.</td></tr>';
                 } else {
                     showToast('Modo Offline: Mostrando cobranza guardada.', 'info');
                 }
@@ -11540,36 +12282,46 @@ Fecha de firma: {{FECHA}}`;
 
             try {
                 const params = new URLSearchParams({
-                    page: String(paginaActualCobranza),
-                    limit: String(limitePolizas),
-                    filtroDias: filtroDiasCobranza
+                    filtroDias: filtroDiasCobranza,
+                    estadoPoliza: filtroEstadoPolizaCobranza
                 });
-                const search = (document.getElementById('buscadorCobranzaDiaria')?.value || '').trim();
                 const aseguradora = document.getElementById('filtro-aseguradora-cobranza')?.value || '';
                 const asesorId = document.getElementById('filtro-asesor-cobranza')?.value || '';
-                if (search) params.set('search', search);
                 if (aseguradora) params.set('aseguradora', aseguradora);
                 if (asesorId) params.set('asesorId', asesorId);
-                if (forzarRecarga) params.set('_', String(Date.now()));
-                const datos = await fetchAPI(`/api/polizas/cobranza-diaria?${params.toString()}`, {
-                    silent: tieneCache,
-                    ...(forzarRecarga ? { cache: 'no-store' } : {})
-                });
+                const datos = await obtenerTodasLasPaginasCobranza(params, forzarRecarga, tieneCache);
                 if (datos?.offline) {
                     tabla.removeAttribute('aria-busy');
-                    tabla.innerHTML = '<tr><td colspan="7" class="text-center text-muted">No hay datos locales disponibles.</td></tr>';
+                    tabla.innerHTML = '<tr><td colspan="7" class="text-center text-muted">Conéctate para cargar el listado completo de cobranza; no hay un respaldo completo disponible.</td></tr>';
                     return;
                 }
+                if (datos.registrosCompletos !== true) {
+                    throw new Error('No se pudo verificar que se cargaron todas las páginas de Cobranza Diaria.');
+                }
+                if (claveFiltrosServidorSolicitados !== obtenerClaveFiltrosServidorCobranza()) return;
                 guardarRespaldoOffline(claveCacheCobranza, datos);
-                renderizar(datos);
+                renderizarSeguro(datos);
             } catch (error) {
-                if (tieneCache) {
-                    showToast('Modo Offline: Mostrando cobranza guardada.', 'info');
+                if (claveFiltrosServidorSolicitados !== obtenerClaveFiltrosServidorCobranza()) return;
+                console.error('[cargarCobranzaDiaria] Error al consultar Cobranza Diaria:', error);
+                if (tieneCache && cacheRenderizado) {
+                    const errorOffline = esErrorOffline(error) || !navigator.onLine;
+                    showToast(
+                        errorOffline
+                            ? 'Modo Offline: Mostrando cobranza guardada.'
+                            : 'No se pudo actualizar Cobranza Diaria; se muestra el respaldo completo anterior.',
+                        errorOffline ? 'info' : 'warning'
+                    );
                     return;
                 }
                 tabla.removeAttribute('aria-busy');
-                tabla.innerHTML = '<tr><td colspan="7" class="text-center text-muted">No hay datos locales disponibles.</td></tr>';
-                cobranzaGlobales = [];
+                const mensajeError = esErrorOffline(error)
+                    ? 'No hay un respaldo completo disponible sin conexión.'
+                    : error?.status
+                        ? `No se pudo consultar Cobranza Diaria (HTTP ${error.status}).`
+                        : 'No se pudo cargar el listado completo. Reintenta desde Actualizar.';
+                tabla.innerHTML = `<tr><td colspan="7" class="text-center text-danger">${escapeHTML(mensajeError)}</td></tr>`;
+                registrosFiltradosCompletos = [];
                 paginaActualCobranza = 1;
                 if (paginacion) paginacion.innerHTML = '';
             }
@@ -11593,19 +12345,117 @@ Fecha de firma: {{FECHA}}`;
             : null;
     }
 
+    function esPolizaVigenteParaCobranza(poliza) {
+        const estado = String(poliza?.estado || '').toLowerCase();
+        if (['cancelada', 'renovada', 'vencida'].includes(estado)) return false;
+        if (poliza?.yaRenovada !== true) return true;
+        const vencimiento = poliza?.vencimiento ? new Date(poliza.vencimiento) : null;
+        if (!vencimiento || Number.isNaN(vencimiento.getTime())) return false;
+        const hoy = new Date();
+        hoy.setHours(0, 0, 0, 0);
+        vencimiento.setHours(0, 0, 0, 0);
+        return vencimiento >= hoy;
+    }
+
+    function obtenerEstadoVisualCobranza(poliza) {
+        const estado = String(poliza?.estado || '');
+        if (estado.toLowerCase() === 'cancelada') return { texto: 'Cancelada', clase: 'bg-danger' };
+        if (estado.toLowerCase() === 'vencida') return { texto: 'Vencida', clase: 'bg-danger' };
+        if (estado.toLowerCase() === 'renovada') return { texto: 'Renovada', clase: 'bg-secondary' };
+        if (/pendiente[\s_-]*renovaci[oó]n/i.test(estado)) {
+            return { texto: 'PendienteRenovacion', clase: 'bg-warning text-dark' };
+        }
+        if (poliza?.yaRenovada === true && esPolizaVigenteParaCobranza(poliza)) {
+            return { texto: 'Activa • Ya renovada', clase: 'bg-success' };
+        }
+        return { texto: 'Activa', clase: 'bg-success' };
+    }
+
+    function obtenerFechaVencimientoCobranza(poliza) {
+        const recibo = poliza.reciboPendiente || null;
+        return recibo?.fechaVencimientoRecibo
+            || recibo?.fechaVencimiento
+            || (poliza.tipoGestion === 'vencimiento_poliza' ? poliza.vencimiento : poliza.proximoPago);
+    }
+
+    function normalizarDiaCobranza(fechaValor) {
+        if (!fechaValor) return null;
+        const fechaSolo = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(fechaValor));
+        const fecha = fechaValor instanceof Date
+            ? fechaValor
+            : fechaSolo
+                ? new Date(Number(fechaSolo[1]), Number(fechaSolo[2]) - 1, Number(fechaSolo[3]))
+                : new Date(fechaValor);
+        if (Number.isNaN(fecha.getTime())) return null;
+        return new Date(fecha.getFullYear(), fecha.getMonth(), fecha.getDate()).getTime();
+    }
+
+    function coincideFiltroNumeroRecibo(poliza, filtro) {
+        const terminos = String(filtro || '').split(/[,;\n]+/).map(termino => termino.trim()).filter(Boolean);
+        if (!terminos.length) return true;
+        const recibo = poliza.reciboPendiente || {};
+        const numeroRecibo = String(recibo.numeroRecibo || '');
+        const periodo = String(recibo.periodoCobertura || '');
+        return terminos.some(termino => {
+            const numeroExplicito = /^\s*(?:recibo\s+)?(\d+)\s*$/i.exec(termino);
+            if (numeroExplicito) {
+                const numeroBuscado = Number(numeroExplicito[1]);
+                const numerosRecibo = numeroRecibo.match(/\d+/g) || [];
+                const numerosPeriodo = periodo.match(/\d+/g) || [];
+                const parcialidadPeriodo = periodo.includes('/') ? numerosPeriodo.slice(0, 1) : numerosPeriodo;
+                return [...numerosRecibo, ...parcialidadPeriodo]
+                    .some(numero => Number(numero) === numeroBuscado);
+            }
+            const escapado = termino.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const patron = new RegExp(`(^|[^a-z0-9])${escapado}(?=$|[^a-z0-9])`, 'i');
+            return [numeroRecibo, `Recibo ${numeroRecibo}`, periodo].some(valor => patron.test(valor));
+        });
+    }
+
+    function coincideRangoFechasCobranza(poliza) {
+        const desdeValor = document.getElementById('fechaDesdeCobranza')?.value || '';
+        const hastaValor = document.getElementById('fechaHastaCobranza')?.value || '';
+        if (!desdeValor && !hastaValor) return true;
+        const tipoFecha = document.getElementById('tipoFechaCobranza')?.value || 'vencimiento';
+        const fechaRegistro = tipoFecha === 'gracia'
+            ? obtenerFechaFinGraciaCobranza(poliza)
+            : obtenerFechaVencimientoCobranza(poliza);
+        const diaRegistro = normalizarDiaCobranza(fechaRegistro);
+        const diaDesde = desdeValor ? normalizarDiaCobranza(desdeValor) : null;
+        const diaHasta = hastaValor ? normalizarDiaCobranza(hastaValor) : null;
+        if (diaRegistro === null) return false;
+        return (diaDesde === null || diaRegistro >= diaDesde)
+            && (diaHasta === null || diaRegistro <= diaHasta);
+    }
+
     function renderizarTablaCobranza(polizas) {
         const asesorSeleccionado = document.getElementById('filtro-asesor-cobranza')?.value || '';
         const aseguradoraSeleccionada = document.getElementById('filtro-aseguradora-cobranza')?.value || '';
+        const estadoSeleccionado = document.getElementById('filtro-estado-poliza-cobranza')?.value || filtroEstadoPolizaCobranza;
         const textoBusqueda = (document.getElementById('buscadorCobranzaDiaria')?.value || '').trim().toLowerCase();
+        const filtroNumeroRecibo = document.getElementById('numeroReciboCobranza')?.value || '';
         const filtradas = (Array.isArray(polizas) ? polizas : []).filter(poliza =>
             (!asesorSeleccionado || String(poliza.asesorId || '') === asesorSeleccionado)
             && (!aseguradoraSeleccionada || poliza.aseguradora === aseguradoraSeleccionada)
+            && (estadoSeleccionado === 'todas'
+                || (estadoSeleccionado === 'canceladas'
+                    ? String(poliza.estado || '').toLowerCase() === 'cancelada'
+                    : esPolizaVigenteParaCobranza(poliza)))
             && (!textoBusqueda
-                || String(poliza.cliente || '').toLowerCase().includes(textoBusqueda)
-                || String(poliza.numeroPoliza || '').toLowerCase().includes(textoBusqueda))
+                || [
+                    poliza.cliente,
+                    poliza.numeroPoliza,
+                    poliza.vehiculo,
+                    poliza.descripcionVehiculo,
+                    poliza.numeroSerie,
+                    poliza.placas
+                ].some(valor => String(valor || '').toLowerCase().includes(textoBusqueda)))
+            && coincideFiltroNumeroRecibo(poliza, filtroNumeroRecibo)
+            && coincideRangoFechasCobranza(poliza)
+            && coincidePresetCobranzaDashboard(poliza)
         );
-        cobranzaGlobales = filtradas;
-        if (!cobranzaPaginacionServidor) paginaActualCobranza = 1;
+        registrosFiltradosCompletos = filtradas;
+        paginaActualCobranza = 1;
         renderizarPaginaCobranza();
     }
 
@@ -11616,6 +12466,12 @@ Fecha de firma: {{FECHA}}`;
         return mensaje;
     }
 
+    function obtenerTamañoPaginaCobranza() {
+        return tamanoPaginaCobranza === 'todos'
+            ? Math.max(registrosFiltradosCompletos.length, 1)
+            : Math.max(1, Number(tamanoPaginaCobranza) || 25);
+    }
+
     function renderizarPaginaCobranza() {
         const tabla = document.getElementById('tablaCobranzaDiariaBody');
         const sinCobranza = document.getElementById('sin-cobranza');
@@ -11623,20 +12479,16 @@ Fecha de firma: {{FECHA}}`;
         if (!tabla) return;
         tabla.removeAttribute('aria-busy');
 
-        const paginacionRegistros = cobranzaPaginacionServidor?.registros;
-        const totalPaginas = paginacionRegistros
-            ? paginacionRegistros.totalPages
-            : Math.ceil(cobranzaGlobales.length / limitePolizas);
+        const tamañoPagina = obtenerTamañoPaginaCobranza();
+        const totalPaginas = Math.ceil(registrosFiltradosCompletos.length / tamañoPagina);
         paginaActualCobranza = totalPaginas
             ? Math.min(Math.max(paginaActualCobranza, 1), totalPaginas)
             : 1;
-        const inicio = (paginaActualCobranza - 1) * limitePolizas;
-        const polizasPagina = paginacionRegistros
-            ? cobranzaGlobales
-            : cobranzaGlobales.slice(inicio, inicio + limitePolizas);
+        const inicio = (paginaActualCobranza - 1) * tamañoPagina;
+        const polizasPagina = registrosFiltradosCompletos.slice(inicio, inicio + tamañoPagina);
         const contadorCobranza = document.getElementById('contadorCobranza');
         if (contadorCobranza) {
-            const totalRegistros = paginacionRegistros?.total ?? cobranzaGlobales.length;
+            const totalRegistros = registrosFiltradosCompletos.length;
             contadorCobranza.textContent = `${totalRegistros} ${totalRegistros === 1 ? 'registro' : 'registros'}`;
         }
 
@@ -11644,6 +12496,7 @@ Fecha de firma: {{FECHA}}`;
             tabla.innerHTML = polizasPagina.map(p => {
                 const polizaIdAttr = escapeHTML(String(p.polizaId || ''));
                 const reciboPendiente = p.reciboPendiente || null;
+                const comentarioPrevioCodificado = encodeURIComponent(reciboPendiente?.comentarioCobranza || '');
                 const fechaFinGracia = obtenerFechaFinGraciaCobranza(p);
                 const fechaVencimiento = p.vencimiento ? new Date(p.vencimiento).toLocaleDateString('es-MX') : 'N/A';
                 const fechaProximoPagoValor = fechaFinGracia || p.proximoPago;
@@ -11666,14 +12519,11 @@ Fecha de firma: {{FECHA}}`;
                 const indicadorGracia = fechaFinGracia && (reciboPendiente || p.tipoGestion === 'pago_pendiente')
                     ? `<small class="d-block text-muted cobranza-grace-indicator">Vence gracia: ${escapeHTML(fechaFinGracia.toLocaleDateString('es-MX'))} • ${diasRestantesGracia > 0 ? `Faltan ${diasRestantesGracia} días` : diasRestantesGracia === 0 ? 'Vence hoy' : `Gracia vencida hace ${Math.abs(diasRestantesGracia)} días`}</small>`
                     : '';
-                const montoPagar = reciboPendiente?.montoRecibo ?? p.montoPagar ?? 0;
+                const montoPagar = obtenerMontoRecibo(reciboPendiente, p);
                 const moneda = p.moneda || 'MXN';
                 const montoFormateado = formatCurrency(montoPagar, moneda);
-
-                let estadoClase = 'bg-secondary';
-                if (p.estado === 'Activa') estadoClase = 'bg-success';
-                else if (p.estado === 'Por Vencer') estadoClase = 'bg-warning';
-                else if (p.estado === 'Vencida') estadoClase = 'bg-danger';
+                const advertenciaMonto = renderizarAdvertenciaMontoRecibo(reciboPendiente, p, moneda);
+                const estadoVisual = obtenerEstadoVisualCobranza(p);
 
                 let diasClase = 'text-primary';
                 let diasTexto = p.diasRestantes + ' días';
@@ -11692,6 +12542,7 @@ Fecha de firma: {{FECHA}}`;
 
                 // Alerta pre-envío: mostrar ⚠️ si faltan 4-5 días y no hay enlace
                 const esCargoAutomatico = p.esCargoAutomatico === true;
+                const polizaNoCobrable = ['cancelada', 'renovada'].includes(String(p.estado || '').toLowerCase());
                 const mostrarAlertaEnlace = (p.diasRestantes >= 4 && p.diasRestantes <= 5) && !p.enlacePago;
                 const alertaEnlace = mostrarAlertaEnlace
                     ? '<span class="me-1" title="Falta enlace de pago para envío automático">⚠️</span>'
@@ -11702,7 +12553,10 @@ Fecha de firma: {{FECHA}}`;
                 const nombreClienteConAlerta = `${alertaEnlace}${escapeHTML(p.cliente || '')}${badgeCargoAutomatico}`;
 
                 const telefonoLimpio = p.telefono ? p.telefono.replace(/[^0-9]/g, '') : '';
-                const telefonoValido = telefonoLimpio.length === 10 && /^\d+$/.test(telefonoLimpio);
+                const telefonoValido = telefonoLimpio.length >= 10 && /^\d+$/.test(telefonoLimpio);
+                const telefonoMostrar = telefonoValido
+                    ? '<small class="d-block text-muted">' + escapeHTML(p.telefono) + ' <button type="button" class="btn btn-link btn-sm p-0 align-baseline" data-copiar-telefono-cobranza="' + escapeHTML(p.telefono) + '" aria-label="Copiar teléfono">Copiar</button></small>'
+                    : '<small class="d-block text-warning">Sin teléfono registrado</small>';
 
                 // Construir mensaje de WhatsApp con enlace de pago si existe
                 const mensajeWhatsAppBase = crearMensajeCobranzaDiaria({
@@ -11715,9 +12569,9 @@ Fecha de firma: {{FECHA}}`;
                 });
                 const mensajeWhatsApp = encodeURIComponent(mensajeWhatsAppBase);
 
-                const whatsappUrl = telefonoValido ? 'https://wa.me/52' + telefonoLimpio + '?text=' + mensajeWhatsApp : '#';
+                const whatsappNumero = telefonoLimpio.length === 10 ? '52' + telefonoLimpio : telefonoLimpio;
+                const whatsappUrl = telefonoValido ? 'https://wa.me/' + whatsappNumero + '?text=' + mensajeWhatsApp : '#';
 
-                const comentarioPrevioCodificado = encodeURIComponent(reciboPendiente?.comentarioCobranza || '');
                 const reciboIndex = Number(p.reciboPendienteIndex ?? p.indiceRecibo);
                 const reciboTipo = p.reciboPendienteTipo || 'recibo';
                 const reciboId = reciboPendiente?._id ? escapeHTML(String(reciboPendiente._id)) : '';
@@ -11726,14 +12580,24 @@ Fecha de firma: {{FECHA}}`;
                     && Number.isSafeInteger(reciboIndex) && reciboIndex >= 0
                     ? reciboIndex
                     : '';
-                const atributosHistorial = reciboPendiente && reciboIndexAccion !== ''
-                    ? ' data-cobranza-log-channel="whatsapp" data-poliza-id="' + polizaIdAttr + '" data-recibo-index="' + reciboIndex + '" data-comentario="' + comentarioPrevioCodificado + '"'
+                const reciboIndexWhatsApp = reciboPendiente
+                    && Number.isSafeInteger(reciboIndex) && reciboIndex >= 0
+                    ? reciboIndex
+                    : '';
+                const atributosHistorial = reciboIndexWhatsApp !== ''
+                    ? ' data-cobranza-log-channel="whatsapp" data-poliza-id="' + polizaIdAttr + '" data-recibo-index="' + reciboIndexWhatsApp + '" data-recibo-tipo="' + escapeHTML(reciboTipo) + '"'
                     : '';
                 const whatsappButton = esCargoAutomatico
                     ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Cargo automático: no se envían recordatorios" aria-label="Recordatorio no disponible para cargo automático"><i class="bi bi-whatsapp" aria-hidden="true"></i></button>'
+                    : polizaNoCobrable
+                        ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Póliza cancelada o renovada" aria-label="Recordatorio no disponible para esta póliza"><i class="bi bi-whatsapp" aria-hidden="true"></i></button>'
                     : telefonoValido
                         ? '<a href="' + whatsappUrl + '" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-success cobranza-icon-button" title="WhatsApp" aria-label="WhatsApp"' + atributosHistorial + '><i class="bi bi-whatsapp" aria-hidden="true"></i></a>'
                         : '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="' + escapeHTML(telefonoLimpio ? 'WhatsApp: formato de teléfono inválido (requiere 10 dígitos)' : 'WhatsApp: sin teléfono registrado') + '" aria-label="WhatsApp no disponible"><i class="bi bi-whatsapp" aria-hidden="true"></i></button>';
+                const whatsappPendiente = reciboPendiente?.whatsappPendienteConfirmacion === true;
+                const botonConfirmarWhatsApp = whatsappPendiente && !polizaNoCobrable
+                    ? '<button type="button" class="btn btn-sm btn-outline-success" data-cobranza-whatsapp-confirm data-poliza-id="' + polizaIdAttr + '" data-recibo-index="' + reciboIndexWhatsApp + '" data-recibo-tipo="' + escapeHTML(reciboTipo) + '" title="Confirmar que el mensaje se envió">✓ Confirmar envío</button><small class="text-warning d-block">Pendiente de confirmar</small>'
+                    : '';
 
                 // Verificar si ya se envió un correo recientemente (últimos 7 días)
                 const fechaLimite = new Date();
@@ -11747,6 +12611,8 @@ Fecha de firma: {{FECHA}}`;
                 let botonCorreo;
                 if (esCargoAutomatico) {
                     botonCorreo = '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Cargo automático: no se envían recordatorios" aria-label="Recordatorio no disponible para cargo automático"><i class="bi bi-envelope" aria-hidden="true"></i></button>';
+                } else if (polizaNoCobrable) {
+                    botonCorreo = '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Póliza cancelada o renovada" aria-label="Recordatorio no disponible para esta póliza"><i class="bi bi-envelope" aria-hidden="true"></i></button>';
                 } else if (tieneCorreoReciente) {
                     botonCorreo = '<button type="button" class="btn btn-sm btn-secondary cobranza-icon-button" data-cobranza-action="correo-confirmado" data-poliza-id="' + polizaIdAttr + '" data-recibo-index="' + reciboIndexAccion + '" data-comentario="' + comentarioPrevioCodificado + '" title="Correo enviado recientemente; clic para reenviar" aria-label="Reenviar correo"><i class="bi bi-check-circle" aria-hidden="true"></i></button>';
                 } else {
@@ -11758,8 +12624,12 @@ Fecha de firma: {{FECHA}}`;
                         : '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Sin referencia de tarjeta registrada" aria-label="Sin referencia de tarjeta registrada"><i class="bi bi-credit-card" aria-hidden="true"></i></button>'
                     : '';
                 const botonEditar = '<button type="button" class="btn btn-sm btn-outline-primary cobranza-icon-button" data-cobranza-action="editar" data-poliza-id="' + polizaIdAttr + '" title="Editar Póliza" aria-label="Editar póliza"><i class="bi bi-pencil" aria-hidden="true"></i></button>';
-                const botonEnlace = '<button type="button" class="btn btn-sm btn-outline-info cobranza-icon-button" onclick="app.agregarEnlacePago(\'' + polizaIdAttr + '\')" title="Agregar Enlace de Pago" aria-label="Agregar enlace de pago"><i class="bi bi-link-45deg" aria-hidden="true"></i></button>';
-                const botonResolver = '<button type="button" class="btn btn-sm btn-warning btn-pagar-cobranza cobranza-icon-button ms-1" data-id="' + polizaIdAttr + '" data-index="' + (Number.isSafeInteger(reciboIndex) && reciboIndex >= 0 ? reciboIndex : '') + '" onclick="app.marcarCobranzaResuelta(\'' + polizaIdAttr + '\', ' + Number(p.montoPagar || 0) + ', ' + (Number.isSafeInteger(reciboIndex) && reciboIndex >= 0 ? reciboIndex : 'null') + ', \'' + escapeHTML(reciboTipo) + '\', \'' + reciboId + '\')" title="Pagar" aria-label="Pagar"><i class="bi bi-currency-dollar text-dark" aria-hidden="true"></i></button>';
+                const botonEnlace = polizaNoCobrable
+                    ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Póliza cancelada o renovada" aria-label="Enlace de pago no disponible"><i class="bi bi-link-45deg" aria-hidden="true"></i></button>'
+                    : '<button type="button" class="btn btn-sm btn-outline-info cobranza-icon-button" onclick="app.agregarEnlacePago(\'' + polizaIdAttr + '\')" title="Agregar Enlace de Pago" aria-label="Agregar enlace de pago"><i class="bi bi-link-45deg" aria-hidden="true"></i></button>';
+                const botonResolver = polizaNoCobrable
+                    ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button ms-1" disabled title="Póliza cancelada o renovada" aria-label="Pago no disponible"><i class="bi bi-currency-dollar" aria-hidden="true"></i></button>'
+                    : '<button type="button" class="btn btn-sm btn-warning btn-pagar-cobranza cobranza-icon-button ms-1" data-id="' + polizaIdAttr + '" data-index="' + (Number.isSafeInteger(reciboIndex) && reciboIndex >= 0 ? reciboIndex : '') + '" onclick="app.marcarCobranzaResuelta(\'' + polizaIdAttr + '\', ' + Number(p.montoPagar || 0) + ', ' + (Number.isSafeInteger(reciboIndex) && reciboIndex >= 0 ? reciboIndex : 'null') + ', \'' + escapeHTML(reciboTipo) + '\', \'' + reciboId + '\')" title="Pagar" aria-label="Pagar"><i class="bi bi-currency-dollar text-dark" aria-hidden="true"></i></button>';
                 const botonNotas = reciboPendiente && permiteHistorialRecibo && Number.isSafeInteger(reciboIndex) && reciboIndex >= 0
                     ? '<button type="button" class="btn btn-sm btn-info btn-notas-cobranza cobranza-icon-button ms-1" data-cobranza-action="nota" data-id="' + polizaIdAttr + '" data-index="' + reciboIndex + '" data-notas="' + comentarioPrevioCodificado + '" title="Historial y Notas" aria-label="Historial y Notas"><i class="bi bi-chat-dots-fill text-white" aria-hidden="true"></i></button>'
                     : '';
@@ -11774,9 +12644,16 @@ Fecha de firma: {{FECHA}}`;
                 const detalleRecibo = reciboPendiente
                     ? '<small class="d-block text-info">' + escapeHTML([reciboPendiente.numeroRecibo, reciboPendiente.periodoCobertura].filter(Boolean).join(' · ')) + '</small>'
                     : '';
+                const datosReferenciaPago = [
+                    reciboPendiente?.referenciaPago
+                        ? '<small class="d-block">Referencia: ' + escapeHTML(reciboPendiente.referenciaPago)
+                            + ' <button type="button" class="btn btn-link btn-sm p-0 align-baseline" data-copiar-referencia-cobranza="' + escapeHTML(reciboPendiente.referenciaPago) + '">📋 Copiar referencia</button></small>'
+                        : '',
+                    reciboPendiente?.convenio ? '<small class="d-block">Convenio: ' + escapeHTML(reciboPendiente.convenio) + '</small>' : '',
+                    reciboPendiente?.cuentaPago ? '<small class="d-block">Cuenta: ' + escapeHTML(reciboPendiente.cuentaPago) + '</small>' : ''
+                ].join('');
 
-                const estadoTextoClase = estadoClase === 'bg-warning' ? ' text-dark' : '';
-                return '<tr><td data-label="Cliente y póliza" class="cobranza-client-cell" data-cobranza-poliza-id="' + polizaIdAttr + '" title="Doble clic para ver pagos e historial de la póliza" style="cursor: pointer;"><div class="fw-bold">' + nombreClienteConAlerta + '</div><small class="text-muted">' + escapeHTML(p.numeroPoliza) + '</small>' + detalleRecibo + comentarioCobranza + '</td><td data-label="Tipo de póliza" class="cobranza-type-cell">' + escapeHTML(p.tipoSeguro) + '</td><td data-label="Monto a pagar" class="fw-bold text-success currency-value">' + escapeHTML(montoFormateado) + '</td><td data-label="Vencimiento" class="date-value"><div>' + escapeHTML(fechaMostrar) + '</div>' + indicadorGracia + '</td><td data-label="Estado"><span class="badge cobranza-status-badge ' + estadoClase + estadoTextoClase + '">' + escapeHTML(p.estado) + '</span></td><td data-label="Días restantes" class="' + diasClase + '">' + escapeHTML(diasTexto) + '</td><td data-label="Acciones" class="table-actions cobranza-actions-cell"><div class="cobranza-actions-group" role="group" aria-label="Acciones de cobranza">' + whatsappButton + botonCorreo + botonDatosTarjeta + botonEnlace + botonesPago + botonEditar + '</div></td></tr>';
+                return '<tr><td data-label="Cliente y póliza" class="cobranza-client-cell" data-cobranza-poliza-id="' + polizaIdAttr + '" title="Doble clic para ver pagos e historial de la póliza" style="cursor: pointer;"><div class="fw-bold">' + nombreClienteConAlerta + '</div>' + telefonoMostrar + '<small class="text-muted">' + escapeHTML(p.numeroPoliza) + '</small>' + detalleRecibo + comentarioCobranza + '</td><td data-label="Tipo de póliza" class="cobranza-type-cell">' + escapeHTML(p.tipoSeguro) + datosReferenciaPago + '</td><td data-label="Monto a pagar" class="fw-bold text-success currency-value">' + escapeHTML(montoFormateado) + advertenciaMonto + '</td><td data-label="Vencimiento" class="date-value"><div>' + escapeHTML(fechaMostrar) + '</div>' + indicadorGracia + '</td><td data-label="Estado de póliza"><span class="badge cobranza-status-badge ' + estadoVisual.clase + '">' + escapeHTML(estadoVisual.texto) + '</span></td><td data-label="Días restantes" class="' + diasClase + '">' + escapeHTML(diasTexto) + '</td><td data-label="Acciones" class="table-actions cobranza-actions-cell"><div class="cobranza-actions-group" role="group" aria-label="Acciones de cobranza">' + whatsappButton + botonConfirmarWhatsApp + botonCorreo + botonDatosTarjeta + botonEnlace + botonesPago + botonEditar + '</div></td></tr>';
             }).join('');
 
             if (sinCobranza) sinCobranza.style.display = 'none';
@@ -11799,17 +12676,14 @@ Fecha de firma: {{FECHA}}`;
         const contenedor = document.getElementById('paginacionCobranza');
         if (!contenedor) return;
 
-        const paginacionRegistros = cobranzaPaginacionServidor?.registros;
-        const totalPaginas = paginacionRegistros
-            ? paginacionRegistros.totalPages
-            : Math.ceil(cobranzaGlobales.length / limitePolizas);
+        const totalPaginas = Math.ceil(registrosFiltradosCompletos.length / obtenerTamañoPaginaCobranza());
         if (totalPaginas === 0) {
             contenedor.innerHTML = '';
             return;
         }
 
         contenedor.innerHTML = `
-            <span class="small text-muted">Página ${paginaActualCobranza} de ${totalPaginas} (${paginacionRegistros?.total ?? cobranzaGlobales.length} registros)</span>
+            <span class="small text-muted">Página ${paginaActualCobranza} de ${totalPaginas} (${registrosFiltradosCompletos.length} registros)</span>
             <div class="btn-group" role="group" aria-label="Paginación de cobranza">
                 <button type="button" class="btn btn-sm btn-outline-secondary" onclick="app.cambiarPaginaCobranza(-1)" ${paginaActualCobranza <= 1 ? 'disabled' : ''} aria-label="Página anterior">Anterior</button>
                 <button type="button" class="btn btn-sm btn-outline-secondary" onclick="app.cambiarPaginaCobranza(1)" ${paginaActualCobranza >= totalPaginas ? 'disabled' : ''} aria-label="Página siguiente">Siguiente</button>
@@ -11818,11 +12692,307 @@ Fecha de firma: {{FECHA}}`;
     }
 
     function cambiarPaginaCobranza(delta) {
-        const totalPaginas = cobranzaPaginacionServidor?.registros?.totalPages
-            ?? Math.ceil(cobranzaGlobales.length / limitePolizas);
+        const totalPaginas = Math.ceil(registrosFiltradosCompletos.length / obtenerTamañoPaginaCobranza());
         paginaActualCobranza = Math.min(Math.max(paginaActualCobranza + delta, 1), totalPaginas);
-        if (cobranzaPaginacionServidor) cargarCobranzaDiaria();
-        else renderizarPaginaCobranza();
+        renderizarPaginaCobranza();
+    }
+
+    function obtenerRegistrosExportacionCobranza() {
+        return registrosFiltradosCompletos.map(poliza => {
+            const recibo = poliza.reciboPendiente || null;
+            const fechaVencimiento = obtenerFechaVencimientoCobranza(poliza);
+            const fechaFinGracia = obtenerFechaFinGraciaCobranza(poliza);
+            const monedaValor = String(poliza.moneda || recibo?.moneda || 'MXN').toUpperCase();
+            const moneda = /^[A-Z]{3}$/.test(monedaValor) ? monedaValor : 'MXN';
+            const diasRestantes = poliza.diasRestantes === null || poliza.diasRestantes === undefined
+                || !Number.isFinite(Number(poliza.diasRestantes))
+                ? null
+                : Number(poliza.diasRestantes);
+            return {
+                cliente: poliza.cliente || 'Sin nombre',
+                poliza: poliza.numeroPoliza || '—',
+                aseguradora: poliza.aseguradora || '—',
+                conceptoVehiculo: [
+                    poliza.tipoSeguro,
+                    poliza.vehiculo || poliza.descripcionVehiculo
+                ].filter(Boolean).join(' / ') || '—',
+                recibo: [recibo?.numeroRecibo, recibo?.periodoCobertura].filter(Boolean).join(' · ') || '—',
+                vencimiento: formatearFechaExportacionCobranza(fechaVencimiento),
+                finGracia: formatearFechaExportacionCobranza(fechaFinGracia),
+                diasRestantes,
+                estado: obtenerEstadoVisualCobranza(poliza).texto,
+                monto: Number(obtenerMontoRecibo(recibo, poliza)) || 0,
+                moneda
+            };
+        });
+    }
+
+    function formatearFechaExportacionCobranza(fechaValor) {
+        if (!fechaValor) return '—';
+        const diaNormalizado = normalizarDiaCobranza(fechaValor);
+        return diaNormalizado === null ? '—' : new Date(diaNormalizado).toLocaleDateString('es-MX');
+    }
+
+    function obtenerContextoExportacionCobranza(registros) {
+        const clientes = new Map();
+        registros.forEach(registro => {
+            const nombre = String(registro.cliente || '').trim();
+            if (nombre) clientes.set(nombre.toLocaleLowerCase('es-MX'), nombre);
+        });
+        const cliente = clientes.size === 1 ? Array.from(clientes.values())[0] : '';
+        const filtros = [];
+        const busqueda = document.getElementById('buscadorCobranzaDiaria')?.value.trim();
+        const estadoSelect = document.getElementById('filtro-estado-poliza-cobranza');
+        const aseguradoraSelect = document.getElementById('filtro-aseguradora-cobranza');
+        const asesorSelect = document.getElementById('filtro-asesor-cobranza');
+        const tipoFecha = document.getElementById('tipoFechaCobranza')?.value || 'vencimiento';
+        const fechaDesde = document.getElementById('fechaDesdeCobranza')?.value || '';
+        const fechaHasta = document.getElementById('fechaHastaCobranza')?.value || '';
+        const numeroRecibo = document.getElementById('numeroReciboCobranza')?.value.trim();
+        const filtroDiasTexto = {
+            todos: 'Todos',
+            urgentes: 'Urgentes (≤ 7 días)',
+            atencion: 'Atención (8–15 días)',
+            gracia: 'En gracia (16–45 días)'
+        };
+        if (busqueda) filtros.push(`Búsqueda: ${busqueda}`);
+        if (estadoSelect) {
+            filtros.push(`Estado: ${estadoSelect.selectedOptions[0]?.textContent.trim() || estadoSelect.value}`);
+        }
+        if (aseguradoraSelect?.value) {
+            filtros.push(`Aseguradora: ${aseguradoraSelect.selectedOptions[0]?.textContent.trim() || aseguradoraSelect.value}`);
+        }
+        if (asesorSelect?.value) {
+            filtros.push(`Asesor: ${asesorSelect.selectedOptions[0]?.textContent.trim() || asesorSelect.value}`);
+        }
+        if (fechaDesde || fechaHasta) {
+            const tipoFechaTexto = tipoFecha === 'gracia' ? 'Fin de gracia' : 'Vencimiento';
+            filtros.push(`Rango de fechas (${tipoFechaTexto}): ${fechaDesde || 'sin inicio'} a ${fechaHasta || 'sin fin'}`);
+        }
+        if (numeroRecibo) filtros.push(`No. Recibo: ${numeroRecibo}`);
+        filtros.push(`Urgencia: ${filtroDiasTexto[filtroDiasCobranza] || filtroDiasCobranza}`);
+        return {
+            cliente,
+            encabezado: cliente ? `Cliente: ${cliente}` : 'Reporte General de Cobranza Pendiente',
+            filtros: filtros.join(' | ')
+        };
+    }
+
+    function obtenerTotalesExportacionCobranza(registros) {
+        const totalesCentavos = new Map();
+        registros.forEach(registro => {
+            const centavos = Math.round(registro.monto * 100);
+            totalesCentavos.set(
+                registro.moneda,
+                (totalesCentavos.get(registro.moneda) || 0) + centavos
+            );
+        });
+        return Array.from(totalesCentavos, ([moneda, centavos]) => ({
+            moneda,
+            monto: centavos / 100
+        })).sort((a, b) => a.moneda.localeCompare(b.moneda));
+    }
+
+    function crearFilasExcelCobranza(registros, totales) {
+        const filas = registros.map(registro => ({
+            Cliente: registro.cliente,
+            Póliza: registro.poliza,
+            Aseguradora: registro.aseguradora,
+            'Concepto / Vehículo': registro.conceptoVehiculo,
+            Recibo: registro.recibo,
+            Vencimiento: registro.vencimiento,
+            'Fin de Gracia': registro.finGracia,
+            'Días Restantes': registro.diasRestantes ?? '',
+            'Estado Póliza': registro.estado,
+            Monto: registro.monto,
+            Moneda: registro.moneda
+        }));
+        totales.forEach(total => {
+            filas.push({
+                Cliente: totales.length === 1 ? 'TOTAL' : `TOTAL ${total.moneda}`,
+                Póliza: '',
+                Aseguradora: '',
+                'Concepto / Vehículo': '',
+                Recibo: '',
+                Vencimiento: '',
+                'Fin de Gracia': '',
+                'Días Restantes': '',
+                'Estado Póliza': '',
+                Monto: total.monto,
+                Moneda: total.moneda
+            });
+        });
+        return filas;
+    }
+
+    async function exportarCobranzaExcel() {
+        if (!cobranzaRegistrosCompletosDisponibles
+            || obtenerClaveFiltrosServidorCobranza() !== filtrosServidorCobranzaCargados) {
+            await Swal.fire({
+                title: 'Listado completo no disponible',
+                text: 'Conéctate y actualiza Cobranza Diaria para cargar todos los registros antes de exportar.',
+                icon: 'warning'
+            });
+            return;
+        }
+        const registros = obtenerRegistrosExportacionCobranza();
+        if (!registros.length) {
+            await Swal.fire({
+                title: 'Sin registros para exportar',
+                text: 'Ajusta los filtros de Cobranza Diaria e inténtalo nuevamente.',
+                icon: 'info'
+            });
+            return;
+        }
+        const xlsx = window.XLSX;
+        if (!xlsx) {
+            await Swal.fire('Error', 'No se pudo cargar la librería para exportar a Excel.', 'error');
+            return;
+        }
+        try {
+            const filas = crearFilasExcelCobranza(registros, obtenerTotalesExportacionCobranza(registros));
+            const hoja = xlsx.utils.json_to_sheet(filas);
+            filas.forEach((fila, indice) => {
+                const celdaMonto = hoja[`J${indice + 2}`];
+                if (celdaMonto) celdaMonto.z = `"${fila.Moneda}" #,##0.00`;
+            });
+            hoja['!cols'] = [
+                { wch: 28 }, { wch: 18 }, { wch: 24 }, { wch: 32 }, { wch: 24 },
+                { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 22 }, { wch: 18 }, { wch: 12 }
+            ];
+            const libro = xlsx.utils.book_new();
+            xlsx.utils.book_append_sheet(libro, hoja, 'Cobranza');
+            const contexto = obtenerContextoExportacionCobranza(registros);
+            const nombre = String(contexto.cliente || 'General')
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/[^\w-]+/g, '_')
+                .replace(/^_+|_+$/g, '') || 'General';
+            xlsx.writeFile(libro, `Cobranza_${nombre}.xlsx`);
+        } catch (error) {
+            console.error('[exportarCobranzaExcel] Error al exportar:', error);
+            await Swal.fire('Error', error.message || 'No se pudo generar el archivo Excel.', 'error');
+        }
+    }
+
+    async function exportarCobranzaPDF() {
+        if (!cobranzaRegistrosCompletosDisponibles
+            || obtenerClaveFiltrosServidorCobranza() !== filtrosServidorCobranzaCargados) {
+            await Swal.fire({
+                title: 'Listado completo no disponible',
+                text: 'Conéctate y actualiza Cobranza Diaria para cargar todos los registros antes de exportar.',
+                icon: 'warning'
+            });
+            return;
+        }
+        const registros = obtenerRegistrosExportacionCobranza();
+        if (!registros.length) {
+            await Swal.fire({
+                title: 'Sin registros para exportar',
+                text: 'Ajusta los filtros de Cobranza Diaria e inténtalo nuevamente.',
+                icon: 'info'
+            });
+            return;
+        }
+        const jsPDFConstructor = window.jspdf?.jsPDF || window.jsPDF;
+        if (typeof jsPDFConstructor !== 'function') {
+            await Swal.fire('Error', 'No se pudo cargar la librería para generar PDF.', 'error');
+            return;
+        }
+        try {
+            const documento = new jsPDFConstructor({ orientation: 'landscape' });
+            if (typeof documento.autoTable !== 'function') {
+                await Swal.fire('Error', 'No se pudo cargar la tabla para generar el PDF.', 'error');
+                return;
+            }
+            const logoData = await cargarLogoParaPDF();
+            if (logoData) dibujarLogoEnPDF(documento, logoData);
+            const contexto = obtenerContextoExportacionCobranza(registros);
+            const posicionTitulo = logoData ? 47 : 18;
+            const anchoPagina = documento.internal.pageSize.getWidth();
+            const lineasDetalle = documento.splitTextToSize(
+                `${contexto.encabezado}\nEmisión: ${new Date().toLocaleString('es-MX')} | Recibos listados: ${registros.length}\nFiltros: ${contexto.filtros}`,
+                anchoPagina - 28
+            );
+            documento.setFontSize(16);
+            documento.text('Estado de cuenta de pagos pendientes', 14, posicionTitulo);
+            documento.setFontSize(9);
+            documento.text(lineasDetalle, 14, posicionTitulo + 7);
+            const inicioTabla = posicionTitulo + 10 + (lineasDetalle.length * 4.5);
+            const totales = obtenerTotalesExportacionCobranza(registros);
+            const pieTotales = totales.map(total => [
+                {
+                    content: totales.length === 1 ? 'TOTAL:' : `TOTAL ${total.moneda}:`,
+                    colSpan: 8,
+                    styles: { halign: 'right', fillColor: [33, 37, 41], textColor: 255, fontStyle: 'bold' }
+                },
+                {
+                    content: formatCurrency(total.monto, total.moneda),
+                    styles: { halign: 'right', fillColor: [33, 37, 41], textColor: 255, fontStyle: 'bold' }
+                }
+            ]);
+            const marcadorTotalPaginas = '{total_paginas_cobranza}';
+            documento.autoTable({
+                startY: inicioTabla,
+                head: [[
+                    'Cliente', 'Póliza', 'Aseguradora', 'Concepto / Vehículo', 'Recibo',
+                    'Vencimiento', 'Días Restantes', 'Estado', 'Monto'
+                ]],
+                body: registros.map(registro => [
+                    registro.cliente,
+                    registro.poliza,
+                    registro.aseguradora,
+                    registro.conceptoVehiculo,
+                    registro.recibo,
+                    registro.vencimiento,
+                    registro.diasRestantes ?? '—',
+                    registro.estado,
+                    formatCurrency(registro.monto, registro.moneda)
+                ]),
+                foot: pieTotales,
+                showHead: 'everyPage',
+                showFoot: 'lastPage',
+                theme: 'striped',
+                headStyles: { fillColor: [13, 110, 253] },
+                footStyles: { fillColor: [33, 37, 41], textColor: 255, fontStyle: 'bold' },
+                styles: { fontSize: 7.5, cellPadding: 2, overflow: 'linebreak' },
+                columnStyles: { 8: { halign: 'right' } },
+                margin: { left: 10, right: 10, bottom: 16 },
+                didDrawPage: datosPagina => {
+                    documento.setFontSize(8);
+                    documento.text(
+                        `Página ${datosPagina.pageNumber} de ${marcadorTotalPaginas}`,
+                        anchoPagina - 14,
+                        documento.internal.pageSize.getHeight() - 7,
+                        { align: 'right' }
+                    );
+                }
+            });
+            if (typeof documento.putTotalPages === 'function') {
+                documento.putTotalPages(marcadorTotalPaginas);
+            } else {
+                const totalPaginas = documento.internal.getNumberOfPages();
+                for (let pagina = 1; pagina <= totalPaginas; pagina += 1) {
+                    documento.setPage(pagina);
+                    const altoPagina = documento.internal.pageSize.getHeight();
+                    const textoPagina = `Página ${pagina} de ${totalPaginas}`;
+                    const anchoTexto = documento.getTextWidth(`Página ${pagina} de ${marcadorTotalPaginas}`) + 4;
+                    documento.setFillColor(255, 255, 255);
+                    documento.rect(anchoPagina - anchoTexto - 14, altoPagina - 12, anchoTexto + 2, 8, 'F');
+                    documento.setFontSize(8);
+                    documento.text(textoPagina, anchoPagina - 14, altoPagina - 7, { align: 'right' });
+                }
+            }
+            const nombre = String(contexto.cliente || 'General')
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/[^\w-]+/g, '_')
+                .replace(/^_+|_+$/g, '') || 'General';
+            documento.save(`Cobranza_${nombre}.pdf`);
+        } catch (error) {
+            console.error('[exportarCobranzaPDF] Error al exportar:', error);
+            await Swal.fire('Error', error.message || 'No se pudo generar el archivo PDF.', 'error');
+        }
     }
 
     // Función para eliminar póliza
@@ -11982,7 +13152,7 @@ Fecha de firma: {{FECHA}}`;
                                     </div>
                                     <div class="col-12 col-lg-6 mb-3">
                                         <label class="form-label">Teléfono</label>
-                                        <input id="poliza-telefono" type="tel" class="swal2-input" value="${escapeHTML(datosPrellenados.clienteTelefono)}" placeholder="5512345678">
+                                        <input id="poliza-telefono" type="tel" class="swal2-input" value="${escapeHTML(datosPrellenados.clienteTelefono)}" placeholder="5512345678" required>
                                     </div>
                                 </div>
                                 <div class="mb-3">
@@ -12025,6 +13195,7 @@ Fecha de firma: {{FECHA}}`;
                                         <option value="semestral" ${datosPrellenados.tipoPago === 'semestral' ? 'selected' : ''}>Semestral</option>
                                         <option value="trimestral" ${datosPrellenados.tipoPago === 'trimestral' ? 'selected' : ''}>Trimestral</option>
                                         <option value="mensual" ${datosPrellenados.tipoPago === 'mensual' ? 'selected' : ''}>Mensual</option>
+                                        <option value="contado" ${datosPrellenados.tipoPago === 'contado' ? 'selected' : ''}>Contado</option>
                                     </select>
                                 </div>
                                 <div class="mb-3">
@@ -12178,7 +13349,8 @@ Fecha de firma: {{FECHA}}`;
                             String(recibo.estadoRecibo || '').toLowerCase() !== 'pagado'
                         ).length;
                         tablaVistaPrevia.innerHTML = poliza.recibos.map(recibo => {
-                            const montoRecibo = Number(recibo.montoRecibo) || 0;
+                            const montoRecibo = obtenerMontoRecibo(recibo, poliza);
+                            const advertenciaMonto = renderizarAdvertenciaMontoRecibo(recibo, poliza, moneda);
                             const pagoNeto = Number(recibo.montoPagoNeto) || 0;
                             const fechaVencimiento = recibo.fechaVencimientoRecibo
                                 ? new Date(recibo.fechaVencimientoRecibo).toLocaleDateString('es-MX')
@@ -12186,7 +13358,7 @@ Fecha de firma: {{FECHA}}`;
                             return `<tr>
                                 <td class="numeric-value">${escapeHTML(recibo.numeroRecibo || 'N/A')}</td>
                                 <td>${escapeHTML(recibo.periodoCobertura || 'N/A')}</td>
-                                <td class="currency-value">${formatCurrency(montoRecibo, moneda)}</td>
+                                <td class="currency-value">${formatCurrency(montoRecibo, moneda)}${advertenciaMonto}</td>
                                 <td class="currency-value">${formatCurrency(pagoNeto, moneda)}</td>
                                 <td class="date-value">${fechaVencimiento}</td>
                                 <td>${escapeHTML(recibo.estadoRecibo || 'pendiente')}</td>
@@ -12240,6 +13412,10 @@ Fecha de firma: {{FECHA}}`;
                     const nuevoAsesorId = document.getElementById('poliza-asesor').value;
                     if (!numero || !cliente || !aseguradora || !tipoSeguro || !fechaInicio || !fechaVencimiento || !primaTotal) {
                         Swal.showValidationMessage('Por favor completa todos los campos obligatorios');
+                        return;
+                    }
+                    if (clienteTelefono.replace(/\D/g, '').length < 10) {
+                        Swal.showValidationMessage('Ingresa un teléfono del cliente con al menos 10 dígitos.');
                         return;
                     }
                     if (!Number.isFinite(otrosServiciosContratadosMonto) || otrosServiciosContratadosMonto < 0) {
@@ -13198,8 +14374,23 @@ Fecha de firma: {{FECHA}}`;
             });
             const comentarios = [...comentariosPorClave.values()]
                 .sort((a, b) => new Date(b.fecha || 0) - new Date(a.fecha || 0));
-            const html = comentarios.length
-                ? `<div style="max-height: 55vh; overflow: auto; color: #e5e7eb;">
+            const recibosConHistorialPago = (poliza.recibos || [])
+                .map((recibo, indice) => ({ recibo, indice }))
+                .filter(({ recibo }) => {
+                    const comprobantes = Array.isArray(recibo.comprobantes) ? recibo.comprobantes : [];
+                    return Boolean(
+                        recibo.fechaPago
+                        || recibo.notas
+                        || recibo.comentarioCobranza
+                        || comprobantes.length
+                        || recibo.comprobante
+                        || recibo.reciboUrl
+                        || String(recibo.estadoRecibo || '').toLowerCase().startsWith('pagado')
+                    );
+                })
+                .sort((a, b) => new Date(b.recibo.fechaPago || 0) - new Date(a.recibo.fechaPago || 0));
+            const tablaComentarios = comentarios.length
+                ? `<h6 class="text-start mt-3">Comentarios y seguimiento</h6>
                     <table style="width: 100%; border-collapse: collapse; color: #e5e7eb; text-align: left;">
                         <thead><tr>
                             <th style="padding: 10px; border-bottom: 1px solid #495057; color: #fff;">Fecha</th>
@@ -13214,8 +14405,39 @@ Fecha de firma: {{FECHA}}`;
                             </tr>
                         `).join('')}</tbody>
                     </table>
-                </div>`
-                : '<p style="color: #ced4da; margin: 0;">Esta póliza todavía no tiene comentarios registrados.</p>';
+                `
+                : '<p style="color: #ced4da;">Esta póliza todavía no tiene comentarios registrados.</p>';
+            const tablaHistorialPagos = recibosConHistorialPago.length
+                ? `<h6 class="text-start mt-4">Historial de pagos y comprobantes</h6>
+                    <div class="table-responsive">
+                        <table class="table table-sm table-bordered text-start align-middle">
+                            <thead><tr><th>Recibo</th><th>Fecha real de pago</th><th>Notas / comentario</th><th>Comprobantes</th></tr></thead>
+                            <tbody>${recibosConHistorialPago.map(({ recibo }) => {
+                                const notas = [
+                                    recibo.notas ? `<div><strong>Notas:</strong> ${escapeHTML(recibo.notas)}</div>` : '',
+                                    recibo.comentarioCobranza ? `<div><strong>Comentario:</strong> ${escapeHTML(recibo.comentarioCobranza)}</div>` : ''
+                                ].filter(Boolean).join('');
+                                const comprobantes = Array.isArray(recibo.comprobantes) && recibo.comprobantes.length
+                                    ? recibo.comprobantes
+                                    : [recibo.comprobante || recibo.reciboUrl].filter(Boolean);
+                                const enlaces = comprobantes.map((url, indice) => `
+                                    <button type="button" class="btn btn-sm btn-outline-primary me-1 mb-1"
+                                        onclick="window.descargarComprobantePago('${escapeHTML(url)}')">Doc ${indice + 1}</button>
+                                `).join('');
+                                return `<tr>
+                                    <td>${escapeHTML(recibo.numeroRecibo || 'Sin número')}</td>
+                                    <td class="text-nowrap">${escapeHTML(formatearFechaPagoReal(recibo.fechaPago))}</td>
+                                    <td>${notas || '<span class="text-muted">—</span>'}</td>
+                                    <td>${enlaces || '<span class="text-muted">—</span>'}</td>
+                                </tr>`;
+                            }).join('')}</tbody>
+                        </table>
+                    </div>`
+                : '<p style="color: #ced4da;">No hay pagos con fecha, notas o comprobantes registrados.</p>';
+            const html = `<div style="max-height: 65vh; overflow: auto; color: #e5e7eb; text-align: left;">
+                ${tablaComentarios}
+                ${tablaHistorialPagos}
+            </div>`;
             await Swal.fire({
                 title: `Historial · ${escapeHTML(poliza.numeroPoliza || 'Póliza')}`,
                 html,
@@ -13336,14 +14558,43 @@ Fecha de firma: {{FECHA}}`;
 
     window.descargarComprobantePago = descargarComprobantePago;
 
+    async function actualizarDatosPagoRecibo(polizaId, reciboIndex, datosPago, tipoCobranza = 'recibo') {
+        const respuesta = await fetchAPI(
+            `/api/polizas/${encodeURIComponent(polizaId)}/recibos/${encodeURIComponent(reciboIndex)}/referencias`,
+            {
+                method: 'PUT',
+                body: JSON.stringify({ ...datosPago, tipoCobranza })
+            }
+        );
+        if (!respuesta?.success) {
+            throw new Error(respuesta?.error || 'No se pudieron guardar los datos de pago.');
+        }
+        const actualizarPolizaEnCache = poliza => {
+            if (String(poliza?._id) !== String(polizaId) || !poliza.recibos?.[reciboIndex]) return;
+            Object.assign(poliza.recibos[reciboIndex], {
+                referenciaPago: respuesta.referenciaPago,
+                convenio: respuesta.convenio,
+                cuentaPago: respuesta.cuentaPago
+            });
+        };
+        actualizarPolizaEnCache(polizaActualPagos);
+        actualizarPolizaEnCache(polizasGlobales.find(item => String(item._id) === String(polizaId)));
+        showToast('Datos de pago actualizados.', 'success');
+        return respuesta;
+    }
+
     async function abrirModalPagos(poliza) {
-        if (typeof poliza === 'string') {
+        const polizaId = typeof poliza === 'string' ? poliza : poliza?._id;
+        if (polizaId) {
             try {
-                const respuesta = await fetchAPI(`/api/polizas/${encodeURIComponent(poliza)}`);
+                const respuesta = await fetchAPI(
+                    `/api/polizas/${encodeURIComponent(polizaId)}?_=${Date.now()}`,
+                    { cache: 'no-store', silent: true }
+                );
                 poliza = respuesta?.poliza || respuesta?.data || respuesta;
             } catch (error) {
-                console.error('[abrirModalPagos] Error al cargar póliza:', error);
-                await Swal.fire('Error', error.message || 'No se pudieron cargar los recibos de la póliza.', 'error');
+                console.error('[abrirModalPagos] Error al actualizar los recibos:', error);
+                await Swal.fire('Error', error.message || 'No se pudieron cargar los recibos actualizados.', 'error');
                 return;
             }
         }
@@ -13388,23 +14639,40 @@ Fecha de firma: {{FECHA}}`;
                 const estadoClass = estadoRecibo === 'pagado' ? 'success' : 
                                    estadoRecibo === 'atrasado' ? 'danger' : 'warning';
                 const fechaVencimiento = r.fechaVencimientoRecibo ? new Date(r.fechaVencimientoRecibo).toLocaleDateString('es-MX') : 'N/A';
-                const fechaPago = r.fechaPago ? new Date(r.fechaPago).toLocaleDateString('es-MX') : '-';
+                const fechaPago = formatearFechaPagoReal(r.fechaPago);
                 const comprobantes = Array.isArray(r.comprobantes) && r.comprobantes.length
                     ? r.comprobantes
                     : [r.comprobante || r.reciboUrl].filter(Boolean);
                 const comprobantesHTML = comprobantes.map((url, indice) =>
                     `<button type="button" class="btn btn-sm btn-outline-primary" onclick="window.descargarComprobantePago('${escapeHTML(url)}')">Doc ${indice + 1}</button>`
                 ).join('');
+                const montoRecibo = obtenerMontoRecibo(r, poliza);
+                const advertenciaMonto = renderizarAdvertenciaMontoRecibo(r, poliza, poliza.moneda || 'MXN');
+                const notasHTML = [
+                    r.notas ? `<div><strong>Notas:</strong> ${escapeHTML(r.notas)}</div>` : '',
+                    r.comentarioCobranza ? `<div><strong>Comentario:</strong> ${escapeHTML(r.comentarioCobranza)}</div>` : ''
+                ].filter(Boolean).join('') || '<span class="text-muted">—</span>';
+                const datosPagoHTML = `
+                    <div class="mt-2 p-2 border rounded text-start small">
+                        <div><strong>Referencia:</strong> ${escapeHTML(r.referenciaPago || '—')}</div>
+                        <div><strong>Convenio:</strong> ${escapeHTML(r.convenio || '—')}</div>
+                        <div><strong>Cuenta:</strong> ${escapeHTML(r.cuentaPago || '—')}</div>
+                        <div class="d-flex flex-wrap gap-1 mt-1">
+                            <button type="button" class="btn btn-sm btn-outline-primary" data-copiar-referencia-recibo="${escapeHTML(r.referenciaPago || '')}">📋 Copiar referencia</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" data-editar-referencias-recibo="${index}">Editar datos</button>
+                        </div>
+                    </div>`;
                 
                 return `
                     <tr>
                         <td class="numeric-value"><strong>${escapeHTML(r.numeroRecibo || 'N/A')}</strong></td>
                         <td class="numeric-value">${escapeHTML(r.periodoCobertura || `${indiceVista + 1}/${recibosOrdenados.length}`)}</td>
-                        <td class="currency-value">${formatCurrency(r.montoRecibo, poliza.moneda || 'MXN')}</td>
-                        <td class="currency-value">${formatCurrency(r.montoPagoNeto ?? calcularPagoNeto(r.montoRecibo, indiceVista), poliza.moneda || 'MXN')}</td>
+                        <td class="currency-value">${formatCurrency(montoRecibo, poliza.moneda || 'MXN')}${advertenciaMonto}</td>
+                        <td class="currency-value">${formatCurrency(r.montoPagoNeto ?? calcularPagoNeto(montoRecibo, indiceVista), poliza.moneda || 'MXN')}</td>
                         <td class="date-value">${fechaVencimiento}</td>
                         <td class="date-value">${fechaPago}</td>
                         <td><span class="badge bg-${estadoClass}">${escapeHTML(r.estadoRecibo || 'N/A')}</span></td>
+                        <td>${notasHTML}${datosPagoHTML}</td>
                         <td>
                             ${comprobantesHTML ? `<div class="d-flex flex-wrap gap-1 mb-1">${comprobantesHTML}</div>` : ''}
                             ${estadoRecibo === 'pendiente' ? 
@@ -13417,7 +14685,7 @@ Fecha de firma: {{FECHA}}`;
                     </tr>
                 `;
             }).join('')
-            : `<tr><td colspan="8" class="text-center text-muted">No hay recibos generados. <button class="btn btn-sm btn-outline-success ms-2" onclick="app.marcarCobranzaResuelta('${escapeHTML(poliza._id)}', ${montoLegacy})"><i class="bi bi-cash"></i> Registrar cobro legacy</button></td></tr>`;
+            : `<tr><td colspan="9" class="text-center text-muted">No hay recibos generados. <button class="btn btn-sm btn-outline-success ms-2" onclick="app.marcarCobranzaResuelta('${escapeHTML(poliza._id)}', ${montoLegacy})"><i class="bi bi-cash"></i> Registrar cobro legacy</button></td></tr>`;
 
         const proximoPagoHTML = poliza.proximoPago 
             ? `<div class="alert alert-info mb-3 d-flex justify-content-between align-items-center">
@@ -13451,6 +14719,7 @@ Fecha de firma: {{FECHA}}`;
                                     <th>Vencimiento</th>
                                     <th>Pagado</th>
                                     <th>Estado</th>
+                                    <th>Notas / comentario</th>
                                     <th>Acciones</th>
                                 </tr>
                             </thead>
@@ -13463,7 +14732,51 @@ Fecha de firma: {{FECHA}}`;
             `,
             focusConfirm: false,
             showCancelButton: false,
-            confirmButtonText: 'Cerrar'
+            confirmButtonText: 'Cerrar',
+            didOpen: popup => {
+                popup.addEventListener('click', async event => {
+                    const copiar = event.target.closest('[data-copiar-referencia-recibo]');
+                    if (copiar) {
+                        await copiarAlPortapapeles(
+                            copiar.dataset.copiarReferenciaRecibo,
+                            'Referencia de pago copiada.'
+                        );
+                        return;
+                    }
+                    const editar = event.target.closest('[data-editar-referencias-recibo]');
+                    if (!editar) return;
+                    const indiceRecibo = Number(editar.dataset.editarReferenciasRecibo);
+                    const recibo = poliza.recibos?.[indiceRecibo];
+                    if (!recibo) return;
+                    const { value: datosPago } = await Swal.fire({
+                        title: `Datos de pago · ${escapeHTML(recibo.numeroRecibo || `Recibo ${indiceRecibo + 1}`)}`,
+                        html: `
+                            <label class="form-label text-start d-block">Referencia de pago</label>
+                            <input id="editar-referencia-pago" class="swal2-input" maxlength="250" value="${escapeHTML(recibo.referenciaPago || '')}">
+                            <label class="form-label text-start d-block">Convenio</label>
+                            <input id="editar-convenio-pago" class="swal2-input" maxlength="250" value="${escapeHTML(recibo.convenio || '')}">
+                            <label class="form-label text-start d-block">Cuenta bancaria</label>
+                            <input id="editar-cuenta-pago" class="swal2-input" maxlength="250" value="${escapeHTML(recibo.cuentaPago || '')}">
+                        `,
+                        showCancelButton: true,
+                        confirmButtonText: 'Guardar datos',
+                        cancelButtonText: 'Cancelar',
+                        preConfirm: () => ({
+                            referenciaPago: document.getElementById('editar-referencia-pago').value.trim(),
+                            convenio: document.getElementById('editar-convenio-pago').value.trim(),
+                            cuentaPago: document.getElementById('editar-cuenta-pago').value.trim()
+                        })
+                    });
+                    if (!datosPago) return;
+                    try {
+                        await actualizarDatosPagoRecibo(poliza._id, indiceRecibo, datosPago);
+                        await abrirModalPagos(poliza._id);
+                    } catch (error) {
+                        console.error('[abrirModalPagos] No se pudieron guardar los datos de pago:', error);
+                        await Swal.fire('Error', error.message || 'No se pudieron guardar los datos de pago.', 'error');
+                    }
+                });
+            }
         });
     }
 
@@ -13554,18 +14867,13 @@ Fecha de firma: {{FECHA}}`;
         XLSX.writeFile(workbook, `${nombrePoliza}_flotilla.xlsx`);
     }
 
-    async function exportarUnidadesFlotillaPDF(poliza, unidades) {
-        const jsPDFConstructor = window.jspdf?.jsPDF || window.jsPDF;
-        if (typeof jsPDFConstructor !== 'function') {
-            Swal.fire('Error', 'No se pudo cargar la librería para generar PDF.', 'error');
-            return;
-        }
+    async function cargarLogoParaPDF() {
         const logoActual = document.getElementById('app-logo');
         const rutaLogo = logoActual?.currentSrc
             || logoActual?.src
             || window.FIA_LOGO_DEFAULT
             || '/uploads/logo.png';
-        const logoData = await new Promise(resolve => {
+        return new Promise(resolve => {
             const imagen = new Image();
             let resuelto = false;
             const resolver = resultado => {
@@ -13611,6 +14919,15 @@ Fecha de firma: {{FECHA}}`;
                 }
             }
         });
+    }
+
+    async function exportarUnidadesFlotillaPDF(poliza, unidades) {
+        const jsPDFConstructor = window.jspdf?.jsPDF || window.jsPDF;
+        if (typeof jsPDFConstructor !== 'function') {
+            Swal.fire('Error', 'No se pudo cargar la librería para generar PDF.', 'error');
+            return;
+        }
+        const logoData = await cargarLogoParaPDF();
         const documento = new jsPDFConstructor({ orientation: 'landscape' });
         const moneda = poliza.moneda || 'MXN';
         const monedaFormatter = new Intl.NumberFormat('es-MX', {
@@ -14247,7 +15564,18 @@ Fecha de firma: {{FECHA}}`;
         const recibo = recibosParaPago.find((item, index) =>
             String(item._id) === String(reciboId) || String(index) === String(reciboId)
         );
-        const montoInicial = opciones.monto ?? recibo?.montoRecibo ?? poliza?.saldoRestante ?? poliza?.primaTotal ?? '';
+        const montoReciboModal = recibo ? obtenerMontoRecibo(recibo, poliza) : null;
+        const advertenciaMontoModal = recibo
+            ? renderizarAdvertenciaMontoRecibo(recibo, poliza, poliza?.moneda || 'MXN')
+            : '';
+        const montoInicial = opciones.monto ?? montoReciboModal ?? poliza?.saldoRestante ?? poliza?.primaTotal ?? '';
+        const datosReferenciaPagoModal = recibo
+            ? [
+                recibo.referenciaPago ? `<div><strong>Referencia de pago:</strong> ${escapeHTML(recibo.referenciaPago)} <button type="button" class="btn btn-sm btn-link p-0" data-copiar-referencia-modal>📋 Copiar referencia</button></div>` : '',
+                recibo.convenio ? `<div><strong>Convenio:</strong> ${escapeHTML(recibo.convenio)}</div>` : '',
+                recibo.cuentaPago ? `<div><strong>Cuenta bancaria:</strong> ${escapeHTML(recibo.cuentaPago)}</div>` : ''
+            ].filter(Boolean).join('')
+            : '';
 
         const archivosSeleccionados = [];
         let correoPagoParaRevisar = null;
@@ -14258,7 +15586,8 @@ Fecha de firma: {{FECHA}}`;
             html: `
                 <div style="text-align: left; overflow-x: hidden; width: 100%; box-sizing: border-box;">
                     ${recibo ? `<p><strong>Periodo:</strong> ${escapeHTML(recibo.periodoCobertura || '')}</p>
-                    <p><strong>Monto a pagar:</strong> <span class="currency-value">${formatCurrency(recibo.montoRecibo, poliza?.moneda || 'MXN')}</span></p>` : ''}
+                    <p><strong>Monto a pagar:</strong> <span class="currency-value">${formatCurrency(montoReciboModal, poliza?.moneda || 'MXN')}${advertenciaMontoModal}</span></p>` : ''}
+                    ${datosReferenciaPagoModal ? `<div class="alert alert-light py-2 small" id="datos-referencia-pago-modal">${datosReferenciaPagoModal}</div>` : ''}
                     <label for="pago-monto-unificado" style="display: block; font-weight: bold; margin-bottom: 5px;">Monto a registrar</label>
                     <input id="pago-monto-unificado" type="number" min="0.01" step="0.01" value="${escapeHTML(montoInicial)}" style="width: 100%; box-sizing: border-box; margin-bottom: 15px;">
                     <label for="pago-metodo-unificado" style="display: block; font-weight: bold; margin-bottom: 5px;">Método de Pago</label>
@@ -14308,6 +15637,10 @@ Fecha de firma: {{FECHA}}`;
             cancelButtonText: 'Cancelar',
             confirmButtonColor: '#28a745',
             didOpen: popup => {
+                popup.addEventListener('click', event => {
+                    if (!event.target.closest('[data-copiar-referencia-modal]')) return;
+                    copiarAlPortapapeles(recibo?.referenciaPago, 'Referencia de pago copiada.');
+                });
                 const checkbox = document.getElementById('enviarCorreo');
                 if (checkbox) checkbox.checked = enviarCorreoInicial;
                 const inputComprobantes = popup.querySelector('#archivoComprobante');
@@ -14858,7 +16191,7 @@ Fecha de firma: {{FECHA}}`;
                                         recibo,
                                         estado,
                                         habilitado: ['pendiente', 'atrasado'].includes(estado),
-                                        monto: Number(recibo.montoRecibo) || 0
+                                        monto: obtenerMontoRecibo(recibo, poliza)
                                     });
                                 }
                             }
@@ -15006,7 +16339,7 @@ Fecha de firma: {{FECHA}}`;
             polizaId,
             recibo._id || reciboIndex,
             poliza.aseguradora,
-            { monto: recibo.montoRecibo }
+            { monto: obtenerMontoRecibo(recibo, poliza) }
         );
     };
 
@@ -15135,11 +16468,7 @@ Fecha de firma: {{FECHA}}`;
             const reciboPendiente = poliza.recibos?.find(recibo =>
                 String(recibo.estadoRecibo || recibo.estado || '').toLowerCase() === 'pendiente'
             );
-            const montoPendiente = reciboPendiente?.montoRecibo
-                ?? reciboPendiente?.pagoNeto
-                ?? reciboPendiente?.monto
-                ?? poliza.montoAbono
-                ?? 0;
+            const montoPendiente = obtenerMontoRecibo(reciboPendiente, poliza);
             if (!telefono) {
                 Swal.fire('Error', 'La póliza no tiene número de teléfono registrado', 'error');
                 return;
@@ -15254,11 +16583,7 @@ Fecha de firma: {{FECHA}}`;
                 const reciboPendiente = Array.isArray(poliza.recibos)
                     ? poliza.recibos.find(recibo => String(recibo.estadoRecibo || recibo.estado || '').toLowerCase() === 'pendiente')
                     : null;
-                const montoPendiente = reciboPendiente?.montoRecibo
-                    ?? reciboPendiente?.pagoNeto
-                    ?? reciboPendiente?.monto
-                    ?? poliza.montoAbono
-                    ?? 0;
+                const montoPendiente = obtenerMontoRecibo(reciboPendiente, poliza);
                 let texto = '';
                 if (tipoSeleccionado === 'vencimiento_poliza') {
                     texto = `Hola ${clienteNombre}, te recordamos que tu póliza No. ${numeroPolizaClean} con la aseguradora ${poliza.aseguradora || 'N/A'} requiere atención. Contacta a tu asesor si necesitas apoyo con la renovación.`;
@@ -17131,7 +18456,7 @@ Fecha de firma: {{FECHA}}`;
         compartirPorWhatsApp, registrarPago, reimprimirRecibo, enviarReciboWhatsApp, enviarReciboCorreo, compartirRecordatorioPago, eliminarPago,
         verDetallePago, descargarRecibo,
         mostrarVistaArtista, irAVistaArtista, guardarDatosBancarios, generarDatosBancariosPDF,
-        filtrarTablas, filtrarPolizasUI, filtrarClientesUI, filtrarCobranzaUI, cambiarOrdenPendientes, filtrarDashboardSeguros, actualizarHorarioProyecto, cargarAgenda, cancelarCita, subirADrive,
+        filtrarTablas, filtrarPolizasUI, filtrarClientesUI, filtrarCobranzaUI, cambiarTamanoPaginaCobranza, limpiarFiltrosCobranza, cambiarOrdenPendientes, filtrarDashboardSeguros, abrirCobranzaDesdeDashboard, actualizarHorarioProyecto, cargarAgenda, cancelarCita, subirADrive,
         syncNow: OfflineManager.syncNow, mostrarSeccion, mostrarSeccionPagos, cargarPagos,
         nuevoProyectoParaArtista, abrirModalEditarArtista, abrirModalEditarServicio, abrirModalEditarUsuario,
         abrirModalAprobarUsuario, cambiarTabUsuarios, copiarEnlaceInvitacion,
@@ -17162,6 +18487,7 @@ Fecha de firma: {{FECHA}}`;
         toggleFiltroNoLeidos,
         abrirModalNuevaPoliza, importarPolizasExcel,         cargarPolizas, cambiarPaginaPolizas, cambiarPaginaClientes, cambiarPaginaCobranza, cargarListaAsesores, filtrarPolizasPorAsesor, editarPoliza, eliminarPoliza, abrirModalPagos, abrirModalPagoMasivo, agregarEndosoPoliza, abrirModalFlotilla, abrirModalPagoUnificado, abrirModalProgramarRecordatorio, agregarNotaPoliza, verHistorialPoliza, abrirGestionPlantillasCorreo, verHistorialComentariosPoliza, verRecordatoriosPendientes, restaurarPoliza, borrarPermanente, registrarPagoRapido, cargarPagosSeguros, cambiarPaginaGestionPagos, renderizarPaginaGestionPagos, editarProximoPago, enviarRecordatorioWhatsApp, enviarRecordatorioCorreo,
         exportarReporteExcel, exportarReportePDF,
+        exportarCobranzaPDF, exportarCobranzaExcel,
         actualizarVistaReporteCobranza, cambiarMesReporteCobranza, filtrarReporteCobranza,
         guardarYProbarSMTP, guardarFirmaCorreo, enviarCorreoPrueba,
         toggleMinimizarCorreo,
@@ -17772,6 +19098,22 @@ Fecha de firma: {{FECHA}}`;
         }
         cargarCobranzaDiaria();
         return resultado;
+    }
+
+    async function guardarEventoWhatsAppCobranza(polizaId, reciboIndex, accion, tipoCobranza = 'recibo') {
+        const accionBackend = accion === 'whatsapp' ? 'abierta' : accion;
+        const respuesta = await fetchAPI(
+            `/api/polizas/${encodeURIComponent(polizaId)}/recibos/${encodeURIComponent(reciboIndex)}/whatsapp`,
+            {
+                method: 'POST',
+                body: JSON.stringify({ accion: accionBackend, tipoCobranza })
+            }
+        );
+        if (!respuesta?.success) {
+            throw new Error(respuesta?.error || 'No se pudo registrar el evento de WhatsApp.');
+        }
+        await cargarCobranzaDiaria(true);
+        return respuesta;
     }
 
     async function registrarEventoRecordatorioCobranza(polizaId, reciboIndex, canal, comentarioPrevio = '') {

@@ -223,6 +223,7 @@
                         <option value="diario">Diario</option>
                     </select>
                 </div>
+                <div id="tarjetas-cobranza-seguros"></div>
                 <div class="grid-container">
                     <!-- Tarjetas para Módulo de Seguros -->
                     <div id="dashboard-seuros" class="d-none">
@@ -456,7 +457,7 @@
                         </div>
                         <div class="table-responsive">
                             <table class="table">
-                                <thead><tr><th>Cliente / Póliza</th><th>Total</th><th>Pagado</th><th>Restante</th><th>Acciones</th></tr></thead>
+                                <thead><tr><th>Cliente / Póliza</th><th>Prima total / recibo</th><th>Pagado</th><th>Restante</th><th>Acciones</th></tr></thead>
                                 <tbody id="tablaPendientesBody"></tbody>
                             </table>
                             <!-- PAGINACIÓN PAGOS PENDIENTES -->
@@ -1457,48 +1458,101 @@
             <section id="cobranza-diaria" class="section-view d-none">
                 <button class="btn-back-inline" onclick="app.irAlDashboard()"><i class="bi bi-arrow-left"></i> Volver</button>
                 <div class="card">
-                    <div class="card-header pt-3 pb-0 border-0 d-flex justify-content-between align-items-center gap-2 flex-wrap">
-                        <h2 class="mb-0"><i class="bi bi-cash-coin me-2"></i>Cobranza Diaria</h2>
-                        <div class="d-flex gap-2 flex-wrap">
-                            <button type="button" class="btn btn-success" onclick="app.abrirModalPagoMasivo()">
+                    <div class="card-header cobranza-card-header">
+                        <h2 class="mb-0 cobranza-title"><i class="bi bi-cash-coin me-2"></i>Cobranza Diaria</h2>
+                        <div class="cobranza-header-actions">
+                            <button type="button" class="btn btn-success cobranza-header-btn" onclick="app.abrirModalPagoMasivo()">
                                 💳 Pago Masivo por Cliente
                             </button>
-                            <button type="button" id="btn-actualizar-cobranza" class="btn btn-outline-primary">
+                            <button type="button" id="btnExportarCobranzaPDF" class="btn btn-sm btn-outline-danger cobranza-header-btn" onclick="app.exportarCobranzaPDF()">
+                                📄 Exportar PDF
+                            </button>
+                            <button type="button" id="btnExportarCobranzaExcel" class="btn btn-sm btn-outline-success cobranza-header-btn" onclick="app.exportarCobranzaExcel()">
+                                📊 Exportar Excel
+                            </button>
+                            <button type="button" id="btn-actualizar-cobranza" class="btn btn-outline-primary cobranza-header-btn">
                                 <i class="bi bi-arrow-clockwise"></i> Actualizar
                             </button>
-                            <span class="badge bg-info" id="fecha-cobranza">Cargando fecha...</span>
+                            <span class="badge bg-info cobranza-date-badge" id="fecha-cobranza">Cargando fecha...</span>
                         </div>
                     </div>
-                    <div class="card-body pt-3">
-                        <div class="alert alert-info">
-                            <i class="bi bi-info-circle me-2"></i>
-                            Gestiona vencimientos, próximos pagos, notas de seguimiento y promesas de pago en un solo lugar.
-                        </div>
-                        
-                        <div class="d-flex flex-wrap gap-2 mb-3" id="filtrosRapidosCobranza" role="group" aria-label="Filtrar cobranza por días restantes">
-                            <button type="button" class="btn btn-outline-primary btn-sm active" data-filtro-dias="todos" aria-pressed="true">Todos</button>
-                            <button type="button" class="btn btn-outline-danger btn-sm" data-filtro-dias="urgentes" aria-pressed="false">🔴 Urgentes (&le; 7 días)</button>
-                            <button type="button" class="btn btn-outline-warning btn-sm" data-filtro-dias="atencion" aria-pressed="false">Atención (8 - 15 días)</button>
-                            <button type="button" class="btn btn-outline-success btn-sm" data-filtro-dias="gracia" aria-pressed="false">En Gracia (16 - 45 días)</button>
-                            <span id="contadorCobranza" class="small text-muted align-self-center ms-auto" aria-live="polite">Cargando pólizas...</span>
-                        </div>
+                    <div class="card-body cobranza-card-body">
+                        <div class="cobranza-filter-card">
+                            <div class="cobranza-filter-top">
+                                <div class="cobranza-urgency-tabs" id="filtrosRapidosCobranza" role="group" aria-label="Filtrar cobranza por días restantes">
+                                    <button type="button" class="btn btn-outline-primary btn-sm active" data-filtro-dias="todos" aria-pressed="true">Todos</button>
+                                    <button type="button" class="btn btn-outline-danger btn-sm" data-filtro-dias="urgentes" aria-pressed="false">🔴 Urgentes (&le; 7 días)</button>
+                                    <button type="button" class="btn btn-outline-warning btn-sm" data-filtro-dias="atencion" aria-pressed="false">Atención (8 - 15 días)</button>
+                                    <button type="button" class="btn btn-outline-success btn-sm" data-filtro-dias="gracia" aria-pressed="false">En Gracia (16 - 45 días)</button>
+                                </div>
+                                <div class="cobranza-filter-quick-actions">
+                                    <span id="contadorCobranza" class="cobranza-record-count" aria-live="polite">Cargando pólizas...</span>
+                                    <span id="indicadorPresetCobranza" class="badge rounded-pill bg-primary-subtle text-primary-emphasis" hidden></span>
+                                    <label for="tamanoPaginaCobranza" class="cobranza-page-size-label">Mostrar:</label>
+                                    <select id="tamanoPaginaCobranza" class="form-select form-select-sm cobranza-page-size" aria-label="Registros por página" onchange="app.cambiarTamanoPaginaCobranza()">
+                                        <option value="25" selected>25</option>
+                                        <option value="50">50</option>
+                                        <option value="100">100</option>
+                                        <option value="todos">Todos</option>
+                                    </select>
+                                    <button type="button" class="cobranza-advanced-toggle" data-cobranza-toggle-advanced aria-expanded="false" aria-controls="panelFiltrosAvanzadosCobranza">
+                                        Filtros avanzados
+                                        <span id="contadorFiltrosAvanzadosCobranza" class="cobranza-filter-count" hidden>0</span>
+                                        <i class="bi bi-chevron-down" aria-hidden="true"></i>
+                                    </button>
+                                    <button type="button" class="cobranza-clear-filters" onclick="app.limpiarFiltrosCobranza()">Limpiar</button>
+                                </div>
+                            </div>
 
-                        <div class="row g-2 align-items-end mb-3" id="filtrosCobranzaUI">
-                            <div id="filtro-asesor-cobranza-container" class="col-12 col-md-4">
-                                <label for="filtro-asesor-cobranza" class="form-label small mb-1">Filtro Asesor</label>
-                                <select id="filtro-asesor-cobranza" class="form-select form-select-sm" onchange="app.filtrarCobranzaUI()">
-                                    <option value="">Todos</option>
-                                </select>
+                            <div class="cobranza-main-filters" id="filtrosCobranzaUI">
+                                <div class="cobranza-filter-field cobranza-filter-search">
+                                    <label for="buscadorCobranzaDiaria" class="form-label">Buscar</label>
+                                    <input id="buscadorCobranzaDiaria" class="form-control form-control-sm" type="search" placeholder="Cliente, póliza, vehículo o serie..." oninput="app.filtrarCobranzaUI()">
+                                </div>
+                                <div class="cobranza-filter-field cobranza-filter-status">
+                                    <label for="filtro-estado-poliza-cobranza" class="form-label">Estado</label>
+                                    <select id="filtro-estado-poliza-cobranza" class="form-select form-select-sm" onchange="app.filtrarCobranzaUI()">
+                                        <option value="vigentes" selected>Vigentes</option>
+                                        <option value="canceladas">Canceladas</option>
+                                        <option value="todas">Todas</option>
+                                    </select>
+                                </div>
+                                <div class="cobranza-filter-field cobranza-filter-receipt">
+                                    <label for="numeroReciboCobranza" class="form-label">No. Recibo</label>
+                                    <input id="numeroReciboCobranza" class="form-control form-control-sm" type="search" placeholder="Ej. 1, 2, REC-2" oninput="app.filtrarCobranzaUI()">
+                                </div>
+                                <div class="cobranza-filter-field cobranza-filter-insurer">
+                                    <label for="filtro-aseguradora-cobranza" class="form-label">Aseguradora</label>
+                                    <select id="filtro-aseguradora-cobranza" class="form-select form-select-sm" onchange="app.filtrarCobranzaUI()">
+                                        <option value="">Todas</option>
+                                    </select>
+                                </div>
                             </div>
-                            <div class="col-12 col-md-4">
-                                <label for="filtro-aseguradora-cobranza" class="form-label small mb-1">Filtro Aseguradora</label>
-                                <select id="filtro-aseguradora-cobranza" class="form-select form-select-sm" onchange="app.filtrarCobranzaUI()">
-                                    <option value="">Todas</option>
-                                </select>
-                            </div>
-                            <div class="col-12 col-md-4">
-                                <label for="buscadorCobranzaDiaria" class="form-label small mb-1">Buscar cobranza</label>
-                                <input id="buscadorCobranzaDiaria" class="form-control form-control-sm" type="search" placeholder="Buscar cliente o póliza..." oninput="app.filtrarCobranzaUI()">
+
+                            <div id="panelFiltrosAvanzadosCobranza" class="cobranza-advanced-panel" hidden>
+                                <div class="cobranza-advanced-grid">
+                                    <div id="filtro-asesor-cobranza-container" class="cobranza-filter-field">
+                                        <label for="filtro-asesor-cobranza" class="form-label">Asesor</label>
+                                        <select id="filtro-asesor-cobranza" class="form-select form-select-sm" onchange="app.filtrarCobranzaUI()">
+                                            <option value="">Todos</option>
+                                        </select>
+                                    </div>
+                                    <div class="cobranza-filter-field">
+                                        <label for="tipoFechaCobranza" class="form-label">Filtrar fecha por</label>
+                                        <select id="tipoFechaCobranza" class="form-select form-select-sm" onchange="app.filtrarCobranzaUI()">
+                                            <option value="vencimiento" selected>Vencimiento</option>
+                                            <option value="gracia">Fin de gracia</option>
+                                        </select>
+                                    </div>
+                                    <div class="cobranza-filter-field">
+                                        <label for="fechaDesdeCobranza" class="form-label">Fecha desde</label>
+                                        <input id="fechaDesdeCobranza" class="form-control form-control-sm" type="date" onchange="app.filtrarCobranzaUI()">
+                                    </div>
+                                    <div class="cobranza-filter-field">
+                                        <label for="fechaHastaCobranza" class="form-label">Fecha hasta</label>
+                                        <input id="fechaHastaCobranza" class="form-control form-control-sm" type="date" onchange="app.filtrarCobranzaUI()">
+                                    </div>
+                                </div>
                             </div>
                         </div>
                         
@@ -1510,16 +1564,16 @@
                                         <th>Tipo de Póliza</th>
                                         <th>Monto a Pagar</th>
                                         <th>Vencimiento</th>
-                                        <th>Estado</th>
+                                        <th>Estado de póliza</th>
                                         <th>Días Restantes</th>
                                         <th>Acciones</th>
                                     </tr>
                                 </thead>
                                 <tbody id="tablaCobranzaDiariaBody" aria-busy="true">
-                                    <tr aria-hidden="true"><td data-label="Cliente"><span class="skeleton" style="width:66%"></span></td><td data-label="Tipo de póliza"><span class="skeleton" style="width:48%"></span></td><td data-label="Monto a pagar"><span class="skeleton" style="width:62%"></span></td><td data-label="Vencimiento"><span class="skeleton" style="width:52%"></span></td><td data-label="Estado"><span class="skeleton" style="width:45%"></span></td><td data-label="Días restantes"><span class="skeleton" style="width:58%"></span></td><td data-label="Acciones"><span class="skeleton" style="width:72%"></span></td></tr>
-                                    <tr aria-hidden="true"><td data-label="Cliente"><span class="skeleton" style="width:52%"></span></td><td data-label="Tipo de póliza"><span class="skeleton" style="width:70%"></span></td><td data-label="Monto a pagar"><span class="skeleton" style="width:48%"></span></td><td data-label="Vencimiento"><span class="skeleton" style="width:65%"></span></td><td data-label="Estado"><span class="skeleton" style="width:58%"></span></td><td data-label="Días restantes"><span class="skeleton" style="width:43%"></span></td><td data-label="Acciones"><span class="skeleton" style="width:62%"></span></td></tr>
-                                    <tr aria-hidden="true"><td data-label="Cliente"><span class="skeleton" style="width:74%"></span></td><td data-label="Tipo de póliza"><span class="skeleton" style="width:55%"></span></td><td data-label="Monto a pagar"><span class="skeleton" style="width:70%"></span></td><td data-label="Vencimiento"><span class="skeleton" style="width:45%"></span></td><td data-label="Estado"><span class="skeleton" style="width:50%"></span></td><td data-label="Días restantes"><span class="skeleton" style="width:68%"></span></td><td data-label="Acciones"><span class="skeleton" style="width:52%"></span></td></tr>
-                                    <tr aria-hidden="true"><td data-label="Cliente"><span class="skeleton" style="width:58%"></span></td><td data-label="Tipo de póliza"><span class="skeleton" style="width:42%"></span></td><td data-label="Monto a pagar"><span class="skeleton" style="width:54%"></span></td><td data-label="Vencimiento"><span class="skeleton" style="width:72%"></span></td><td data-label="Estado"><span class="skeleton" style="width:65%"></span></td><td data-label="Días restantes"><span class="skeleton" style="width:50%"></span></td><td data-label="Acciones"><span class="skeleton" style="width:46%"></span></td></tr>
+                                    <tr aria-hidden="true"><td data-label="Cliente"><span class="skeleton" style="width:66%"></span></td><td data-label="Tipo de póliza"><span class="skeleton" style="width:48%"></span></td><td data-label="Monto a pagar"><span class="skeleton" style="width:62%"></span></td><td data-label="Vencimiento"><span class="skeleton" style="width:52%"></span></td><td data-label="Estado de póliza"><span class="skeleton" style="width:45%"></span></td><td data-label="Días restantes"><span class="skeleton" style="width:58%"></span></td><td data-label="Acciones"><span class="skeleton" style="width:72%"></span></td></tr>
+                                    <tr aria-hidden="true"><td data-label="Cliente"><span class="skeleton" style="width:52%"></span></td><td data-label="Tipo de póliza"><span class="skeleton" style="width:70%"></span></td><td data-label="Monto a pagar"><span class="skeleton" style="width:48%"></span></td><td data-label="Vencimiento"><span class="skeleton" style="width:65%"></span></td><td data-label="Estado de póliza"><span class="skeleton" style="width:58%"></span></td><td data-label="Días restantes"><span class="skeleton" style="width:43%"></span></td><td data-label="Acciones"><span class="skeleton" style="width:62%"></span></td></tr>
+                                    <tr aria-hidden="true"><td data-label="Cliente"><span class="skeleton" style="width:74%"></span></td><td data-label="Tipo de póliza"><span class="skeleton" style="width:55%"></span></td><td data-label="Monto a pagar"><span class="skeleton" style="width:70%"></span></td><td data-label="Vencimiento"><span class="skeleton" style="width:45%"></span></td><td data-label="Estado de póliza"><span class="skeleton" style="width:50%"></span></td><td data-label="Días restantes"><span class="skeleton" style="width:68%"></span></td><td data-label="Acciones"><span class="skeleton" style="width:52%"></span></td></tr>
+                                    <tr aria-hidden="true"><td data-label="Cliente"><span class="skeleton" style="width:58%"></span></td><td data-label="Tipo de póliza"><span class="skeleton" style="width:42%"></span></td><td data-label="Monto a pagar"><span class="skeleton" style="width:54%"></span></td><td data-label="Vencimiento"><span class="skeleton" style="width:72%"></span></td><td data-label="Estado de póliza"><span class="skeleton" style="width:65%"></span></td><td data-label="Días restantes"><span class="skeleton" style="width:50%"></span></td><td data-label="Acciones"><span class="skeleton" style="width:46%"></span></td></tr>
                                 </tbody>
                             </table>
                         </div>

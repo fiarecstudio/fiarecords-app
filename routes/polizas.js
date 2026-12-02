@@ -145,6 +145,8 @@ router.get('/migrar-asesor-historico', auth, async (req, res) => {
 // FASE 9: COBRANZA DIARIA (DEBE ESTAR ANTES DE /:id)
 // ==========================================
 router.get('/reporte-cobranza', auth, applyTenantFilter, polizaController.obtenerReporteCobranza);
+router.put('/:id/recibos/:reciboIndex/referencias', auth, applyTenantFilter, polizaController.actualizarDatosPagoRecibo);
+router.post('/:id/recibos/:reciboIndex/whatsapp', auth, applyTenantFilter, polizaController.registrarEventoWhatsAppCobranza);
 router.put('/:id/recibos/:reciboIndex/nota', auth, applyTenantFilter, polizaController.guardarNotaCobranza);
 router.put('/:id/recibos/:reciboIndex/estatus', auth, applyTenantFilter, polizaController.actualizarEstatusReciboReporte);
 router.delete('/:id/recibos/:reciboIndex/pago', auth, applyTenantFilter, polizaController.eliminarPago);
