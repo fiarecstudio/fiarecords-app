@@ -1809,19 +1809,29 @@ let proyectoIdEnEdicion = null;
     }
 
     function obtenerNombreAsesorDashboard(poliza) {
-        const asesor = poliza.asesor;
-        if (typeof asesor === 'string' && asesor.trim()) return asesor.trim();
-        if (asesor && typeof asesor === 'object') {
-            const nombre = asesor.nombre || asesor.username || asesor.name || asesor.email;
-            if (nombre) return String(nombre).trim();
-        }
-        if (poliza.asesorNombre) return String(poliza.asesorNombre).trim();
-        if (poliza.asesorId && typeof poliza.asesorId === 'object') {
-            const nombre = poliza.asesorId.nombre || poliza.asesorId.username
-                || poliza.asesorId.name || poliza.asesorId.email;
-            if (nombre) return String(nombre).trim();
-        }
-        return '';
+        const nombreValido = valor => {
+            const nombre = String(valor || '').trim();
+            return nombre && nombre.toLocaleLowerCase('es') !== 'general' ? nombre : '';
+        };
+        const usuarios = [poliza.asesorId, poliza.asesor]
+            .filter(asesor => asesor && typeof asesor === 'object');
+        const nombreUsuario = usuarios
+            .map(asesor => nombreValido(asesor.nombre) || nombreValido(asesor.name))
+            .find(Boolean);
+        if (nombreUsuario) return nombreUsuario;
+
+        const nombrePoliza = [
+            typeof poliza.asesor === 'string' ? poliza.asesor : '',
+            poliza.nombreAsesor,
+            poliza.vendedor,
+            poliza.asesorNombre
+        ].map(nombreValido).find(Boolean);
+        if (nombrePoliza) return nombrePoliza;
+
+        const prefijoCorreo = usuarios
+            .map(asesor => nombreValido(asesor.email?.split('@')[0]))
+            .find(Boolean);
+        return prefijoCorreo || 'General';
     }
 
     async function obtenerPolizasDashboard() {
@@ -2343,12 +2353,14 @@ let proyectoIdEnEdicion = null;
                             datasets: [{
                                 label: 'Cantidad de Pólizas',
                                 data: ventasPorAsesor.map(([, cantidad]) => Number(cantidad)),
-                                backgroundColor: '#0d6efd'
+                                backgroundColor: '#0d6efd',
+                                maxBarThickness: 48
                             }]
                         },
                         options: {
                             responsive: true,
                             scales: {
+                                x: { ticks: { color: '#e4e4e7', display: true } },
                                 y: { beginAtZero: true, ticks: { precision: 0, stepSize: 1 } }
                             }
                         }
@@ -12652,8 +12664,13 @@ Fecha de firma: {{FECHA}}`;
                     reciboPendiente?.convenio ? '<small class="d-block">Convenio: ' + escapeHTML(reciboPendiente.convenio) + '</small>' : '',
                     reciboPendiente?.cuentaPago ? '<small class="d-block">Cuenta: ' + escapeHTML(reciboPendiente.cuentaPago) + '</small>' : ''
                 ].join('');
+                const tipoPolizaTexto = String(p.tipoSeguro || '').trim();
+                const tipoPolizaTitulo = tipoPolizaTexto || 'Tipo de póliza no especificado';
+                const inicialTipoPoliza = Array.from(tipoPolizaTexto)[0]?.toLocaleUpperCase('es-MX') || '—';
+                const tipoPolizaNombre = tipoPolizaTexto ? escapeHTML(tipoPolizaTexto) : '—';
+                const tipoPolizaTooltip = escapeHTML(tipoPolizaTitulo);
 
-                return '<tr><td data-label="Cliente y póliza" class="cobranza-client-cell" data-cobranza-poliza-id="' + polizaIdAttr + '" title="Doble clic para ver pagos e historial de la póliza" style="cursor: pointer;"><div class="fw-bold">' + nombreClienteConAlerta + '</div>' + telefonoMostrar + '<small class="text-muted">' + escapeHTML(p.numeroPoliza) + '</small>' + detalleRecibo + comentarioCobranza + '</td><td data-label="Tipo de póliza" class="cobranza-type-cell">' + escapeHTML(p.tipoSeguro) + datosReferenciaPago + '</td><td data-label="Monto a pagar" class="fw-bold text-success currency-value">' + escapeHTML(montoFormateado) + advertenciaMonto + '</td><td data-label="Vencimiento" class="date-value"><div>' + escapeHTML(fechaMostrar) + '</div>' + indicadorGracia + '</td><td data-label="Estado de póliza"><span class="badge cobranza-status-badge ' + estadoVisual.clase + '">' + escapeHTML(estadoVisual.texto) + '</span></td><td data-label="Días restantes" class="' + diasClase + '">' + escapeHTML(diasTexto) + '</td><td data-label="Acciones" class="table-actions cobranza-actions-cell"><div class="cobranza-actions-group" role="group" aria-label="Acciones de cobranza">' + whatsappButton + botonConfirmarWhatsApp + botonCorreo + botonDatosTarjeta + botonEnlace + botonesPago + botonEditar + '</div></td></tr>';
+                return '<tr><td data-label="Cliente y póliza" class="cobranza-client-cell" data-cobranza-poliza-id="' + polizaIdAttr + '" title="Doble clic para ver pagos e historial de la póliza" style="cursor: pointer;"><div class="fw-bold">' + nombreClienteConAlerta + '</div>' + telefonoMostrar + '<small class="text-muted">' + escapeHTML(p.numeroPoliza) + '</small>' + detalleRecibo + datosReferenciaPago + comentarioCobranza + '</td><td data-label="Tipo de póliza" class="cobranza-type-cell"><span class="tipo-poliza-pill" title="' + tipoPolizaTooltip + '">' + escapeHTML(inicialTipoPoliza) + '</span><span class="tipo-poliza-texto">' + tipoPolizaNombre + '</span></td><td data-label="Monto a pagar" class="fw-bold text-success currency-value">' + escapeHTML(montoFormateado) + advertenciaMonto + '</td><td data-label="Vencimiento" class="date-value"><div>' + escapeHTML(fechaMostrar) + '</div>' + indicadorGracia + '</td><td data-label="Estado de póliza"><span class="badge cobranza-status-badge ' + estadoVisual.clase + '">' + escapeHTML(estadoVisual.texto) + '</span></td><td data-label="Días restantes" class="' + diasClase + '">' + escapeHTML(diasTexto) + '</td><td data-label="Acciones" class="table-actions cobranza-actions-cell"><div class="cobranza-actions-group" role="group" aria-label="Acciones de cobranza">' + whatsappButton + botonConfirmarWhatsApp + botonCorreo + botonDatosTarjeta + botonEnlace + botonesPago + botonEditar + '</div></td></tr>';
             }).join('');
 
             if (sinCobranza) sinCobranza.style.display = 'none';

@@ -2882,10 +2882,45 @@ const obtenerMetricasSeguros = async (req, res) => {
             const asesorId = usuario._id || usuario.id;
             if (asesorId) filtroEmisiones.asesorId = asesorId;
         }
-        const polizasEmisiones = await Poliza.find(filtroEmisiones)
-            .select('numeroPoliza estado fechas.inicio asesorId asesorNombre')
-            .populate('asesorId', 'username')
-            .lean();
+        const polizasEmisionesIds = await Poliza.find(filtroEmisiones).distinct('_id');
+        const polizasEmisiones = await Poliza.aggregate([
+            { $match: { _id: { $in: polizasEmisionesIds } } },
+            {
+                $project: {
+                    numeroPoliza: 1,
+                    estado: 1,
+                    'fechas.inicio': 1,
+                    asesorId: 1,
+                    asesor: 1,
+                    nombreAsesor: 1,
+                    vendedor: 1,
+                    asesorNombre: 1
+                }
+            },
+            {
+                $lookup: {
+                    from: Usuario.collection.name,
+                    let: { asesorId: { $toString: { $ifNull: ['$asesorId', ''] } } },
+                    pipeline: [
+                        {
+                            $match: {
+                                $expr: {
+                                    $eq: [{ $toString: '$_id' }, '$$asesorId']
+                                }
+                            }
+                        },
+                        { $project: { nombre: 1, name: 1, email: 1 } }
+                    ],
+                    as: 'asesorInfo'
+                }
+            },
+            {
+                $unwind: {
+                    path: '$asesorInfo',
+                    preserveNullAndEmptyArrays: true
+                }
+            }
+        ]);
         const hoy = new Date();
         hoy.setHours(0, 0, 0, 0);
         const finMes = new Date(hoy.getFullYear(), hoy.getMonth() + 1, 0, 23, 59, 59, 999);
@@ -3047,7 +3082,20 @@ const obtenerMetricasSeguros = async (req, res) => {
             const indiceInicio = obtenerIndicePeriodo(fechaInicio);
             if (indiceInicio >= 0) {
                 polizasMes[indiceInicio] += 1;
-                const asesor = poliza.asesorId?.username || poliza.asesorNombre || 'Sin Asesor';
+                const nombreValido = valor => {
+                    const nombre = String(valor || '').trim();
+                    return nombre && nombre.toLocaleLowerCase('es') !== 'general' ? nombre : '';
+                };
+                const nombreUsuario = nombreValido(poliza.asesorInfo?.nombre)
+                    || nombreValido(poliza.asesorInfo?.name);
+                const nombrePoliza = [
+                    poliza.asesor,
+                    poliza.nombreAsesor,
+                    poliza.vendedor,
+                    poliza.asesorNombre
+                ].map(nombreValido).find(Boolean);
+                const prefijoCorreo = nombreValido(poliza.asesorInfo?.email?.split('@')[0]);
+                const asesor = nombreUsuario || nombrePoliza || prefijoCorreo || 'General';
                 polizasPorPeriodoAsesor[asesor] ||= Array(labels.length).fill(0);
                 polizasPorPeriodoAsesor[asesor][indiceInicio] += 1;
                 polizasAuditoriaPorMes[indiceInicio].push({
@@ -3235,6 +3283,62 @@ const obtenerMetricasDashboardPredictivo = async (req, res) => {
         const fecha30 = sumarDias(30);
         const fecha60 = sumarDias(60);
         const fecha90 = sumarDias(90);
+        const nombreAsesorValido = campo => ({
+            $let: {
+                vars: {
+                    nombre: {
+                        $trim: {
+                            input: {
+                                $convert: {
+                                    input: campo,
+                                    to: 'string',
+                                    onError: '',
+                                    onNull: ''
+                                }
+                            }
+                        }
+                    }
+                },
+                in: {
+                    $cond: [
+                        {
+                            $and: [
+                                { $ne: ['$$nombre', ''] },
+                                { $ne: [{ $toLower: '$$nombre' }, 'general'] }
+                            ]
+                        },
+                        '$$nombre',
+                        null
+                    ]
+                }
+            }
+        });
+        const nombreAsesorResuelto = [
+            nombreAsesorValido('$asesorInfo.nombre'),
+            nombreAsesorValido('$asesorInfo.name'),
+            nombreAsesorValido('$asesor'),
+            nombreAsesorValido('$nombreAsesor'),
+            nombreAsesorValido('$vendedor'),
+            nombreAsesorValido('$asesorNombre'),
+            nombreAsesorValido({
+                $arrayElemAt: [
+                    {
+                        $split: [
+                            {
+                                $convert: {
+                                    input: '$asesorInfo.email',
+                                    to: 'string',
+                                    onError: '',
+                                    onNull: ''
+                                }
+                            },
+                            '@'
+                        ]
+                    },
+                    0
+                ]
+            })
+        ].reduceRight((fallback, candidato) => ({ $ifNull: [candidato, fallback] }), 'General');
         const pipeline = [
             { $match: filtroBase },
             {
@@ -3424,12 +3528,42 @@ const obtenerMetricasDashboardPredictivo = async (req, res) => {
                     ],
                     asesores: [
                         {
+                            $lookup: {
+                                from: Usuario.collection.name,
+                                let: {
+                                    asesorId: { $toString: { $ifNull: ['$asesorId', ''] } }
+                                },
+                                pipeline: [
+                                    {
+                                        $match: {
+                                            $expr: {
+                                                $eq: [{ $toString: '$_id' }, '$$asesorId']
+                                            }
+                                        }
+                                    },
+                                    { $project: { nombre: 1, name: 1, email: 1 } }
+                                ],
+                                as: 'asesorInfo'
+                            }
+                        },
+                        {
+                            $unwind: {
+                                path: '$asesorInfo',
+                                preserveNullAndEmptyArrays: true
+                            }
+                        },
+                        {
+                            $addFields: {
+                                nombreAsesorResuelto
+                            }
+                        },
+                        {
                             $group: {
                                 _id: {
-                                    asesor: { $ifNull: ['$asesorId', '$asesorNombre'] },
+                                    asesor: { $toString: { $ifNull: ['$asesorId', '$nombreAsesorResuelto'] } },
                                     moneda: { $ifNull: ['$moneda', 'MXN'] }
                                 },
-                                asesor: { $first: { $ifNull: ['$asesorNombre', 'Asesor sin nombre'] } },
+                                asesor: { $first: '$nombreAsesorResuelto' },
                                 primaGestionada: { $sum: { $ifNull: ['$primaTotal', 0] } },
                                 polizasAsignadas: { $sum: 1 }
                             }

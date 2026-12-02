@@ -38,15 +38,15 @@
 
 body.dark-mode {
     --background-color: #121212;
-    --card-background: #1E1E1E;
-    --sidebar-background: #1A1A1A;
-    --text-color-dark: #E0E0E0;
-    --text-color-light: #A1A5B7;
-    --border-color: #333333;
-    --input-bg: #2A2A2A;
-    --secondary-button-bg: #2A2A2A;
-    --secondary-button-text: #E0E0E0;
-    --secondary-button-hover-bg: #333333;
+    --card-background: #18181b;
+    --sidebar-background: #161618;
+    --text-color-dark: #f4f4f5;
+    --text-color-light: #a1a1aa;
+    --border-color: #2d2d32;
+    --input-bg: #1e1e22;
+    --secondary-button-bg: #1e1e22;
+    --secondary-button-text: #f4f4f5;
+    --secondary-button-hover-bg: #26262b;
     --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.5);
     --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
     --bs-body-bg: #121212;
@@ -1229,22 +1229,25 @@ body.dark-mode .project-card:hover {
 
     .sidebar {
         position: fixed;
-        left: -100%;
+        left: 0;
         top: 0;
         bottom: 0;
+        height: 100dvh;
         width: min(85%, 300px);
         max-width: 300px;
+        z-index: 1050;
+        transform: translateX(-105%);
         box-shadow: 5px 0 15px rgba(0,0,0,0.2);
-        transition: left 0.3s ease;
+        transition: transform 0.3s ease;
     }
 
-    .sidebar.show { left: 0; }
+    .sidebar.show { transform: translateX(0); }
     #sidebar-overlay {
         display: none;
         position: fixed;
         inset: 0;
-        background: rgba(0,0,0,0.5);
-        z-index: 999;
+        background: rgba(0,0,0,0.68);
+        z-index: 1040;
         backdrop-filter: blur(2px);
     }
     #sidebar-overlay.show { display: block; }
@@ -1540,29 +1543,29 @@ body[data-role="cliente"] #papelera-reciclaje {
 /* EXTRA FIXES DARK MODE */
 body.dark-mode {
     background-color: #121212 !important;
-    color: #E0E0E0 !important;
+    color: #f4f4f5 !important;
 }
 body.dark-mode .sidebar {
-    background-color: #1A1A1A !important;
-    border-right: 1px solid #2D2D2D !important;
+    background-color: #161618 !important;
+    border-right: 1px solid #2d2d32 !important;
 }
 body.dark-mode header,
 body.dark-mode .topbar {
-    background-color: #1A1A1A !important;
-    border-bottom: 1px solid #2D2D2D !important;
+    background-color: #161618 !important;
+    border-bottom: 1px solid #2d2d32 !important;
 }
 body.dark-mode .card,
 body.dark-mode .modal-content,
 [data-bs-theme="dark"] .card,
 [data-bs-theme="dark"] .modal-content {
-    background-color: #1E1E1E !important;
-    border-color: #333333 !important;
-    color: #E0E0E0 !important;
+    background-color: #18181b !important;
+    border-color: #2d2d32 !important;
+    color: #f4f4f5 !important;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5) !important;
 }
 body.dark-mode .card .text-muted,
 [data-bs-theme="dark"] .card .text-muted {
-    color: #A1A5B7 !important;
+    color: #a1a1aa !important;
 }
 body.dark-mode .bg-light,
 [data-bs-theme="dark"] .bg-light {
@@ -1571,40 +1574,40 @@ body.dark-mode .bg-light,
 }
 body.dark-mode .paginacion-container,
 [data-bs-theme="dark"] .paginacion-container {
-    background-color: #1E1E1E !important;
-    border: 1px solid #333333 !important;
-    color: #E0E0E0 !important;
+    background-color: #18181b !important;
+    border: 1px solid #2d2d32 !important;
+    color: #f4f4f5 !important;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5) !important;
 }
 body.dark-mode .paginacion-container button,
 [data-bs-theme="dark"] .paginacion-container button {
-    background-color: #2A2A2A !important;
-    color: #FFFFFF !important;
-    border: 1px solid #444444 !important;
+    background-color: #1e1e22 !important;
+    color: #f4f4f5 !important;
+    border: 1px solid #2d2d32 !important;
 }
 body.dark-mode .paginacion-container button:disabled,
 [data-bs-theme="dark"] .paginacion-container button:disabled {
-    background-color: #1A1A1A !important;
-    color: #666666 !important;
+    background-color: #161618 !important;
+    color: #a1a1aa !important;
 }
-body.dark-mode .table { color: #E0E0E0 !important; }
-body.dark-mode .table tbody tr:hover { background-color: #2A2A2A !important; }
+body.dark-mode .table { color: #f4f4f5 !important; }
+body.dark-mode .table tbody tr:hover { background-color: #26262b !important; }
 body.dark-mode .table th,
-body.dark-mode .table td { border-bottom-color: #333333 !important; }
+body.dark-mode .table td { border-bottom-color: #2d2d32 !important; }
 body.dark-mode input,
 body.dark-mode select,
 body.dark-mode textarea,
 body.dark-mode .form-control,
 body.dark-mode .form-select {
-    background-color: #2A2A2A !important;
-    border-color: #444444 !important;
-    color: #FFFFFF !important;
+    background-color: #1e1e22 !important;
+    border-color: #2d2d32 !important;
+    color: #f4f4f5 !important;
 }
 body.dark-mode .form-control::placeholder,
 body.dark-mode input::placeholder,
-body.dark-mode textarea::placeholder { color: #A1A5B7 !important; }
-body.dark-mode input::file-selector-button { background-color: #2A2A2A; color: #FFFFFF; border-color: #444444; }
-body.dark-mode .table thead th { background-color: #1A1A1A; color: #E0E0E0; border-color: #333333; }
+body.dark-mode textarea::placeholder { color: #a1a1aa !important; }
+body.dark-mode input::file-selector-button { background-color: #1e1e22; color: #f4f4f5; border-color: #2d2d32; }
+body.dark-mode .table thead th { background-color: #18181b; color: #f4f4f5; border-color: #2d2d32; }
 body.dark-mode .insurance-kpi-card.border-success { border-left-color: #198754 !important; }
 body.dark-mode .insurance-kpi-card.border-danger { border-left-color: #dc3545 !important; }
 body.dark-mode .insurance-kpi-card.border-info { border-left-color: #0dcaf0 !important; }
@@ -2673,37 +2676,37 @@ body.dark-mode .list-group-item.text-muted {
 
 /* SWEETALERT2 DARK MODE STYLES - CORREGIDO */
 body.dark-mode .swal2-popup {
-    background: #1e293b !important;
-    color: #e2e8f0 !important;
+    background: #161618 !important;
+    color: #f4f4f5 !important;
 }
 
 body.dark-mode .swal2-title {
-    color: #f1f5f9 !important;
+    color: #f4f4f5 !important;
 }
 
 body.dark-mode .swal2-html-container {
-    color: #cbd5e1 !important;
+    color: #a1a1aa !important;
 }
 
 body.dark-mode .swal2-input {
-    background: #0f172a !important;
-    color: #f1f5f9 !important;
-    border: 1px solid #475569 !important;
+    background: #1e1e22 !important;
+    color: #f4f4f5 !important;
+    border: 1px solid #2d2d32 !important;
 }
 
 body.dark-mode .swal2-input::placeholder {
-    color: #94a3b8 !important;
+    color: #a1a1aa !important;
 }
 
 body.dark-mode .swal2-select {
-    background: #0f172a !important;
-    color: #f1f5f9 !important;
-    border: 1px solid #475569 !important;
+    background: #1e1e22 !important;
+    color: #f4f4f5 !important;
+    border: 1px solid #2d2d32 !important;
 }
 
 body.dark-mode .swal2-select option {
-    background: #1e293b !important;
-    color: #f1f5f9 !important;
+    background: #161618 !important;
+    color: #f4f4f5 !important;
 }
 
 body.dark-mode .swal2-validation-message {
@@ -2713,13 +2716,13 @@ body.dark-mode .swal2-validation-message {
 
 /* Estilos para Toast en modo oscuro */
 body.dark-mode .swal2-toast {
-    background: #1e293b !important;
-    color: #e2e8f0 !important;
+    background: #161618 !important;
+    color: #f4f4f5 !important;
     box-shadow: 0 4px 12px rgba(0,0,0,0.3) !important;
 }
 
 body.dark-mode .swal2-toast .swal2-title {
-    color: #f1f5f9 !important;
+    color: #f4f4f5 !important;
 }
 
 body.dark-mode .swal2-toast .swal2-icon {
@@ -3361,7 +3364,7 @@ main,
 #cobranza-diaria #btn-actualizar-cobranza {
     border: 1px solid #cbd5e1;
     background: transparent;
-    color: #475569;
+    color: #52525b;
 }
 
 #cobranza-diaria .cobranza-date-badge {
@@ -3378,10 +3381,10 @@ main,
     gap: 1rem;
     margin-bottom: 1rem;
     padding: 0.9rem;
-    border: 1px solid #334155;
+    border: 1px solid #2d2d32;
     border-radius: 12px;
-    background: #1e293b;
-    color: #e2e8f0;
+    background: #161618;
+    color: #f4f4f5;
 }
 
 #cobranza-diaria .cobranza-filter-top,
@@ -3408,17 +3411,17 @@ main,
     align-items: center;
     justify-content: center;
     padding: 0.25rem 0.7rem;
-    border: 1px solid #475569;
+    border: 1px solid #2d2d32;
     border-radius: 999px;
-    background: transparent;
-    color: #cbd5e1;
+    background: #1e1e22;
+    color: #a1a1aa;
     font-size: 0.8rem;
 }
 
 #cobranza-diaria .cobranza-urgency-tabs [data-filtro-dias].active {
-    border-color: #3b82f6;
-    background: #2563eb;
-    color: #fff;
+    border-color: #2d2d32;
+    background: #26262b;
+    color: #f4f4f5;
 }
 
 #cobranza-diaria .cobranza-filter-quick-actions {
@@ -3427,7 +3430,7 @@ main,
 }
 
 #cobranza-diaria .cobranza-record-count {
-    color: #e2e8f0;
+    color: #f4f4f5;
     font-size: 0.82rem;
     font-weight: 600;
     white-space: nowrap;
@@ -3435,7 +3438,7 @@ main,
 
 #cobranza-diaria .cobranza-page-size-label {
     margin: 0 0 0 0.25rem;
-    color: #94a3b8;
+    color: #a1a1aa;
     font-size: 0.75rem;
     white-space: nowrap;
 }
@@ -3445,10 +3448,10 @@ main,
     min-width: 76px;
     height: 36px;
     padding: 0.35rem 1.8rem 0.35rem 0.65rem;
-    border: 1px solid #475569;
+    border: 1px solid #2d2d32;
     border-radius: 8px;
-    background-color: #0f172a;
-    color: #e2e8f0;
+    background-color: #1e1e22;
+    color: #f4f4f5;
     font-size: 0.85rem;
 }
 
@@ -3460,17 +3463,17 @@ main,
     justify-content: center;
     gap: 0.4rem;
     padding: 0.35rem 0.75rem;
-    border: 1px solid #475569;
+    border: 1px solid #2d2d32;
     border-radius: 999px;
-    background: #273449;
-    color: #e2e8f0;
+    background: #1e1e22;
+    color: #f4f4f5;
     font-size: 0.82rem;
     white-space: nowrap;
 }
 
 #cobranza-diaria .cobranza-advanced-toggle:hover,
 #cobranza-diaria .cobranza-clear-filters:hover {
-    background: #334155;
+    background: #26262b;
 }
 
 #cobranza-diaria .cobranza-advanced-toggle[aria-expanded="true"] .bi-chevron-down {
@@ -3489,8 +3492,9 @@ main,
     justify-content: center;
     padding: 0 0.25rem;
     border-radius: 999px;
-    background: #2563eb;
-    color: #fff;
+    border: 1px solid #2d2d32;
+    background: #26262b;
+    color: #f4f4f5;
     font-size: 0.7rem;
     font-weight: 700;
 }
@@ -3512,7 +3516,7 @@ main,
 
 #cobranza-diaria .cobranza-advanced-panel {
     padding-top: 0.9rem;
-    border-top: 1px solid #334155;
+    border-top: 1px solid #2d2d32;
 }
 
 #cobranza-diaria .cobranza-advanced-grid {
@@ -3528,7 +3532,7 @@ main,
 #cobranza-diaria .cobranza-filter-field .form-label {
     display: block;
     margin: 0 0 4px;
-    color: #94a3b8;
+    color: #a1a1aa;
     font-size: 0.75rem;
 }
 
@@ -3539,15 +3543,15 @@ main,
     height: 36px;
     min-height: 36px;
     padding: 0.35rem 0.75rem;
-    border: 1px solid #475569;
+    border: 1px solid #2d2d32;
     border-radius: 8px;
-    background-color: #0f172a;
-    color: #e2e8f0;
+    background-color: #1e1e22;
+    color: #f4f4f5;
     font-size: 0.85rem;
 }
 
 #cobranza-diaria .cobranza-filter-field .form-control::placeholder {
-    color: #94a3b8;
+    color: #a1a1aa;
 }
 
 @media (max-width: 1200px) {
@@ -3638,5 +3642,794 @@ main,
 
     #cobranza-diaria .cobranza-filter-search {
         grid-column: auto;
+    }
+}
+
+/* Neutral charcoal palette for dark-mode controls and surfaces. */
+body.dark-mode .cobranza-filter-card {
+    border-color: #2d2d32;
+    background: #161618;
+    color: #f4f4f5;
+}
+
+body.dark-mode .cobranza-filter-card .cobranza-urgency-tabs [data-filtro-dias] {
+    border-color: #2d2d32;
+    background: #1e1e22;
+    color: #a1a1aa;
+}
+
+body.dark-mode .cobranza-filter-card .cobranza-urgency-tabs [data-filtro-dias].active {
+    border-color: #2d2d32;
+    background: #26262b;
+    color: #f4f4f5;
+}
+
+body.dark-mode .cobranza-filter-card .cobranza-urgency-tabs [data-filtro-dias]:hover {
+    border-color: #2d2d32;
+    background: #26262b;
+    color: #f4f4f5;
+}
+
+body.dark-mode .cobranza-filter-card .cobranza-record-count {
+    color: #f4f4f5;
+}
+
+body.dark-mode .cobranza-filter-card .cobranza-page-size-label,
+body.dark-mode .cobranza-filter-card .cobranza-filter-field .form-label {
+    color: #a1a1aa;
+}
+
+body.dark-mode .cobranza-filter-card .cobranza-page-size,
+body.dark-mode .cobranza-filter-card .cobranza-filter-field .form-control,
+body.dark-mode .cobranza-filter-card .cobranza-filter-field .form-select,
+body.dark-mode .cobranza-filter-card .cobranza-advanced-toggle,
+body.dark-mode .cobranza-filter-card .cobranza-clear-filters {
+    border-color: #2d2d32 !important;
+    background-color: #1e1e22 !important;
+    color: #f4f4f5 !important;
+}
+
+body.dark-mode .cobranza-filter-card .cobranza-advanced-toggle:hover,
+body.dark-mode .cobranza-filter-card .cobranza-clear-filters:hover {
+    background: #26262b;
+}
+
+body.dark-mode .cobranza-filter-card .cobranza-filter-field .form-control::placeholder {
+    color: #a1a1aa;
+}
+
+body.dark-mode .cobranza-filter-card .cobranza-filter-field .form-control:focus,
+body.dark-mode .cobranza-filter-card .cobranza-filter-field .form-select:focus,
+body.dark-mode .cobranza-filter-card .cobranza-page-size:focus {
+    border-color: #52525b !important;
+    box-shadow: 0 0 0 0.2rem rgba(161, 161, 170, 0.15) !important;
+}
+
+body.dark-mode #indicadorPresetCobranza,
+body.dark-mode .cobranza-filter-card .cobranza-filter-count {
+    border: 1px solid #2d2d32;
+    background: #26262b !important;
+    color: #f4f4f5 !important;
+}
+
+body.dark-mode #btn-actualizar-cobranza {
+    border-color: #2d2d32 !important;
+    background: #1e1e22 !important;
+    color: #f4f4f5 !important;
+}
+
+body.dark-mode .swal2-popup:not(.swal2-toast) {
+    border-color: #2d2d32 !important;
+    background: #161618 !important;
+    color: #f4f4f5 !important;
+}
+
+body.dark-mode .swal2-popup .swal2-input,
+body.dark-mode .swal2-popup .swal2-select,
+body.dark-mode .swal2-popup input,
+body.dark-mode .swal2-popup select,
+body.dark-mode .swal2-popup textarea {
+    border-color: #2d2d32 !important;
+    background: #1e1e22 !important;
+    color: #f4f4f5 !important;
+}
+
+body.dark-mode .swal2-popup .swal2-input::placeholder,
+body.dark-mode .swal2-popup input::placeholder,
+body.dark-mode .swal2-popup textarea::placeholder {
+    color: #a1a1aa !important;
+}
+
+body.dark-mode .swal2-popup .text-muted,
+body.dark-mode .swal2-popup .text-secondary {
+    color: #a1a1aa !important;
+}
+
+html,
+body {
+    max-width: 100%;
+    overflow-x: hidden;
+}
+
+#app-wrapper,
+.main-content {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.main-content {
+    flex: 1 1 0;
+}
+
+@media (min-width: 1025px) {
+    #dashboard-estandar.grid-container {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
+    #tarjetas-cobranza-seguros > .row {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 1rem;
+        margin: 0;
+    }
+
+    #tarjetas-cobranza-seguros > .row > [class*="col-"] {
+        width: auto;
+        max-width: none;
+        padding: 0;
+    }
+}
+
+@media (min-width: 768px) and (max-width: 1024px) {
+    #dashboard-estandar.grid-container {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    #tarjetas-cobranza-seguros > .row {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 1rem;
+        margin: 0;
+    }
+
+    #tarjetas-cobranza-seguros > .row > [class*="col-"] {
+        width: auto;
+        max-width: none;
+        padding: 0;
+    }
+
+    #polizas .table-responsive,
+    #cobranza-diaria .table-responsive {
+        width: 100%;
+        max-width: 100%;
+        overflow-x: auto;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    #tablaPolizas {
+        min-width: 780px;
+    }
+
+    #cobranza-diaria .cobranza-main-filters,
+    #cobranza-diaria .cobranza-advanced-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 1024px) {
+    .sidebar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        height: 100dvh;
+        z-index: 1050;
+        transform: translateX(-105%);
+        transition: transform 0.3s ease;
+    }
+
+    .sidebar.show {
+        transform: translateX(0);
+    }
+
+    #sidebar-overlay {
+        z-index: 1040;
+        background: rgba(0, 0, 0, 0.68);
+    }
+}
+
+@media (max-width: 767.98px) {
+    #dashboard-estandar.grid-container {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    #tarjetas-cobranza-seguros > .row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0.75rem;
+        margin: 0;
+    }
+
+    #tarjetas-cobranza-seguros > .row > [class*="col-"] {
+        width: auto;
+        max-width: none;
+        padding: 0;
+    }
+
+    #tarjetas-cobranza-seguros .kpi-card {
+        padding: 14px !important;
+    }
+
+    #cobranza-diaria .cobranza-card-header {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-areas:
+            "title title title"
+            "date date date"
+            "mass mass mass"
+            "pdf excel update";
+        align-items: center;
+        gap: 0.6rem;
+        padding: 0.85rem 0.75rem 0.65rem;
+    }
+
+    #cobranza-diaria .cobranza-title {
+        grid-area: title;
+        white-space: normal;
+    }
+
+    #cobranza-diaria .cobranza-header-actions {
+        display: contents;
+    }
+
+    #cobranza-diaria .cobranza-header-actions > .btn-success {
+        grid-area: mass;
+    }
+
+    #cobranza-diaria #btnExportarCobranzaPDF {
+        grid-area: pdf;
+    }
+
+    #cobranza-diaria #btnExportarCobranzaExcel {
+        grid-area: excel;
+    }
+
+    #cobranza-diaria #btn-actualizar-cobranza {
+        grid-area: update;
+    }
+
+    #cobranza-diaria .cobranza-date-badge {
+        grid-area: date;
+        width: 100%;
+    }
+
+    #cobranza-diaria .cobranza-header-actions .cobranza-header-btn {
+        width: 100%;
+        min-width: 0;
+        min-height: 40px;
+        height: 40px;
+        padding: 0 0.35rem;
+        font-size: 0.78rem;
+        white-space: normal;
+    }
+
+    #cobranza-diaria .cobranza-date-badge {
+        min-height: 36px;
+        justify-content: center;
+        white-space: normal;
+    }
+
+    #cobranza-diaria .cobranza-filter-top {
+        align-items: stretch;
+        gap: 0.75rem;
+    }
+
+    #cobranza-diaria .cobranza-urgency-tabs {
+        flex-wrap: nowrap;
+        gap: 8px;
+        overflow-x: auto;
+        padding-bottom: 4px;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: thin;
+    }
+
+    #cobranza-diaria .cobranza-urgency-tabs [data-filtro-dias] {
+        flex: 0 0 auto;
+        min-height: 36px;
+        white-space: nowrap;
+    }
+
+    #cobranza-diaria .cobranza-filter-quick-actions {
+        width: 100%;
+        justify-content: flex-start;
+        gap: 0.5rem;
+    }
+
+    #cobranza-diaria .cobranza-main-filters {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    #cobranza-diaria .cobranza-filter-search,
+    #cobranza-diaria .cobranza-filter-insurer {
+        grid-column: 1 / -1;
+    }
+
+    #cobranza-diaria .cobranza-advanced-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    #cobranza-diaria .cobranza-filter-field .form-control,
+    #cobranza-diaria .cobranza-filter-field .form-select,
+    #cobranza-diaria .cobranza-page-size {
+        min-height: 42px;
+        height: 42px;
+        font-size: 16px;
+    }
+
+    #polizas .table-responsive,
+    #cobranza-diaria .table-responsive {
+        overflow: visible;
+        border: 0;
+    }
+
+    #tablaPolizas,
+    #cobranza-diaria .table-responsive > table {
+        display: block;
+        width: 100%;
+        min-width: 0;
+        table-layout: auto;
+    }
+
+    #tablaPolizas > thead,
+    #cobranza-diaria .table-responsive > table > thead {
+        display: none !important;
+    }
+
+    #tablaPolizas > tbody,
+    #cobranza-diaria .table-responsive > table > tbody {
+        display: block;
+        width: 100%;
+    }
+
+    #tablaPolizas > tbody > tr,
+    #cobranza-diaria .table-responsive > table > tbody > tr {
+        display: block;
+        width: 100%;
+        min-width: 0;
+        margin: 0 0 12px;
+        padding: 12px;
+        border: 1px solid var(--border-color);
+        border-radius: 12px;
+        background: var(--card-background);
+        box-shadow: none;
+    }
+
+    body.dark-mode #tablaPolizas > tbody > tr,
+    body.dark-mode #cobranza-diaria .table-responsive > table > tbody > tr {
+        border-color: #2d2d32;
+        background: #161618;
+    }
+
+    body.dark-mode #tablaPolizas > tbody > tr:hover,
+    body.dark-mode #cobranza-diaria .table-responsive > table > tbody > tr:hover {
+        background: #26262b !important;
+    }
+
+    #tablaPolizas > tbody > tr > td,
+    #cobranza-diaria .table-responsive > table > tbody > tr > td {
+        display: flex !important;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 6px 0;
+        border: 0;
+        border-bottom: 1px solid var(--border-color) !important;
+        text-align: right;
+        color: var(--text-color-dark) !important;
+        overflow-wrap: anywhere;
+        word-break: break-word;
+    }
+
+    #tablaPolizas > tbody > tr > td,
+    #cobranza-diaria .table-responsive > table > tbody > tr > td {
+        border-bottom-color: #222226 !important;
+    }
+
+    body:not(.dark-mode) #tablaPolizas > tbody > tr > td,
+    body:not(.dark-mode) #cobranza-diaria .table-responsive > table > tbody > tr > td {
+        border-bottom-color: var(--border-color) !important;
+    }
+
+    #tablaPolizas > tbody > tr > td::before,
+    #cobranza-diaria .table-responsive > table > tbody > tr > td::before {
+        flex: 0 0 auto;
+        max-width: 46%;
+        margin: 0;
+        color: var(--text-color-light);
+        font-size: 0.78rem;
+        font-weight: 600;
+        text-align: left;
+        white-space: normal;
+    }
+
+    #tablaPolizas > tbody > tr > td:last-child,
+    #cobranza-diaria .table-responsive > table > tbody > tr > td:last-child {
+        border-bottom: 0;
+    }
+
+    #tablaPolizas > tbody > tr > td.col-acciones,
+    #cobranza-diaria .table-responsive > table > tbody > tr > td.table-actions {
+        min-height: 38px;
+        flex-direction: column;
+        align-items: stretch;
+        justify-content: flex-start;
+        text-align: left;
+    }
+
+    #tablaPolizas > tbody > tr > td.col-acciones::before,
+    #cobranza-diaria .table-responsive > table > tbody > tr > td.table-actions::before {
+        max-width: 100%;
+    }
+
+    #tablaPolizas .polizas-action-buttons,
+    #cobranza-diaria .cobranza-actions-group {
+        display: flex;
+        width: 100%;
+        min-height: 38px;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 0.45rem;
+        margin: 0;
+    }
+
+    #tablaPolizas .polizas-action-buttons .btn,
+    #cobranza-diaria .cobranza-actions-group .btn,
+    #cobranza-diaria .cobranza-icon-button {
+        min-height: 38px;
+    }
+
+    #cobranza-diaria .cobranza-icon-button {
+        width: 38px;
+        height: 38px;
+        flex-basis: 38px;
+    }
+
+    #tablaPolizas > tbody > tr > td.empty-state-cell {
+        display: block !important;
+        text-align: center;
+        color: var(--text-color-dark) !important;
+    }
+
+    .swal2-popup:not(.swal2-toast) {
+        width: 96vw !important;
+        max-width: 96vw !important;
+        padding: 14px !important;
+        box-sizing: border-box;
+    }
+
+    .swal2-popup .swal2-html-container {
+        max-height: min(65dvh, 560px);
+        overflow-y: auto;
+    }
+
+    .swal2-popup .row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0.5rem;
+        margin-right: 0;
+        margin-left: 0;
+    }
+
+    .swal2-popup .row > [class*="col-"] {
+        width: 100%;
+        max-width: 100%;
+        padding-right: 0;
+        padding-left: 0;
+    }
+
+    .swal2-popup .poliza-form-grid,
+    .swal2-popup .poliza-payment-fields,
+    .swal2-popup .poliza-financial-fields {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .swal2-popup .swal2-actions {
+        width: 100%;
+        gap: 0.5rem;
+    }
+
+    .swal2-popup .swal2-actions .swal2-styled {
+        min-width: 0;
+        min-height: 44px;
+        flex: 1 1 0;
+        margin: 0;
+        padding: 0.65rem 0.75rem;
+    }
+}
+
+@media (min-width: 768px) {
+    #cobranza-diaria .table-responsive > table {
+        width: 100%;
+        max-width: 100%;
+        table-layout: auto;
+    }
+
+    #cobranza-diaria .table-responsive > table th,
+    #cobranza-diaria .table-responsive > table td {
+        min-width: 0;
+        padding: 7px 5px;
+        font-size: 0.82rem;
+    }
+
+    #cobranza-diaria .table-responsive > table th:nth-child(1),
+    #cobranza-diaria .table-responsive > table td:nth-child(1) {
+        width: 23%;
+        white-space: normal;
+    }
+
+    #cobranza-diaria .table-responsive > table th:nth-child(2),
+    #cobranza-diaria .table-responsive > table td:nth-child(2) {
+        width: 9%;
+    }
+
+    #cobranza-diaria .table-responsive > table th:nth-child(3),
+    #cobranza-diaria .table-responsive > table td:nth-child(3) {
+        width: 10%;
+        white-space: nowrap;
+    }
+
+    #cobranza-diaria .table-responsive > table th:nth-child(4),
+    #cobranza-diaria .table-responsive > table td:nth-child(4) {
+        width: 19%;
+    }
+
+    #cobranza-diaria .table-responsive > table th:nth-child(5),
+    #cobranza-diaria .table-responsive > table td:nth-child(5) {
+        width: 9%;
+        white-space: nowrap;
+    }
+
+    #cobranza-diaria .table-responsive > table th:nth-child(6),
+    #cobranza-diaria .table-responsive > table td:nth-child(6) {
+        width: 12%;
+    }
+
+    #cobranza-diaria .table-responsive > table th:nth-child(7),
+    #cobranza-diaria .table-responsive > table td:nth-child(7) {
+        width: 1%;
+        min-width: 0;
+        white-space: nowrap;
+        padding: 6px 8px;
+        text-align: right;
+    }
+
+    #cobranza-diaria .table-responsive > table td[data-label="Vencimiento"] > div:first-child {
+        white-space: nowrap;
+    }
+
+    #cobranza-diaria .table-responsive > table .cobranza-grace-indicator {
+        font-size: 0.75rem;
+        line-height: 1.25;
+    }
+
+    #cobranza-diaria .table-responsive > table td:last-child > .cobranza-actions-group {
+        display: inline-flex;
+        flex-wrap: nowrap;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 3px;
+        width: auto;
+        max-width: none;
+        white-space: nowrap;
+        margin: 0;
+        padding: 0;
+    }
+
+    #cobranza-diaria .table-responsive > table td:last-child .cobranza-actions-group > .d-flex {
+        display: inline-flex !important;
+        flex-wrap: nowrap;
+        align-items: center;
+        gap: 3px !important;
+        width: auto;
+        white-space: nowrap;
+        margin: 0;
+        padding: 0;
+    }
+
+    #cobranza-diaria .table-responsive > table td:last-child .cobranza-actions-group .btn:not([data-cobranza-whatsapp-confirm]) {
+        display: inline-flex;
+        flex: 0 0 26px;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        min-width: 26px;
+        padding: 0;
+        font-size: 0.8rem;
+        border-radius: 6px;
+    }
+}
+
+@media (min-width: 1025px) {
+    #app-wrapper {
+        display: flex;
+        flex-flow: row nowrap;
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        overflow-x: hidden;
+        box-sizing: border-box;
+    }
+
+    #app-wrapper > .sidebar {
+        flex: 0 0 280px;
+        width: 280px;
+        max-width: 280px;
+        min-width: 0;
+    }
+
+    #app-wrapper.sidebar-collapsed > .sidebar {
+        flex: 0 0 0;
+        width: 0;
+        max-width: 0;
+    }
+
+    #app-wrapper > #main-content,
+    #app-wrapper.sidebar-collapsed > #main-content {
+        flex: 1 1 auto;
+        width: auto;
+        min-width: 0;
+        max-width: 100%;
+        box-sizing: border-box;
+        transition: width 0.3s ease, margin-left 0.3s ease;
+    }
+
+    #main-content > .main-header,
+    #main-content > main,
+    #main-content > main > .section-view {
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        box-sizing: border-box;
+    }
+
+    #main-content .card,
+    #main-content .card-body,
+    #cobranza-diaria,
+    #cobranza-diaria .cobranza-filter-card,
+    #cobranza-diaria .table-responsive {
+        min-width: 0;
+        max-width: 100%;
+        box-sizing: border-box;
+    }
+
+    #cobranza-diaria .table-responsive > table {
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        table-layout: auto;
+    }
+
+    #cobranza-diaria .table-responsive > table td:nth-child(1),
+    #cobranza-diaria .table-responsive > table td:nth-child(2),
+    #cobranza-diaria .table-responsive > table td:nth-child(4),
+    #cobranza-diaria .table-responsive > table td:nth-child(5),
+    #cobranza-diaria .table-responsive > table td:nth-child(6) {
+        min-width: 0;
+        white-space: normal;
+        word-break: break-word;
+        overflow-wrap: anywhere;
+    }
+
+    #cobranza-diaria .table-responsive > table thead th {
+        white-space: nowrap;
+        word-break: normal;
+        overflow-wrap: normal;
+    }
+
+    #cobranza-diaria .table-responsive > table th:nth-child(1),
+    #cobranza-diaria .table-responsive > table td:nth-child(1),
+    #cobranza-diaria .table-responsive > table th:nth-child(3),
+    #cobranza-diaria .table-responsive > table td:nth-child(3),
+    #cobranza-diaria .table-responsive > table th:nth-child(4),
+    #cobranza-diaria .table-responsive > table td:nth-child(4),
+    #cobranza-diaria .table-responsive > table th:nth-child(5),
+    #cobranza-diaria .table-responsive > table td:nth-child(5),
+    #cobranza-diaria .table-responsive > table th:nth-child(6),
+    #cobranza-diaria .table-responsive > table td:nth-child(6) {
+        width: auto;
+        min-width: 0;
+    }
+
+}
+
+@media (min-width: 768px) {
+    #cobranza-diaria .tipo-poliza-pill {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        background: #26262b;
+        border: 1px solid #38383f;
+        font-weight: 700;
+        font-size: 0.78rem;
+        color: #e4e4e7;
+        cursor: help;
+    }
+
+    #cobranza-diaria .tipo-poliza-texto {
+        display: none;
+    }
+
+    #cobranza-diaria .table-responsive > table th:nth-child(2),
+    #cobranza-diaria .table-responsive > table td:nth-child(2) {
+        width: 46px;
+        min-width: 46px;
+        max-width: 46px;
+        text-align: center;
+        white-space: nowrap;
+    }
+}
+
+@media (min-width: 1440px) {
+    #app-wrapper.sidebar-collapsed #cobranza-diaria .tipo-poliza-pill {
+        display: none;
+    }
+
+    #app-wrapper.sidebar-collapsed #cobranza-diaria .tipo-poliza-texto {
+        display: inline;
+    }
+
+    #app-wrapper.sidebar-collapsed #cobranza-diaria .table-responsive > table th:nth-child(2),
+    #app-wrapper.sidebar-collapsed #cobranza-diaria .table-responsive > table td:nth-child(2) {
+        width: auto;
+        min-width: 0;
+        max-width: none;
+        text-align: left;
+    }
+}
+
+@media (max-width: 767.98px) {
+    #cobranza-diaria .tipo-poliza-pill {
+        display: none;
+    }
+
+    #cobranza-diaria .tipo-poliza-texto {
+        display: inline;
+    }
+}
+
+@media (max-width: 1024px) {
+    #app-wrapper {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        overflow-x: hidden;
+    }
+
+    #app-wrapper > .sidebar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        z-index: 1050;
+    }
+
+    #sidebar-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 1040;
+    }
+
+    #app-wrapper > #main-content {
+        flex: 1 1 auto;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
     }
 }
