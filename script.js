@@ -14640,99 +14640,179 @@ Fecha de firma: {{FECHA}}`;
                 emisionEnPrimerPago: poliza.emisionEnPrimerPago === true
             });
         };
+        const monedaRecibos = poliza.moneda || 'MXN';
+        const parsearFechaRecibo = valor => {
+            if (!valor) return null;
+            const texto = String(valor);
+            const fechaSinHora = texto.match(/^(\d{4}-\d{2}-\d{2})(?:T00:00:00(?:\.000)?Z)?$/);
+            const fecha = fechaSinHora
+                ? new Date(`${fechaSinHora[1]}T00:00:00`)
+                : new Date(valor);
+            return Number.isNaN(fecha.getTime()) ? null : fecha;
+        };
+        const formatearFechaCorta = valor => {
+            const fecha = parsearFechaRecibo(valor);
+            return fecha
+                ? fecha.toLocaleDateString('es-MX', {
+                day: '2-digit',
+                month: '2-digit',
+                year: 'numeric'
+                })
+                : null;
+        };
+        const obtenerFechaVencimiento = recibo =>
+            recibo.fechaVencimientoRecibo || recibo.fechaVencimiento || null;
+        const obtenerFechaGracia = recibo => {
+            if (recibo.fechaFinGraciaRecibo) return parsearFechaRecibo(recibo.fechaFinGraciaRecibo);
+            const vencimiento = obtenerFechaVencimiento(recibo);
+            const fecha = parsearFechaRecibo(vencimiento);
+            if (!fecha) return null;
+            fecha.setDate(fecha.getDate() + 30);
+            return fecha;
+        };
+        const obtenerEstadoVisual = recibo => {
+            if (String(recibo.estadoRecibo || '').toLowerCase() === 'pagado') {
+                return { texto: 'Pagado', clase: 'recibo-status-paid' };
+            }
+            const fechaGracia = obtenerFechaGracia(recibo);
+            if (fechaGracia) {
+                const limite = new Date(fechaGracia);
+                limite.setHours(0, 0, 0, 0);
+                const hoy = new Date();
+                hoy.setHours(0, 0, 0, 0);
+                if (limite < hoy) return { texto: 'Vencido', clase: 'recibo-status-overdue' };
+            }
+            return { texto: 'Pendiente', clase: 'recibo-status-pending' };
+        };
         
         // Generar tabla de recibos
         const recibosHTML = recibos.length > 0 
             ? recibosOrdenados.map(({ recibo: r, indiceOriginal: index }, indiceVista) => {
-                const estadoRecibo = (r.estadoRecibo || '').toLowerCase();
-                const estadoClass = estadoRecibo === 'pagado' ? 'success' : 
-                                   estadoRecibo === 'atrasado' ? 'danger' : 'warning';
-                const fechaVencimiento = r.fechaVencimientoRecibo ? new Date(r.fechaVencimientoRecibo).toLocaleDateString('es-MX') : 'N/A';
-                const fechaPago = formatearFechaPagoReal(r.fechaPago);
+                const estadoVisual = obtenerEstadoVisual(r);
+                const estadoRecibo = String(r.estadoRecibo || '').toLowerCase();
+                const fechaVencimiento = formatearFechaCorta(obtenerFechaVencimiento(r)) || '—';
+                const fechaPago = estadoRecibo !== 'pagado'
+                    ? '—'
+                    : formatearFechaCorta(r.fechaPago) || 'Sin fecha';
                 const comprobantes = Array.isArray(r.comprobantes) && r.comprobantes.length
                     ? r.comprobantes
                     : [r.comprobante || r.reciboUrl].filter(Boolean);
                 const comprobantesHTML = comprobantes.map((url, indice) =>
-                    `<button type="button" class="btn btn-sm btn-outline-primary" onclick="window.descargarComprobantePago('${escapeHTML(url)}')">Doc ${indice + 1}</button>`
+                    `<button type="button" class="btn btn-sm btn-outline-primary" onclick="window.descargarComprobantePago('${escapeHTML(url)}')">Comprobante ${indice + 1}</button>`
                 ).join('');
                 const montoRecibo = obtenerMontoRecibo(r, poliza);
                 const advertenciaMonto = renderizarAdvertenciaMontoRecibo(r, poliza, poliza.moneda || 'MXN');
-                const notasHTML = [
-                    r.notas ? `<div><strong>Notas:</strong> ${escapeHTML(r.notas)}</div>` : '',
-                    r.comentarioCobranza ? `<div><strong>Comentario:</strong> ${escapeHTML(r.comentarioCobranza)}</div>` : ''
-                ].filter(Boolean).join('') || '<span class="text-muted">—</span>';
-                const datosPagoHTML = `
-                    <div class="mt-2 p-2 border rounded text-start small">
-                        <div><strong>Referencia:</strong> ${escapeHTML(r.referenciaPago || '—')}</div>
-                        <div><strong>Convenio:</strong> ${escapeHTML(r.convenio || '—')}</div>
-                        <div><strong>Cuenta:</strong> ${escapeHTML(r.cuentaPago || '—')}</div>
-                        <div class="d-flex flex-wrap gap-1 mt-1">
-                            <button type="button" class="btn btn-sm btn-outline-primary" data-copiar-referencia-recibo="${escapeHTML(r.referenciaPago || '')}">📋 Copiar referencia</button>
-                            <button type="button" class="btn btn-sm btn-outline-secondary" data-editar-referencias-recibo="${index}">Editar datos</button>
-                        </div>
-                    </div>`;
-                
+                const tieneDetalle = Boolean(
+                    r.referenciaPago || r.convenio || r.cuentaPago || r.notas || r.comentarioCobranza
+                );
+                const pagoNeto = r.montoPagoNeto ?? calcularPagoNeto(montoRecibo, indiceVista);
+                const detalleHTML = `
+                    <tr class="recibo-detail-row" data-detalle-recibo="${index}" hidden>
+                        <td colspan="7">
+                            <div class="recibo-detail-content">
+                                <div><strong>Pago neto (base comisión):</strong> ${formatCurrency(pagoNeto, monedaRecibos)}</div>
+                                <div><strong>Referencia:</strong> ${escapeHTML(r.referenciaPago || '—')}</div>
+                                <div><strong>Convenio:</strong> ${escapeHTML(r.convenio || '—')}</div>
+                                <div><strong>Cuenta:</strong> ${escapeHTML(r.cuentaPago || '—')}</div>
+                                ${r.notas ? `<div class="recibo-detail-note"><strong>Notas:</strong> ${escapeHTML(r.notas)}</div>` : ''}
+                                ${comprobantesHTML ? `<div class="recibo-detail-documents"><strong>Comprobantes:</strong> ${comprobantesHTML}</div>` : ''}
+                                <div class="d-flex flex-wrap gap-2 mt-1">
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" data-copiar-referencia-recibo="${escapeHTML(r.referenciaPago || '')}" ${r.referenciaPago ? '' : 'disabled'}>Copiar referencia</button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" data-editar-referencias-recibo="${index}">Editar datos bancarios</button>
+                                </div>
+                            </div>
+                        </td>
+                    </tr>`;
+                const comentarioHTML = r.comentarioCobranza
+                    ? `<small class="recibo-payment-comment" title="${escapeHTML(r.comentarioCobranza)}">${escapeHTML(r.comentarioCobranza)}</small>`
+                    : '';
+                const detalleButtonHTML = `
+                    <button type="button" class="btn btn-sm btn-outline-secondary recibo-detail-toggle" data-toggle-detalle-recibo="${index}" aria-expanded="false">
+                        ${tieneDetalle ? '<span class="recibo-detail-indicator" aria-hidden="true"></span>' : ''}
+                        Detalle / Ref. <span class="recibo-detail-chevron" aria-hidden="true">▾</span>
+                    </button>`;
+                const accionPagoHTML = estadoRecibo !== 'pagado'
+                    ? `<button type="button" class="btn btn-primary recibo-pay-button" onclick="window.pagarRecibo('${escapeHTML(poliza._id)}', ${index})">Pagar</button>`
+                    : `<button type="button" class="btn btn-outline-secondary recibo-revert-button" onclick="window.revertirPago('${escapeHTML(poliza._id)}', ${index})">Revertir pago</button>`;
                 return `
                     <tr>
-                        <td class="numeric-value"><strong>${escapeHTML(r.numeroRecibo || 'N/A')}</strong></td>
-                        <td class="numeric-value">${escapeHTML(r.periodoCobertura || `${indiceVista + 1}/${recibosOrdenados.length}`)}</td>
-                        <td class="currency-value">${formatCurrency(montoRecibo, poliza.moneda || 'MXN')}${advertenciaMonto}</td>
-                        <td class="currency-value">${formatCurrency(r.montoPagoNeto ?? calcularPagoNeto(montoRecibo, indiceVista), poliza.moneda || 'MXN')}</td>
-                        <td class="date-value">${fechaVencimiento}</td>
-                        <td class="date-value">${fechaPago}</td>
-                        <td><span class="badge bg-${estadoClass}">${escapeHTML(r.estadoRecibo || 'N/A')}</span></td>
-                        <td>${notasHTML}${datosPagoHTML}</td>
-                        <td>
-                            ${comprobantesHTML ? `<div class="d-flex flex-wrap gap-1 mb-1">${comprobantesHTML}</div>` : ''}
-                            ${estadoRecibo === 'pendiente' ? 
-                                `<button class="btn btn-sm btn-success" onclick="window.pagarRecibo('${escapeHTML(poliza._id)}', ${index})" title="Pagar Recibo"><i class="bi bi-cash"></i></button>` :
-                                estadoRecibo === 'pagado' ?
-                                    `<span class="text-muted"><i class="bi bi-check-circle"></i></span> <button class="btn btn-sm btn-danger ms-1" onclick="window.revertirPago('${escapeHTML(poliza._id)}', ${index})" title="Revertir Pago"><i class="bi bi-trash"></i></button>` :
-                                    '<span class="text-muted">-</span>'
-                            }
+                        <td class="recibo-nowrap numeric-value"><strong>${escapeHTML(r.numeroRecibo || 'N/A')}</strong></td>
+                        <td class="recibo-nowrap numeric-value">${escapeHTML(r.periodoCobertura || `${indiceVista + 1}/${recibosOrdenados.length}`)}</td>
+                        <td class="recibo-nowrap currency-value">
+                            <strong>${formatCurrency(montoRecibo, monedaRecibos)}${advertenciaMonto}</strong>
+                            ${comentarioHTML}
+                        </td>
+                        <td class="recibo-nowrap date-value">${fechaVencimiento}</td>
+                        <td class="recibo-nowrap date-value ${fechaPago === 'Sin fecha' ? 'text-muted' : ''}">${fechaPago}</td>
+                        <td class="recibo-nowrap"><span class="badge recibo-status-badge ${estadoVisual.clase}">${estadoVisual.texto}</span></td>
+                        <td class="recibo-actions-cell">
+                            <div class="recibo-actions">
+                                ${accionPagoHTML}
+                                ${detalleButtonHTML}
+                            </div>
                         </td>
                     </tr>
+                    ${detalleHTML}
                 `;
             }).join('')
-            : `<tr><td colspan="9" class="text-center text-muted">No hay recibos generados. <button class="btn btn-sm btn-outline-success ms-2" onclick="app.marcarCobranzaResuelta('${escapeHTML(poliza._id)}', ${montoLegacy})"><i class="bi bi-cash"></i> Registrar cobro legacy</button></td></tr>`;
+            : `<tr><td colspan="7" class="text-center text-muted">No hay recibos generados. <button class="btn btn-sm btn-outline-success ms-2" onclick="app.marcarCobranzaResuelta('${escapeHTML(poliza._id)}', ${montoLegacy})"><i class="bi bi-cash"></i> Registrar cobro legacy</button></td></tr>`;
 
-        const proximoPagoHTML = poliza.proximoPago 
-            ? `<div class="alert alert-info mb-3 d-flex justify-content-between align-items-center">
-                <div>
-                    <strong>Próximo pago:</strong> <span id="proximo-pago-fecha" class="date-value">${new Date(poliza.proximoPago).toLocaleDateString('es-MX')}</span>
-                </div>
-                <button class="btn btn-sm btn-outline-primary" onclick="app.editarProximoPago('${escapeHTML(poliza._id)}')" title="Editar Próximo Pago"><i class="bi bi-pencil"></i></button>
-               </div>`
-            : '';
+        const siguienteReciboPendiente = recibosOrdenados.find(({ recibo }) =>
+            obtenerEstadoVisual(recibo).texto !== 'Pagado'
+        )?.recibo;
+        const montoTotalPoliza = recibos.reduce(
+            (total, recibo) => total + Math.round(obtenerMontoRecibo(recibo, poliza) * 100),
+            0
+        ) / 100;
+        const montoTotalPagado = recibos.reduce(
+            (total, recibo) => total + (obtenerEstadoVisual(recibo).texto === 'Pagado'
+                ? Math.round(obtenerMontoRecibo(recibo, poliza) * 100)
+                : 0),
+            0
+        ) / 100;
+        const montoSaldoPendiente = montoTotalPoliza - montoTotalPagado;
+        const fechaSiguienteVencimiento = siguienteReciboPendiente
+            ? formatearFechaCorta(obtenerFechaVencimiento(siguienteReciboPendiente))
+            : null;
+        const fechaSiguienteGracia = siguienteReciboPendiente
+            ? formatearFechaCorta(obtenerFechaGracia(siguienteReciboPendiente))
+            : null;
+        const proximoPagoHTML = siguienteReciboPendiente
+            ? `<div><strong>${fechaSiguienteVencimiento || 'Sin fecha'}</strong><small class="d-block text-muted">Límite de gracia: ${fechaSiguienteGracia || 'Sin fecha'}</small></div>
+                ${poliza.proximoPago ? `<button type="button" class="btn btn-sm btn-outline-secondary" onclick="app.editarProximoPago('${escapeHTML(poliza._id)}')" title="Editar próximo pago" aria-label="Editar próximo pago"><i class="bi bi-pencil"></i></button>` : ''}`
+            : '<strong>Liquidada</strong>';
 
         const { value: formValues } = await Swal.fire({
             title: `Recibos - Póliza ${escapeHTML(poliza.numeroPoliza)}`,
-            width: 'min(90vw, 800px)',
+            width: '1140px',
             customClass: { popup: 'recibos-swal-popup' },
             html: `
                 <div class="text-start">
-                    ${proximoPagoHTML}
                     <div class="mb-3">
                         <label class="form-label fw-bold">Calendario de Recibos</label>
                         <div class="d-flex flex-wrap gap-2 mb-3">
                             <button class="btn btn-sm btn-success" onclick="agregarEndosoPoliza('${escapeHTML(poliza._id)}')"><i class="fas fa-plus"></i> Agregar Endoso / Ajuste</button>
                             <button class="btn btn-sm btn-info" onclick="abrirModalVerEndosos('${escapeHTML(poliza._id)}')"><i class="fas fa-id-card"></i> Ver Endosos</button>
                         </div>
-                        <div class="table-responsive"><table class="table table-sm table-bordered" style="width: 100%;">
+                        <div class="recibos-summary" aria-label="Resumen de pagos">
+                            <div class="recibos-summary-item"><span>Total póliza</span><strong>${formatCurrency(montoTotalPoliza, monedaRecibos)}</strong></div>
+                            <div class="recibos-summary-item recibos-summary-paid"><span>Total pagado</span><strong>${formatCurrency(montoTotalPagado, monedaRecibos)}</strong></div>
+                            <div class="recibos-summary-item recibos-summary-balance"><span>Saldo pendiente</span><strong>${formatCurrency(montoSaldoPendiente, monedaRecibos)}</strong></div>
+                            <div class="recibos-summary-item recibos-summary-next"><span>Próximo pago</span>${proximoPagoHTML}</div>
+                        </div>
+                        <div class="table-responsive recibos-table-scroll"><table id="tablaRecibos" class="table table-sm table-bordered align-middle mb-0">
                             <thead>
                                 <tr>
-                                    <th>No. Recibo</th>
+                                    <th>No.</th>
                                     <th>Periodo</th>
                                     <th>Monto</th>
-                                    <th>Pago Neto (Base Comisión)</th>
                                     <th>Vencimiento</th>
                                     <th>Pagado</th>
                                     <th>Estado</th>
-                                    <th>Notas / comentario</th>
                                     <th>Acciones</th>
                                 </tr>
                             </thead>
-                            <tbody id="tablaRecibos">
+                            <tbody>
                                 ${recibosHTML}
                             </tbody>
                         </table></div>
@@ -14744,6 +14824,18 @@ Fecha de firma: {{FECHA}}`;
             confirmButtonText: 'Cerrar',
             didOpen: popup => {
                 popup.addEventListener('click', async event => {
+                    const detalle = event.target.closest('[data-toggle-detalle-recibo]');
+                    if (detalle) {
+                        const filaDetalle = popup.querySelector(
+                            `[data-detalle-recibo="${detalle.dataset.toggleDetalleRecibo}"]`
+                        );
+                        if (!filaDetalle) return;
+                        const expandir = filaDetalle.hidden;
+                        filaDetalle.hidden = !expandir;
+                        detalle.setAttribute('aria-expanded', String(expandir));
+                        detalle.querySelector('.recibo-detail-chevron')?.classList.toggle('is-expanded', expandir);
+                        return;
+                    }
                     const copiar = event.target.closest('[data-copiar-referencia-recibo]');
                     if (copiar) {
                         await copiarAlPortapapeles(
@@ -16361,8 +16453,7 @@ Fecha de firma: {{FECHA}}`;
         }
 
         const { isConfirmed } = await Swal.fire({
-            title: '¿Revertir pago?',
-            text: `El recibo ${recibo.numeroRecibo || ''} volverá a pendiente.`,
+            title: `¿Revertir el pago del recibo ${recibo.numeroRecibo || reciboIndex + 1} por ${formatCurrency(obtenerMontoRecibo(recibo, poliza), poliza.moneda || 'MXN')}?`,
             icon: 'warning',
             showCancelButton: true,
             confirmButtonText: 'Revertir pago',
