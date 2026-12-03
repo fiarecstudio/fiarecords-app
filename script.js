@@ -10373,7 +10373,7 @@ Fecha de firma: {{FECHA}}`;
                         </div>
                         <div class="col-6 mb-3">
                             <label class="form-label" for="poliza-telefono">Teléfono</label>
-                            <input id="poliza-telefono" type="tel" class="swal2-input" value="${escapeHTML(datosPrellenados.clienteTelefono || '')}" placeholder="5512345678" required>
+                            <input id="poliza-telefono" type="tel" class="swal2-input" value="${escapeHTML(datosPrellenados.clienteTelefono || '')}" placeholder="5512345678">
                         </div>
                     </div>
                     <div class="mb-3">
@@ -10773,10 +10773,6 @@ Fecha de firma: {{FECHA}}`;
 
                 if (!numero || !cliente || !aseguradora || !tipoSeguro || !fechaInicio || !fechaVencimiento || !primaTotal) {
                     Swal.showValidationMessage('Por favor completa todos los campos obligatorios');
-                    return;
-                }
-                if (clienteTelefono.replace(/\D/g, '').length < 10) {
-                    Swal.showValidationMessage('Ingresa un teléfono del cliente con al menos 10 dígitos.');
                     return;
                 }
                 if (!Number.isInteger(duracionMeses) || duracionMeses < 1) {
@@ -13169,7 +13165,7 @@ Fecha de firma: {{FECHA}}`;
                                     </div>
                                     <div class="col-12 col-lg-6 mb-3">
                                         <label class="form-label">Teléfono</label>
-                                        <input id="poliza-telefono" type="tel" class="swal2-input" value="${escapeHTML(datosPrellenados.clienteTelefono)}" placeholder="5512345678" required>
+                                        <input id="poliza-telefono" type="tel" class="swal2-input" value="${escapeHTML(datosPrellenados.clienteTelefono)}" placeholder="5512345678">
                                     </div>
                                 </div>
                                 <div class="mb-3">
@@ -13429,10 +13425,6 @@ Fecha de firma: {{FECHA}}`;
                     const nuevoAsesorId = document.getElementById('poliza-asesor').value;
                     if (!numero || !cliente || !aseguradora || !tipoSeguro || !fechaInicio || !fechaVencimiento || !primaTotal) {
                         Swal.showValidationMessage('Por favor completa todos los campos obligatorios');
-                        return;
-                    }
-                    if (clienteTelefono.replace(/\D/g, '').length < 10) {
-                        Swal.showValidationMessage('Ingresa un teléfono del cliente con al menos 10 dígitos.');
                         return;
                     }
                     if (!Number.isFinite(otrosServiciosContratadosMonto) || otrosServiciosContratadosMonto < 0) {

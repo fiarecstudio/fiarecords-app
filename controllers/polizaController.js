@@ -901,9 +901,7 @@ const crearPoliza = async (req, res) => {
     let yaRenovadaAnterior;
     try {
         const { numeroPoliza, cliente, clienteEmail, clienteTelefono, numeroSerie, descripcionVehiculo, vehiculo, placas, motor, tipoPago, conductoPago, duracionMeses: duracionMesesSolicitada, tipoSeguro, tipoPoliza, aseguradora, fechas, primaTotal, moneda, primaNeta, otrosServiciosContratados: otrosServiciosSolicitados, gastosExpedicion, recargoPagoFraccionado, iva, emisionEnPrimerPago, documentoDriveId, inciso, paquete, montoAbono, primerPago, diasAnticipacionAviso, clienteId, asesorId, estado } = req.body;
-        if (String(clienteTelefono || '').replace(/\D/g, '').length < 10) {
-            return res.status(400).json({ success: false, error: 'El teléfono del cliente debe contener al menos 10 dígitos.' });
-        }
+        const clienteTelefonoNormalizado = String(clienteTelefono ?? '').trim();
         const duplicateAction = req.body.duplicateAction || null;
         if (duplicateAction && !['independent', 'renewal'].includes(duplicateAction)) {
             return res.status(400).json({ success: false, error: 'La acción para resolver duplicados no es válida.' });
@@ -1113,7 +1111,7 @@ const crearPoliza = async (req, res) => {
             asesorId: asesorIdFinal,
             clienteNombre: cliente,
             clienteEmail,
-            clienteTelefono,
+            clienteTelefono: clienteTelefonoNormalizado || undefined,
             clienteId
         });
 
@@ -1132,7 +1130,7 @@ const crearPoliza = async (req, res) => {
             numeroPoliza,
             cliente: clienteVinculado.nombre || cliente,
             clienteEmail: clienteVinculado.email || clienteEmail || '',
-            clienteTelefono: clienteVinculado.telefono || clienteTelefono || '',
+            clienteTelefono: clienteTelefonoNormalizado,
             numeroSerie: numeroSerieIngresado,
             descripcionVehiculo: descripcionVehiculo || '',
             vehiculo: vehiculo || '',
@@ -2039,12 +2037,13 @@ const actualizarPoliza = async (req, res) => {
         if (cargoAutomatico.error) {
             return res.status(400).json({ error: cargoAutomatico.error });
         }
-        if (Object.prototype.hasOwnProperty.call(req.body, 'clienteTelefono')
-            && String(req.body.clienteTelefono || '').replace(/\D/g, '').length < 10) {
-            return res.status(400).json({ error: 'El teléfono del cliente debe contener al menos 10 dígitos.' });
-        }
+        const clienteTelefonoEnviado = Object.prototype.hasOwnProperty.call(req.body, 'clienteTelefono');
+        const clienteTelefonoNormalizado = clienteTelefonoEnviado
+            ? String(req.body.clienteTelefono ?? '').trim()
+            : '';
         const forzarRecalculo = req.body.forzarRecalculo === true;
         const datosActualizacion = { ...req.body };
+        if (clienteTelefonoEnviado) datosActualizacion.clienteTelefono = clienteTelefonoNormalizado;
         Object.assign(datosActualizacion, cargoAutomatico.campos);
         const reciboPrimerSolicitado = Array.isArray(req.body.recibos) ? req.body.recibos[0] : null;
         const montoPrimerSolicitadoRaw = req.body.montoPrimerReciboManual
@@ -2235,7 +2234,7 @@ const actualizarPoliza = async (req, res) => {
                 asesorId: asesorParaCliente,
                 clienteNombre: datosActualizacion.cliente ?? polizaExistente.cliente,
                 clienteEmail: datosActualizacion.clienteEmail,
-                clienteTelefono: datosActualizacion.clienteTelefono,
+                clienteTelefono: clienteTelefonoNormalizado || undefined,
                 actualizarNombreCliente: datosActualizacion.cliente !== undefined,
                 clienteId: datosActualizacion.clienteId || polizaExistente.clienteId
             });
@@ -2246,8 +2245,8 @@ const actualizarPoliza = async (req, res) => {
                 datosActualizacion.clienteEmail = datosActualizacion.clienteEmail !== undefined
                     ? (clienteVinculado.email || datosActualizacion.clienteEmail)
                     : (clienteVinculado.email || polizaExistente.clienteEmail || '');
-                datosActualizacion.clienteTelefono = datosActualizacion.clienteTelefono !== undefined
-                    ? (clienteVinculado.telefono || datosActualizacion.clienteTelefono)
+                datosActualizacion.clienteTelefono = clienteTelefonoEnviado
+                    ? clienteTelefonoNormalizado
                     : (clienteVinculado.telefono || polizaExistente.clienteTelefono || '');
             }
         }
