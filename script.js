@@ -782,18 +782,18 @@ let proyectoIdEnEdicion = null;
         try { return new Date(dateStr).toLocaleDateString(); } catch (e) { return 'Fecha inválida'; }
     }
     
-    function safeMoney(amount) {
-        const n = Number(amount);
-        if (Number.isNaN(n)) return '0.00';
-        return n.toFixed(2);
-    }
-
     function formatCurrency(amount, currency = 'MXN') {
         const value = Number(amount);
-        return new Intl.NumberFormat('es-MX', {
-            style: 'currency',
-            currency
-        }).format(Number.isFinite(value) ? value : 0);
+        const safeValue = Number.isFinite(value) ? value : 0;
+        const currencyCode = String(currency || 'MXN').trim().toUpperCase();
+        const formattedValue = new Intl.NumberFormat('en-US', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        }).format(Math.abs(safeValue));
+        const sign = safeValue < 0 ? '-' : '';
+        if (currencyCode === 'USD') return `${sign}USD $${formattedValue}`;
+        if (currencyCode === 'MXN') return `${sign}$${formattedValue} MXN`;
+        return `${sign}${currencyCode} ${formattedValue}`;
     }
 
     function obtenerMontoRecibo(recibo, poliza) {
@@ -1755,16 +1755,30 @@ let proyectoIdEnEdicion = null;
                 } else if (incomeChart) {
                     if (cardIngresos) cardIngresos.style.display = 'block';
                     if (chartContainer) chartContainer.style.display = 'block';
-                    if (kpiIngresos) kpiIngresos.textContent = `$${safeMoney(stats.ingresosMes)}`;
+                    if (kpiIngresos) kpiIngresos.textContent = formatCurrency(stats.ingresosMes);
 
                     const ctx = incomeChart.getContext('2d');
                     if (chartInstance) chartInstance.destroy();
                     const labels = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
                     const dataValues = stats.monthlyIncome || Array(12).fill(0);
+                    const colorTextoGraficas = document.body.classList.contains('dark-mode') ? '#e4e4e7' : '#1f2937';
+                    const ticksCompactos = window.innerWidth <= 1024
+                        ? { autoSkip: false, maxRotation: 45, minRotation: 0 }
+                        : { autoSkip: false };
                     chartInstance = new Chart(ctx, {
                         type: 'line',
                         data: { labels, datasets: [{ label: 'Ingresos ($)', data: dataValues, borderColor: '#6366f1', backgroundColor: 'rgba(99, 102, 241, 0.2)', fill: true, tension: 0.4 }] },
-                        options: { responsive: true, maintainAspectRatio: false }
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: false,
+                            scales: {
+                                x: { ticks: { color: colorTextoGraficas, font: { size: 12 }, display: true, ...ticksCompactos } },
+                                y: { ticks: { color: colorTextoGraficas, font: { size: 12 } } }
+                            },
+                            plugins: {
+                                legend: { labels: { color: colorTextoGraficas, font: { size: 12 } } }
+                            }
+                        }
                     });
                 }
                 const proyectosActivos = document.getElementById('kpi-proyectos-activos');
@@ -1987,12 +2001,7 @@ let proyectoIdEnEdicion = null;
         const container = document.getElementById('dashboard-metricas-predictivas');
         if (!container) return;
         const formatearMonto = (monto, moneda = 'MXN') =>
-            new Intl.NumberFormat('es-MX', {
-                style: 'currency',
-                currency: moneda,
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2
-            }).format(Number(monto) || 0);
+            formatCurrency(monto, moneda);
         const proyecciones = Array.isArray(metricas.proyeccionCobranza)
             ? metricas.proyeccionCobranza
             : [];
@@ -2100,8 +2109,8 @@ let proyectoIdEnEdicion = null;
                 ? formatCurrency(montoPrincipalUSD ? montoUSD : montoMXN, montoPrincipalUSD ? 'USD' : 'MXN')
                 : `${cantidad} recibos`;
             const detalle = esTotal
-                ? `${cantidad} recibos · MXN ${formatCurrency(montoMXN, 'MXN')} · USD ${formatCurrency(montoUSD, 'USD')}`
-                : `MXN ${formatCurrency(montoMXN, 'MXN')} · USD ${formatCurrency(montoUSD, 'USD')}`;
+                ? `${cantidad} recibos · ${formatCurrency(montoMXN, 'MXN')} · ${formatCurrency(montoUSD, 'USD')}`
+                : `${formatCurrency(montoMXN, 'MXN')} · ${formatCurrency(montoUSD, 'USD')}`;
             return `
                 <div class="col-12 col-sm-6 col-xl-3">
                     <div class="card kpi-card h-100 border-start border-4 border-${indicador.color} p-3" role="button" tabindex="0"
@@ -2235,8 +2244,8 @@ let proyectoIdEnEdicion = null;
                                 <div class="d-flex justify-content-between align-items-center">
                                     <div>
                                         <h6 class="card-title mb-0">Proyección Cobranza</h6>
-                                        <h3 class="mb-0">$${Number(data.proyeccionCobranzaMXN ?? data.proyeccionCobranzaMes ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} <span class="small text-muted">MXN</span></h3>
-                                        <div class="small text-muted mt-1">USD $${Number(data.proyeccionCobranzaUSD || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                                        <h3 class="mb-0">${formatCurrency(data.proyeccionCobranzaMXN ?? data.proyeccionCobranzaMes ?? 0, 'MXN')}</h3>
+                                        <div class="small text-muted mt-1">${formatCurrency(data.proyeccionCobranzaUSD || 0, 'USD')}</div>
                                         <small>Mes actual</small>
                                     </div>
                                     <i class="bi bi-currency-dollar insurance-kpi-icon" aria-hidden="true"></i>
@@ -2309,7 +2318,14 @@ let proyectoIdEnEdicion = null;
                     window.instanciaChartPolizas = null;
                     window.instanciaChartVentas = null;
 
-                    const labels = Array.isArray(labelsGraficas) ? labelsGraficas : [];
+                    const labels = Array.isArray(labelsGraficas) && labelsGraficas.length
+                        ? labelsGraficas
+                        : ['Sin datos'];
+                    const colorTextoGraficas = document.body.classList.contains('dark-mode') ? '#e4e4e7' : '#1f2937';
+                    const esPantallaCompacta = window.innerWidth <= 1024;
+                    const ticksCompactos = esPantallaCompacta
+                        ? { autoSkip: false, maxRotation: 45, minRotation: 0 }
+                        : { autoSkip: false };
                     const normalizarSerie = serie => labels.map((_, index) => {
                         const valor = Array.isArray(serie) ? Number(serie[index]) : 0;
                         return Number.isFinite(valor) ? valor : 0;
@@ -2329,7 +2345,17 @@ let proyectoIdEnEdicion = null;
                                 { label: 'Pendiente', data: normalizarSerie(graficasPolizas.pendiente), backgroundColor: '#ffc107' }
                             ]
                         },
-                        options: { responsive: true }
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: !esPantallaCompacta,
+                            scales: {
+                                x: { ticks: { color: colorTextoGraficas, font: { size: 12 }, display: true, ...ticksCompactos } },
+                                y: { beginAtZero: true, ticks: { color: colorTextoGraficas, font: { size: 12 } } }
+                            },
+                            plugins: {
+                                legend: { labels: { color: colorTextoGraficas, font: { size: 12 } } }
+                            }
+                        }
                     });
 
                     window.instanciaChartPolizas = new Chart(ctxPolizasPeriodo, {
@@ -2343,25 +2369,43 @@ let proyectoIdEnEdicion = null;
                                 tension: 0.1
                             }]
                         },
-                        options: { responsive: true }
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: !esPantallaCompacta,
+                            scales: {
+                                x: { ticks: { color: colorTextoGraficas, font: { size: 12 }, display: true, ...ticksCompactos } },
+                                y: { beginAtZero: true, ticks: { color: colorTextoGraficas, font: { size: 12 } } }
+                            },
+                            plugins: {
+                                legend: { labels: { color: colorTextoGraficas, font: { size: 12 } } }
+                            }
+                        }
                     });
 
                     window.instanciaChartVentas = new Chart(ctxVentasAsesor, {
                         type: 'bar',
                         data: {
-                            labels: ventasPorAsesor.map(([asesor]) => asesor),
+                            labels: ventasPorAsesor.length
+                                ? ventasPorAsesor.map(([asesor]) => asesor)
+                                : ['Sin datos'],
                             datasets: [{
                                 label: 'Cantidad de Pólizas',
-                                data: ventasPorAsesor.map(([, cantidad]) => Number(cantidad)),
+                                data: ventasPorAsesor.length
+                                    ? ventasPorAsesor.map(([, cantidad]) => Number(cantidad))
+                                    : [0],
                                 backgroundColor: '#0d6efd',
                                 maxBarThickness: 48
                             }]
                         },
                         options: {
                             responsive: true,
+                            maintainAspectRatio: !esPantallaCompacta,
                             scales: {
-                                x: { ticks: { color: '#e4e4e7', display: true } },
-                                y: { beginAtZero: true, ticks: { precision: 0, stepSize: 1 } }
+                                x: { ticks: { color: colorTextoGraficas, font: { size: 12 }, display: true, ...ticksCompactos } },
+                                y: { beginAtZero: true, ticks: { color: colorTextoGraficas, font: { size: 12 }, precision: 0, stepSize: 1 } }
+                            },
+                            plugins: {
+                                legend: { labels: { color: colorTextoGraficas, font: { size: 12 } } }
                             }
                         }
                     });
@@ -2489,14 +2533,14 @@ let proyectoIdEnEdicion = null;
             const clienteNombre = pago.clienteId?.nombre || pago.cliente || '-';
             const polizaNumero = pago.numeroPoliza || '-';
             const fechaPagoFormateada = fechaPago.toLocaleDateString('es-ES');
-            const monto = pago.primaTotal || '-';
+            const monto = formatCurrency(pago.primaTotal || 0, pago.moneda || 'MXN');
 
             return `
                 <tr>
                     <td>${escapeHTML(clienteNombre)}</td>
                     <td>${escapeHTML(polizaNumero)}</td>
                     <td>${fechaPagoFormateada}</td>
-                    <td>$${monto}</td>
+                    <td>${monto}</td>
                     <td>${badgeHTML}</td>
                 </tr>
             `;
@@ -2508,6 +2552,7 @@ let proyectoIdEnEdicion = null;
         // Variables globales para almacenar instancias de gráficas
         if (!window.chartTiposSeguroInstance) window.chartTiposSeguroInstance = null;
         if (!window.chartVencimientosInstance) window.chartVencimientosInstance = null;
+        const colorTextoGraficas = document.body.classList.contains('dark-mode') ? '#e4e4e7' : '#1f2937';
 
         // Gráfica de tipos de seguro (Dona)
         const canvasTipos = document.getElementById('chartTiposSeguro');
@@ -2539,7 +2584,8 @@ let proyectoIdEnEdicion = null;
                     maintainAspectRatio: false,
                     plugins: {
                         legend: {
-                            position: 'bottom'
+                            position: 'bottom',
+                            labels: { color: colorTextoGraficas, font: { size: 12 } }
                         }
                     }
                 }
@@ -2577,9 +2623,14 @@ let proyectoIdEnEdicion = null;
                     responsive: true,
                     maintainAspectRatio: false,
                     scales: {
+                        x: {
+                            ticks: { color: colorTextoGraficas, font: { size: 12 } }
+                        },
                         y: {
                             beginAtZero: true,
                             ticks: {
+                                color: colorTextoGraficas,
+                                font: { size: 12 },
                                 stepSize: 1
                             }
                         }
@@ -2692,7 +2743,7 @@ let proyectoIdEnEdicion = null;
                 listaProyectos.innerHTML = recientes.map((p) => {
                     const titulo = nombreProyectoDisplay(p);
                     const fecha = safeDate(p.fecha || p.createdAt);
-                    const total = `$${safeMoney(p.total || 0)}`;
+                    const total = formatCurrency(p.total || 0);
                     return renderDashboardMiniItem(titulo, fecha, total);
                 }).join('');
             }
@@ -2712,7 +2763,7 @@ let proyectoIdEnEdicion = null;
                     const titulo = nombreProyectoDisplay(p);
                     const fecha = safeDate(p.fecha || p.createdAt);
                     const restante = (p.total || 0) - (p.montoPagado || 0);
-                    const saldo = `<span class="text-danger">$${safeMoney(restante)}</span>`;
+                    const saldo = `<span class="text-danger">${formatCurrency(restante)}</span>`;
                     return renderDashboardMiniItem(titulo, fecha, saldo);
                 }).join('');
             }
@@ -2825,7 +2876,7 @@ let proyectoIdEnEdicion = null;
             if (document.getElementById('info-artista-cliente')) { document.getElementById('info-artista-cliente').remove(); }
             cargarOpcionesParaSelect('/api/artistas', 'proyectoArtista', '_id', item => item.nombreArtistico || item.nombre, true);
         }
-        cargarOpcionesParaSelect('/api/servicios', 'proyectoServicio', '_id', item => `${item.nombre} - $${item.precio.toFixed(2)}`); 
+        cargarOpcionesParaSelect('/api/servicios', 'proyectoServicio', '_id', item => `${item.nombre} - ${formatCurrency(item.precio)}`);
         
         const fp = flatpickr("#fechaProyecto", { 
             defaultDate: "today", 
@@ -2946,7 +2997,7 @@ let proyectoIdEnEdicion = null;
                 };
                 
                 // Reload service list
-                cargarOpcionesParaSelect('/api/servicios', 'proyectoServicio', '_id', item => `${item.nombre} - $${item.precio.toFixed(2)}`);
+                cargarOpcionesParaSelect('/api/servicios', 'proyectoServicio', '_id', item => `${item.nombre} - ${formatCurrency(item.precio)}`);
                 
                 showToast('Servicio guardado en catálogo y agregado a la cotización.', 'success');
             } else {
@@ -2991,7 +3042,7 @@ let proyectoIdEnEdicion = null;
         lista.innerHTML = Object.values(proyectoActual).map(item => {
             const itemTotal = item.precioUnitario * item.unidades;
             subtotal += itemTotal;
-            return `<li class="list-group-item d-flex justify-content-between align-items-center"><span>${item.unidades}x ${escapeHTML(item.nombre)}</span><span>$${itemTotal.toFixed(2)} <button class="btn btn-sm btn-outline-danger ms-2" style="padding:0.1rem 0.4rem;" onclick="app.quitarDeProyecto('${item.id}')"><i class="bi bi-x-lg"></i></button></span></li>`;
+            return `<li class="list-group-item d-flex justify-content-between align-items-center"><span>${item.unidades}x ${escapeHTML(item.nombre)}</span><span>${formatCurrency(itemTotal)} <button class="btn btn-sm btn-outline-danger ms-2" style="padding:0.1rem 0.4rem;" onclick="app.quitarDeProyecto('${item.id}')"><i class="bi bi-x-lg"></i></button></span></li>`;
         }).join('');
 
         const descuento = parseFloat(document.getElementById('proyectoDescuento').value) || 0;
@@ -3016,8 +3067,8 @@ let proyectoIdEnEdicion = null;
                 <strong>Plan Mensual Activado:</strong><br>
                 • ${serviciosPorMes} servicio(s) por mes<br>
                 • ${duracionMeses} meses de duración<br>
-                • Subtotal mensual: $${subtotalMensual.toFixed(2)}<br>
-                • Total del contrato: $${total.toFixed(2)}
+                • Subtotal mensual: ${formatCurrency(subtotalMensual)}<br>
+                • Total del contrato: ${formatCurrency(total)}
             `;
 
             // Eliminar información anterior si existe
@@ -3034,7 +3085,7 @@ let proyectoIdEnEdicion = null;
 
         const totalAPagar = document.getElementById('totalAPagar');
         if (totalAPagar) {
-            totalAPagar.textContent = `$${total.toFixed(2)}`;
+            totalAPagar.textContent = formatCurrency(total);
         }
     }
 
@@ -3156,7 +3207,7 @@ let proyectoIdEnEdicion = null;
 
     async function registrarNuevoArtistaDesdeFormulario() { const nombreInput = document.getElementById('nombreNuevoArtista'); const nombre = nombreInput.value.trim(); if (!nombre) { showToast('Introduce un nombre.', 'error'); return; } try { const nuevoArtista = await fetchAPI('/api/artistas', { method: 'POST', body: JSON.stringify({ nombre: nombre, nombreArtistico: nombre }) }); showToast('Artista guardado', 'success'); await cargarOpcionesParaSelect('/api/artistas', 'proyectoArtista', '_id', item => item.nombreArtistico || item.nombre, true); document.getElementById('proyectoArtista').value = nuevoArtista._id; document.getElementById('nuevoArtistaContainer').style.display = 'none'; nombreInput.value = ''; } catch (error) { showToast(`Error: ${error.message}`, 'error'); } }
 
-    function openEventModal(info) { const props = info.event.extendedProps; document.getElementById('modal-event-id').value = info.event.id; document.getElementById('modal-event-title').textContent = info.event.title; document.getElementById('modal-event-date').textContent = info.event.start.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }); document.getElementById('modal-event-total').textContent = `$${safeMoney(props.total)}`; document.getElementById('modal-event-status').textContent = props.estatus; document.getElementById('modal-event-services').innerHTML = (props.servicios || '').split('\n').map(s => `<li>${escapeHTML(s)}</li>`).join(''); flatpickr("#edit-event-date", { defaultDate: info.event.start, locale: "es" }); const hours = String(info.event.start.getHours()).padStart(2, '0'); const minutes = String(info.event.start.getMinutes()).padStart(2, '0'); document.getElementById('edit-event-time').value = `${hours}:${minutes}`; new bootstrap.Modal(document.getElementById('event-modal')).show(); }
+    function openEventModal(info) { const props = info.event.extendedProps; document.getElementById('modal-event-id').value = info.event.id; document.getElementById('modal-event-title').textContent = info.event.title; document.getElementById('modal-event-date').textContent = info.event.start.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }); document.getElementById('modal-event-total').textContent = formatCurrency(props.total); document.getElementById('modal-event-status').textContent = props.estatus; document.getElementById('modal-event-services').innerHTML = (props.servicios || '').split('\n').map(s => `<li>${escapeHTML(s)}</li>`).join(''); flatpickr("#edit-event-date", { defaultDate: info.event.start, locale: "es" }); const hours = String(info.event.start.getHours()).padStart(2, '0'); const minutes = String(info.event.start.getMinutes()).padStart(2, '0'); document.getElementById('edit-event-time').value = `${hours}:${minutes}`; new bootstrap.Modal(document.getElementById('event-modal')).show(); }
     async function cancelarCita(id) { Swal.fire({ title: '¿Cancelar esta cita?', text: "La fecha se liberará.", icon: 'warning', showCancelButton: true, confirmButtonText: 'Sí, cancelar', cancelButtonText: 'No', confirmButtonColor: '#d33' }).then(async (result) => { if(result.isConfirmed) { try { await fetchAPI(`/api/proyectos/${id}/estatus`, { method: 'PUT', body: JSON.stringify({ estatus: 'Cancelado' }) }); showToast('Cita cancelada.', 'info'); const el = document.getElementById('event-modal'); const m = bootstrap.Modal.getInstance(el); if(m) m.hide(); if(document.getElementById('agenda').classList.contains('active')) cargarAgenda(); if (document.getElementById('flujo-trabajo').classList.contains('active')) cargarFlujoDeTrabajo(); } catch (e) { showToast(`Error: ${e.message}`, 'error'); } } }); }
     async function actualizarHorarioProyecto() { const id = document.getElementById('modal-event-id').value; const newDateInput = document.getElementById('edit-event-date')._flatpickr.selectedDates[0]; const newTimeInput = document.getElementById('edit-event-time').value; if (!newDateInput) return showToast("Selecciona una nueva fecha", "error"); let finalDate = new Date(newDateInput); if (newTimeInput) { const [h, m] = newTimeInput.split(':'); finalDate.setHours(h); finalDate.setMinutes(m); } try { await cambiarAtributo(id, 'fecha', finalDate.toISOString()); showToast("Horario actualizado", "success"); const el = document.getElementById('event-modal'); const m = bootstrap.Modal.getInstance(el); if(m) m.hide(); cargarAgenda(); } catch (e) { showToast("Error al actualizar", "error"); } }
     async function cargarAgenda() { 
@@ -3371,7 +3422,7 @@ let proyectoIdEnEdicion = null;
         });
     }
 
-    async function compartirPorWhatsApp(proyectoId) { try { const proyecto = await fetchAPI(`/api/proyectos/${proyectoId}`); const nombreCliente = proyecto.artista ? (proyecto.artista.nombreArtistico || proyecto.artista.nombre) : 'cliente'; const mensaje = `¡Hola ${nombreCliente}! Aquí tienes el resumen de tu cotización en FiaRecords:\n\n*Servicios:*\n${proyecto.items.map(i => `- ${i.unidades}x ${i.nombre}`).join('\n')}\n\n*Total a Pagar: $${safeMoney(proyecto.total)} MXN*\n\nQuedamos a tus órdenes para confirmar y agendar tu proyecto.`; window.open(`https://wa.me/?text=${encodeURIComponent(mensaje)}`, '_blank'); } catch (error) { showToast('Error al obtener datos', 'error'); } }
+    async function compartirPorWhatsApp(proyectoId) { try { const proyecto = await fetchAPI(`/api/proyectos/${proyectoId}`); const nombreCliente = proyecto.artista ? (proyecto.artista.nombreArtistico || proyecto.artista.nombre) : 'cliente'; const mensaje = `¡Hola ${nombreCliente}! Aquí tienes el resumen de tu cotización en FiaRecords:\n\n*Servicios:*\n${proyecto.items.map(i => `- ${i.unidades}x ${i.nombre}`).join('\n')}\n\n*Total a Pagar: ${formatCurrency(proyecto.total)}*\n\nQuedamos a tus órdenes para confirmar y agendar tu proyecto.`; window.open(`https://wa.me/?text=${encodeURIComponent(mensaje)}`, '_blank'); } catch (error) { showToast('Error al obtener datos', 'error'); } }
     const procesos =['Solicitud', 'Agendado', 'Grabacion', 'Edicion', 'Mezcla', 'Mastering', 'Completo'];
     // ==================================================================
     // FASE 5: FLUJO DE TRABAJO REACTIVO (KANBAN)
@@ -3641,11 +3692,11 @@ let proyectoIdEnEdicion = null;
                     </div>
                 </div>
                 <div class="project-card-body"><div class="small text-muted mb-2">🗓️ ${safeDate(p.fecha)}</div><ul class="list-unstyled mb-0 small">${serviciosHtml}</ul></div>
-                <div class="project-card-footer"><strong class="text-success">$${safeMoney(p.total)}</strong></div>`;
+                <div class="project-card-footer"><strong class="text-success">${formatCurrency(p.total)}</strong></div>`;
                 colEl.appendChild(card); 
             });
     }
-    async function cambiarProceso(id, proceso) { try { const data = { proceso }; if (proceso === 'Completo') { const proyecto = localCache.proyectos.find(p => p._id === id); const restante = proyecto.total - (proyecto.montoPagado || 0); if (restante > 0) { const result = await Swal.fire({ title: 'Proyecto con Saldo Pendiente', text: `Este proyecto aún debe $${restante.toFixed(2)}. ¿Deseas completarlo?`, icon: 'warning', showCancelButton: true, confirmButtonText: 'Sí, completar', cancelButtonText: 'Cancelar' }); if (!result.isConfirmed) { cargarFlujoDeTrabajo(); return; } } } await fetchAPI(`/api/proyectos/${id}/proceso`, { method: 'PUT', body: JSON.stringify(data) }); const proyecto = localCache.proyectos.find(p => p._id === id); if (proyecto) { proyecto.proceso = proceso; await guardarDatoOffline('cache_proyectos', localCache.proyectos); } if (proceso === 'Completo') { showToast('¡Proyecto completado y movido a historial!', 'success'); } const filtroActual = document.querySelector('#filtrosFlujo button.active')?.textContent.trim() || 'Todos'; filtrarFlujo(filtroActual); } catch (e) { showToast(`Error: ${e.message}`, 'error'); } }
+    async function cambiarProceso(id, proceso) { try { const data = { proceso }; if (proceso === 'Completo') { const proyecto = localCache.proyectos.find(p => p._id === id); const restante = proyecto.total - (proyecto.montoPagado || 0); if (restante > 0) { const result = await Swal.fire({ title: 'Proyecto con Saldo Pendiente', text: `Este proyecto aún debe ${formatCurrency(restante)}. ¿Deseas completarlo?`, icon: 'warning', showCancelButton: true, confirmButtonText: 'Sí, completar', cancelButtonText: 'Cancelar' }); if (!result.isConfirmed) { cargarFlujoDeTrabajo(); return; } } } await fetchAPI(`/api/proyectos/${id}/proceso`, { method: 'PUT', body: JSON.stringify(data) }); const proyecto = localCache.proyectos.find(p => p._id === id); if (proyecto) { proyecto.proceso = proceso; await guardarDatoOffline('cache_proyectos', localCache.proyectos); } if (proceso === 'Completo') { showToast('¡Proyecto completado y movido a historial!', 'success'); } const filtroActual = document.querySelector('#filtrosFlujo button.active')?.textContent.trim() || 'Todos'; filtrarFlujo(filtroActual); } catch (e) { showToast(`Error: ${e.message}`, 'error'); } }
     
     // ==============================================================
 
@@ -5543,7 +5594,7 @@ let proyectoIdEnEdicion = null;
                     }
 
                     const accionesHtml = buildDropdown(menuItems);
-                    proyectosTabHtml += `<tr><td data-label="Fecha">${safeDate(p.fecha)}</td><td data-label="Proyecto">${escapeHTML(p.nombreProyecto || 'Proyecto sin nombre')}</td><td data-label="Total">$${safeMoney(p.total)}</td><td data-label="Pagado">$${safeMoney(p.montoPagado)}</td><td data-label="Estado"><span class="badge" style="background-color: var(--proceso-${(p.proceso || '').replace(/\s+/g, '')})">${p.proceso}</span></td><td data-label="Acciones" class="table-actions">${accionesHtml}</td></tr>`; 
+                    proyectosTabHtml += `<tr><td data-label="Fecha">${safeDate(p.fecha)}</td><td data-label="Proyecto">${escapeHTML(p.nombreProyecto || 'Proyecto sin nombre')}</td><td data-label="Total">${formatCurrency(p.total)}</td><td data-label="Pagado">${formatCurrency(p.montoPagado)}</td><td data-label="Estado"><span class="badge" style="background-color: var(--proceso-${(p.proceso || '').replace(/\s+/g, '')})">${p.proceso}</span></td><td data-label="Acciones" class="table-actions">${accionesHtml}</td></tr>`;
                 }); 
                 proyectosTabHtml += '</tbody></table></div>'; 
             } else { proyectosTabHtml += '<p>Este artista aún no tiene proyectos registrados.</p>'; }
@@ -5648,20 +5699,20 @@ let proyectoIdEnEdicion = null;
     function obtenerMapeoContrato(proyecto) {
         const costoMensual = (proyecto.total + (proyecto.descuento || 0)) / (proyecto.duracionMeses || 1);
         const descuentoTexto = proyecto.descuento > 0 
-            ? `DESCUENTO APLICADO: Se ha otorgado un descuento único de $${safeMoney(proyecto.descuento)} MXN aplicable al monto total del proyecto.\n` 
+            ? `DESCUENTO APLICADO: Se ha otorgado un descuento único de ${formatCurrency(proyecto.descuento)} aplicable al monto total del proyecto.\n`
             : '';
         
         return {
             'CLIENTE': proyecto.artista ? (proyecto.artista.nombreArtistico || proyecto.artista.nombre) : 'Público General',
             'PROYECTO': proyecto.nombreProyecto || 'Proyecto sin nombre',
-            'TOTAL': `$${safeMoney(proyecto.total)}`,
-            'PAGADO': `$${safeMoney(proyecto.montoPagado || 0)}`,
-            'RESTANTE': `$${safeMoney(proyecto.total - (proyecto.montoPagado || 0))}`,
+            'TOTAL': formatCurrency(proyecto.total),
+            'PAGADO': formatCurrency(proyecto.montoPagado || 0),
+            'RESTANTE': formatCurrency(proyecto.total - (proyecto.montoPagado || 0)),
             'FECHA': safeDate(proyecto.fecha),
             'MODALIDAD': proyecto.esPlanMensual ? 'PLAN MENSUAL RECURRENTE' : 'SERVICIO ÚNICO',
             'DURACION_MESES': proyecto.duracionMeses || '1',
             'CANTIDAD_MENSUAL': proyecto.serviciosPorMes || '1',
-            'COSTO_MENSUAL': `$${costoMensual.toFixed(2)}`,
+            'COSTO_MENSUAL': formatCurrency(costoMensual),
             'DESCUENTO_INFO': descuentoTexto
         };
     }
@@ -5699,7 +5750,7 @@ let proyectoIdEnEdicion = null;
 
             // Inyección de resumen para contrato
             if (docType === 'contrato' && proyecto.esPlanMensual) {
-                const resumen = `RESUMEN DE PLAN RECURRENTE: Duración de ${proyecto.duracionMeses} meses. Incluye ${proyecto.serviciosPorMes} servicio(s) al mes. Costo mensual: $${costoMensual.toFixed(2)} MXN.\n\n`;
+                const resumen = `RESUMEN DE PLAN RECURRENTE: Duración de ${proyecto.duracionMeses} meses. Incluye ${proyecto.serviciosPorMes} servicio(s) al mes. Costo mensual: ${formatCurrency(costoMensual)}.\n\n`;
                 terminos = resumen + terminos;
             }
         }
@@ -5804,9 +5855,9 @@ let proyectoIdEnEdicion = null;
                 startY: 70, 
                 theme: 'striped', 
                 body: [
-                    ['Total del Proyecto:', `$${safeMoney(proyecto.total)}`],
-                    ['Monto de este Recibo:', `$${safeMoney(pago.monto)} (${pago.metodo})`],
-                    ['Saldo Restante:', `$${safeMoney(saldoRestante)}`]
+                    ['Total del Proyecto:', formatCurrency(proyecto.total)],
+                    ['Monto de este Recibo:', `${formatCurrency(pago.monto)} (${pago.metodo})`],
+                    ['Saldo Restante:', formatCurrency(saldoRestante)]
                 ] 
             }); 
             const finalY = pdf.lastAutoTable.finalY || 100;
@@ -5900,8 +5951,8 @@ let proyectoIdEnEdicion = null;
                 return [
                     cantidadFinal.toString(),
                     item.nombre.toUpperCase() + descripcionExtra,
-                    `$${safeMoney(item.precioUnitario)}`,
-                    `$${safeMoney(importeSubtotal)}`
+                    formatCurrency(item.precioUnitario),
+                    formatCurrency(importeSubtotal)
                 ];
             });
 
@@ -5935,14 +5986,14 @@ let proyectoIdEnEdicion = null;
             // Mostrar Subtotal de todos los servicios sumados
             pdf.setFont(undefined, 'normal');
             pdf.text("SUBTOTAL SERVICIOS:", 140, finalY);
-            pdf.text(`$${safeMoney(totalAntesDescuento)}`, marginRight, finalY, { align: 'right' });
+            pdf.text(formatCurrency(totalAntesDescuento), marginRight, finalY, { align: 'right' });
             
             // Mostrar Descuento
             if (proyecto.descuento > 0) {
                 finalY += 6;
                 pdf.setTextColor(220, 38, 38); // Rojo
                 pdf.text("DESCUENTO APLICADO:", 140, finalY);
-                pdf.text(`- $${safeMoney(proyecto.descuento)}`, marginRight, finalY, { align: 'right' });
+                pdf.text(`- ${formatCurrency(proyecto.descuento)}`, marginRight, finalY, { align: 'right' });
                 pdf.setTextColor(0, 0, 0);
             }
 
@@ -5959,7 +6010,7 @@ let proyectoIdEnEdicion = null;
             pdf.text(textoTotal, 130, finalY);
             
             // IMPORTANTE: Imprimimos el total de la base de datos para que coincida siempre.
-            pdf.text(`$${safeMoney(proyecto.total)} MXN`, marginRight, finalY, { align: 'right' });
+            pdf.text(formatCurrency(proyecto.total), marginRight, finalY, { align: 'right' });
 
             // 9. PIE DE PÁGINA Y FIRMAS
             const fileName = `Cotizacion-${artistaNombre.replace(/\s/g, '_')}.pdf`; 
@@ -6045,8 +6096,8 @@ let proyectoIdEnEdicion = null;
                 return [
                     cantidadFinal.toString(),
                     item.nombre.toUpperCase() + descripcionExtra,
-                    `$${safeMoney(item.precioUnitario)}`,
-                    `$${safeMoney(importeSubtotal)}`
+                    formatCurrency(item.precioUnitario),
+                    formatCurrency(importeSubtotal)
                 ];
             });
 
@@ -6074,12 +6125,12 @@ let proyectoIdEnEdicion = null;
             pdf.setFontSize(9);
             pdf.setFont(undefined, 'normal');
             pdf.text("SUBTOTAL SERVICIOS:", 140, finalY);
-            pdf.text(`$${safeMoney(totalAntesDescuento)}`, marginRight, finalY, { align: 'right' });
+            pdf.text(formatCurrency(totalAntesDescuento), marginRight, finalY, { align: 'right' });
             if (proyecto.descuento > 0) {
                 finalY += 6;
                 pdf.setTextColor(220, 38, 38);
                 pdf.text("DESCUENTO APLICADO:", 140, finalY);
-                pdf.text(`- $${safeMoney(proyecto.descuento)}`, marginRight, finalY, { align: 'right' });
+                pdf.text(`- ${formatCurrency(proyecto.descuento)}`, marginRight, finalY, { align: 'right' });
                 pdf.setTextColor(0, 0, 0);
             }
             finalY += 4;
@@ -6090,7 +6141,7 @@ let proyectoIdEnEdicion = null;
             pdf.setFont(undefined, 'bold');
             const textoTotal = isPlan ? "TOTAL CONTRATO:" : "TOTAL NETO:";
             pdf.text(textoTotal, 130, finalY);
-            pdf.text(`$${safeMoney(proyecto.total)} MXN`, marginRight, finalY, { align: 'right' });
+            pdf.text(formatCurrency(proyecto.total), marginRight, finalY, { align: 'right' });
 
             // Convertir a base64 y mostrar en preview
             const pdfBase64 = pdf.output('datauristring');
@@ -6138,9 +6189,9 @@ let proyectoIdEnEdicion = null;
                 theme: 'striped',
                 head: [['Concepto', 'Monto']],
                 body: [
-                    ['Total del Proyecto:', `$${safeMoney(proyecto.total)}`],
-                    ['Monto de este Recibo:', `$${safeMoney(pago.monto)}`],
-                    ['Saldo Restante:', `$${safeMoney(saldoRestante)}`]
+                    ['Total del Proyecto:', formatCurrency(proyecto.total)],
+                    ['Monto de este Recibo:', formatCurrency(pago.monto)],
+                    ['Saldo Restante:', formatCurrency(saldoRestante)]
                 ],
                 headStyles: { fillColor: [40, 40, 40], textColor: [255, 255, 255] }
             });
@@ -7813,7 +7864,7 @@ Fecha de firma: {{FECHA}}`;
                 editAction = `app.abrirModalEditarUsuario('${escapeHTML(JSON.stringify(item))}')`; 
             } else { 
                 const vis = item.visible !== false; 
-                displayName = `${item.nombre} - $${item.precio.toFixed(2)} ${vis ? '' : '<span class="badge bg-warning text-dark ms-2">Oculto</span>'}`; 
+                displayName = `${item.nombre} - ${formatCurrency(item.precio)} ${vis ? '' : '<span class="badge bg-warning text-dark ms-2">Oculto</span>'}`;
                 editAction = `app.abrirModalEditarServicio('${item._id}', '${escapeHTML(item.nombre)}', '${item.precio}', ${vis})`; 
             } 
             
@@ -8342,7 +8393,7 @@ Fecha de firma: {{FECHA}}`;
 
         Swal.fire({
             title: 'Registrar Pago',
-            html: `<p>Saldo Restante: <strong class="text-danger">$${safeMoney(restante)}</strong></p>` +
+            html: `<p>Saldo Restante: <strong class="text-danger">${formatCurrency(restante)}</strong></p>` +
                   '<input id="swal-monto" type="number" class="swal2-input" placeholder="Monto a pagar" value="' + (restante > 0 ? restante.toFixed(2) : '0.00') + '">' +
                   '<select id="swal-metodo" class="swal2-select"><option value="Transferencia">Transferencia</option><option value="Efectivo">Efectivo</option><option value="Tarjeta">Tarjeta</option></select>',
             focusConfirm: false,
@@ -8451,9 +8502,9 @@ Fecha de firma: {{FECHA}}`;
                 primaTotal,
                 montoPagado,
                 saldoRestante,
-                `$${primaTotal.toFixed(2)}`,
-                `$${montoPagado.toFixed(2)}`,
-                `$${saldoRestante.toFixed(2)}`
+                formatCurrency(primaTotal),
+                formatCurrency(montoPagado),
+                formatCurrency(saldoRestante)
             ];
             return valores.some(valor => String(valor ?? '').toLowerCase().includes(query));
         });
@@ -8632,8 +8683,8 @@ Fecha de firma: {{FECHA}}`;
                     <small class="text-muted">${escapeHTML(item.numeroPoliza)}</small>
                 </td>
                 <td>${formatCurrency(item.total, item.moneda || 'MXN')}<small class="text-muted d-block">Recibo: ${formatCurrency(item.monto, item.moneda || 'MXN')}${item.advertenciaMonto || ''}</small></td>
-                <td>$${safeMoney(item.montoPagado || 0)}</td>
-                <td class="text-danger fw-bold">$${safeMoney((item.total || 0) - (item.montoPagado || 0))}</td>
+                <td>${formatCurrency(item.montoPagado || 0)}</td>
+                <td class="text-danger fw-bold">${formatCurrency((item.total || 0) - (item.montoPagado || 0))}</td>
                 <td>
                     <button class="btn btn-sm btn-success me-2" onclick="app.registrarPago('${item.polizaId}')">Cobrar</button>
                     <button class="btn btn-sm btn-outline-primary" onclick="app.abrirModalPagos(${JSON.stringify(item.poliza).replace(/"/g, '&quot;')})"><i class="bi bi-clock-history"></i> Ver Recibos</button>
@@ -8876,7 +8927,7 @@ Fecha de firma: {{FECHA}}`;
     }
 
     async function reimprimirRecibo(proyectoId, pagoId) { try { const proyecto = await fetchAPI(`/api/proyectos/${proyectoId}`); const pago = proyecto.pagos.find(p => p._id === pagoId); if (!pago) return showToast('Pago no encontrado en el proyecto.', 'error'); await generarReciboPDF(pago, proyecto); } catch (e) { showToast('Error al generar recibo.', 'error'); } }
-    async function compartirRecordatorioPago(proyectoId) { try { const proyecto = await fetchAPI(`/api/proyectos/${proyectoId}`); const nombreCliente = proyecto.artista ? (proyecto.artista.nombreArtistico || proyecto.artista.nombre) : 'cliente'; const restante = proyecto.total - (proyecto.montoPagado || 0); const mensaje = `¡Hola ${nombreCliente}! Te enviamos un recordatorio de FiaRecords sobre tu proyecto "${proyecto.nombreProyecto || 'General'}".\n\nEl saldo pendiente es de: *$${safeMoney(restante)} MXN*.\n\nQuedamos a tus órdenes.`; window.open(`https://wa.me/?text=${encodeURIComponent(mensaje)}`, '_blank'); } catch(e) { showToast('Error al obtener datos del proyecto', 'error'); } }
+    async function compartirRecordatorioPago(proyectoId) { try { const proyecto = await fetchAPI(`/api/proyectos/${proyectoId}`); const nombreCliente = proyecto.artista ? (proyecto.artista.nombreArtistico || proyecto.artista.nombre) : 'cliente'; const restante = proyecto.total - (proyecto.montoPagado || 0); const mensaje = `¡Hola ${nombreCliente}! Te enviamos un recordatorio de FiaRecords sobre tu proyecto "${proyecto.nombreProyecto || 'General'}".\n\nEl saldo pendiente es de: *${formatCurrency(restante)}*.\n\nQuedamos a tus órdenes.`; window.open(`https://wa.me/?text=${encodeURIComponent(mensaje)}`, '_blank'); } catch(e) { showToast('Error al obtener datos del proyecto', 'error'); } }
     async function eliminarPago(proyectoId, pagoId) { Swal.fire({ title: '¿Eliminar este pago?', text: "Esta acción afectará el saldo del proyecto.", icon: 'error', showCancelButton: true, confirmButtonText: 'Sí, eliminar', cancelButtonText: 'Cancelar', confirmButtonColor: '#d33' }).then(async (result) => { if(result.isConfirmed){ try { await fetchAPI(`/api/proyectos/${proyectoId}/pagos/${pagoId}`, { method: 'DELETE' }); showToast('Pago eliminado.', 'success'); cargarPagos(); } catch (error) { showToast(`Error: ${error.message}`, 'error'); } } }); }
 
     // ==========================================
@@ -8900,7 +8951,7 @@ Fecha de firma: {{FECHA}}`;
             }
             
             const saldoRestante = proyecto.total - (proyecto.montoPagado || 0);
-            const mensaje = `Hola, hemos registrado exitosamente tu pago para el proyecto ${proyecto.nombreProyecto || 'General'}. Tu saldo pendiente es de $${safeMoney(saldoRestante)}. ¡Gracias por tu confianza!`;
+            const mensaje = `Hola, hemos registrado exitosamente tu pago para el proyecto ${proyecto.nombreProyecto || 'General'}. Tu saldo pendiente es de ${formatCurrency(saldoRestante)}. ¡Gracias por tu confianza!`;
             
             window.open(`https://wa.me/?text=${encodeURIComponent(mensaje)}`, '_blank');
         } catch (e) {
@@ -11121,6 +11172,7 @@ Fecha de firma: {{FECHA}}`;
         };
         const cargarCacheLocal = !polizasPaginacionServidor;
         let asesorSeleccionado = normalizarFiltroAsesor(document.getElementById('filtro-asesor')?.value);
+        let filtroNombreAsesorSeleccionado = document.getElementById('filtroAsesorPolizas')?.value || '';
         let filtroAsesorCache = user.role === 'admin' ? asesorSeleccionado : '';
         let polizasCacheadas = forzarRecarga || !cargarCacheLocal ? null : obtenerCachePolizas(asesorSeleccionado);
         let tieneCache = Array.isArray(polizasCacheadas);
@@ -11153,6 +11205,7 @@ Fecha de firma: {{FECHA}}`;
         }
 
         asesorSeleccionado = normalizarFiltroAsesor(document.getElementById('filtro-asesor')?.value);
+        filtroNombreAsesorSeleccionado = document.getElementById('filtroAsesorPolizas')?.value || '';
         filtroAsesorCache = user.role === 'admin' ? asesorSeleccionado : '';
         if (!tieneCache || polizasCacheAsesorId !== filtroAsesorCache) {
             polizasCacheadas = forzarRecarga || !cargarCacheLocal ? null : obtenerCachePolizas(asesorSeleccionado);
@@ -11174,6 +11227,27 @@ Fecha de firma: {{FECHA}}`;
         if (tieneCache && !navigator.onLine) return;
 
         try {
+            if (filtroNombreAsesorSeleccionado.startsWith('__asesor_grupo__:')) {
+                const polizasCompletas = await obtenerTodasLasPolizas({ silent: tieneCache });
+                if (polizasCompletas?.offline) {
+                    if (tieneCache) return;
+                    throw new Error('No se pudieron cargar todas las pólizas para filtrar el asesor.');
+                }
+                if (document.getElementById('filtroAsesorPolizas')?.value !== filtroNombreAsesorSeleccionado) return;
+                polizasGlobales = polizasCompletas;
+                polizasPaginacionServidor = null;
+                polizasAseguradorasServidor = [];
+                polizasAsesoresServidor = [];
+                polizasSinAsesorServidor = false;
+                polizasCacheAsesorId = '';
+                polizasCacheScope = scopeOffline;
+                polizasCacheCargada = true;
+                paginaActualPolizas = 1;
+                guardarRespaldoOffline('backup_polizas', polizasGlobales, 'todos');
+                renderizarPaginaPolizas();
+                return;
+            }
+
             const params = new URLSearchParams({
                 page: String(paginaActualPolizas),
                 limit: String(limitePolizas)
@@ -11281,6 +11355,12 @@ Fecha de firma: {{FECHA}}`;
                         case 'edit':
                             editarPoliza(polizaId);
                             break;
+                        case 'duplicate':
+                            duplicarPolizaDesdeTabla(polizaId);
+                            break;
+                        case 'cancel':
+                            window.cancelarPoliza(polizaId, action);
+                            break;
                         case 'delete':
                             eliminarPoliza(polizaId);
                             break;
@@ -11360,29 +11440,50 @@ Fecha de firma: {{FECHA}}`;
                 : null;
             const iniciaPronto = fechaInicioDia && fechaInicioDia > hoyTabla;
             const estado = p.estado || 'Activa';
+            const estadoNormalizado = String(estado).trim().toLowerCase();
+            const esPendienteRenovacion = /pendiente[\s_-]*renovaci[oó]n/i.test(estadoNormalizado);
             const clasesEstado = {
-                Activa: 'success',
-                PendienteRenovacion: 'warning',
-                Vencida: 'danger',
-                'Por Vencer': 'danger',
-                Cancelada: 'secondary',
-                Renovada: 'secondary'
+                activa: 'success',
+                vencida: 'danger',
+                'por vencer': 'danger',
+                cancelada: 'secondary',
+                renovada: 'secondary'
             };
-            const etiquetaEstado = estado === 'PendienteRenovacion'
-                ? 'Renov.'
-                : estado;
-
-            const esPendienteRenovacion = estado === 'PendienteRenovacion';
+            const etiquetasEstado = {
+                activa: 'Activa',
+                vencida: 'Vencida',
+                'por vencer': 'Vencida',
+                cancelada: 'Cancelada',
+                renovada: 'Renovada'
+            };
+            const claseEstado = esPendienteRenovacion ? 'warning' : (clasesEstado[estadoNormalizado] || 'secondary');
+            const etiquetaEstado = esPendienteRenovacion
+                ? 'Renovación pendiente'
+                : etiquetasEstado[estadoNormalizado] || estado;
+            const monedaPolizaValor = String(p.moneda || 'MXN').toUpperCase();
+            const monedaPoliza = /^[A-Z]{3}$/.test(monedaPolizaValor) ? monedaPolizaValor : 'MXN';
+            const primaPoliza = Number(p.primaTotal);
+            const primaPolizaMobile = p.primaTotal !== null
+                && p.primaTotal !== undefined
+                && p.primaTotal !== ''
+                && Number.isFinite(primaPoliza)
+                && primaPoliza >= 0
+                ? `<strong class="poliza-mobile-premium">${formatCurrency(primaPoliza, monedaPoliza)}</strong>`
+                : '';
             const esCargoAutomatico = p.esCargoAutomatico === true;
             const badgeCargoAutomatico = esCargoAutomatico
-                ? '<span class="badge bg-warning text-dark ms-1">💳 CARGO AUTOMÁTICO</span>'
+                ? '<span class="badge bg-warning text-dark poliza-cargo-automatico">💳 Cargo automático</span>'
                 : '';
-            const badgeYaRenovada = estado === 'Activa' && p.yaRenovada === true
-                ? '<span class="badge bg-info text-dark">Ya renovada</span>'
-                : '';
-            const badgeIniciaPronto = iniciaPronto
-                ? `<span class="badge bg-primary">Inicia pronto · ${fechaInicio.toLocaleDateString('es-MX')}</span>`
-                : '';
+            const etiquetasEstadoSecundarias = [
+                estadoNormalizado === 'activa' && p.yaRenovada === true ? 'Ya renovada' : '',
+                iniciaPronto ? `Inicia pronto · ${fechaInicio.toLocaleDateString('es-MX')}` : ''
+            ].filter(Boolean);
+            const textoDetallesCliente = [
+                `Póliza ${p.numeroPoliza || 'N/A'}`,
+                p.descripcionVehiculo || p.vehiculo || '',
+                p.numeroSerie ? `Serie ${p.numeroSerie}` : '',
+                p.tieneSerieDuplicada ? 'Serie duplicada' : ''
+            ].filter(Boolean).map(valor => escapeHTML(valor)).join(' • ');
             const btnRenovar = esPendienteRenovacion
                 ? `<button type="button" class="btn btn-sm btn-warning py-0 px-2 poliza-renew-button" style="font-size: 0.75rem;" data-poliza-action="renew" data-poliza-id="${escapeHTML(p._id)}" title="Renovar póliza">↻ Renovar</button>`
                 : '';
@@ -11390,36 +11491,47 @@ Fecha de firma: {{FECHA}}`;
             return `
                 <tr data-policy-id="${polizaId}" class="poliza-row-clickable">
                     <td data-label="Cliente" class="col-cliente">
-                        <div class="poliza-cliente-nombre fw-bold">${escapeHTML(p.cliente || 'N/A')} ${badgeCargoAutomatico}</div>
-                        <div class="poliza-cliente-detalles text-muted">Póliza: ${escapeHTML(p.numeroPoliza || 'N/A')}${p.descripcionVehiculo ? ` • ${escapeHTML(p.descripcionVehiculo)}` : ''}</div>
-                        ${p.numeroSerie ? `<div class="poliza-cliente-serie small text-muted">Serie: ${escapeHTML(p.numeroSerie)}${p.tieneSerieDuplicada ? ' <span class="badge bg-danger ms-1">⚠️ Serie Duplicada</span>' : ''}</div>` : ''}
+                        <div class="poliza-cliente-nombre fw-bold">${escapeHTML(p.cliente || 'N/A')}</div>
+                        <div class="poliza-cliente-detalles text-muted">${textoDetallesCliente}${badgeCargoAutomatico}</div>
                     </td>
                     <td data-label="Asesor" class="col-asesor">${escapeHTML(obtenerNombreAsesorPoliza(p) || 'Sin Asesor')}</td>
                     <td data-label="Aseguradora" class="col-aseguradora">${escapeHTML(p.aseguradora || 'N/A')}</td>
                     <td data-label="Venc." class="date-value col-vencimiento">${fechaVencimiento}</td>
                     <td data-label="Próx. Pago" class="date-value col-proximo-pago">${fechaProximoPago}</td>
-                    <td data-label="Estado" class="polizas-col-estado col-estado"><div class="d-flex flex-wrap gap-1 align-items-center"><span class="badge bg-${clasesEstado[estado] || 'secondary'}${clasesEstado[estado] === 'warning' ? ' text-dark' : ''}">${escapeHTML(etiquetaEstado)}</span>${badgeYaRenovada}${badgeIniciaPronto}</div></td>
+                    <td data-label="Estado" class="polizas-col-estado col-estado">${primaPolizaMobile}<div class="poliza-status-container"><span class="badge bg-${claseEstado}${claseEstado === 'warning' ? ' text-dark' : ''}">${escapeHTML(etiquetaEstado)}</span>${etiquetasEstadoSecundarias.length ? `<small class="poliza-status-detail">${escapeHTML(etiquetasEstadoSecundarias.join(' · '))}</small>` : ''}</div></td>
                     <td data-label="Acciones" class="table-actions col-acciones">
                         <div class="polizas-action-buttons">
                             ${btnRenovar}
+                            <button type="button" class="btn btn-sm btn-outline-primary poliza-mobile-receipts" onclick="window.abrirModalPagos('${polizaId}')">
+                                <i class="bi bi-receipt" aria-hidden="true"></i><span>Recibos</span>
+                            </button>
                             <div class="dropdown">
-                                <button type="button" class="btn btn-sm btn-icon btn-outline-secondary dropdown-toggle poliza-actions-toggle" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Más acciones">
-                                    <i class="bi bi-three-dots-vertical" aria-hidden="true"></i>
+                                <button type="button" class="btn btn-sm btn-icon btn-outline-secondary dropdown-toggle poliza-actions-toggle" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Opciones">
+                                    <i class="bi bi-three-dots-vertical" aria-hidden="true"></i><span class="poliza-options-label">Opciones</span>
                                 </button>
                                 <ul class="dropdown-menu dropdown-menu-end">
+                                    <li><h6 class="dropdown-header">Consultar</h6></li>
+                                    <li><a class="dropdown-item" href="#" onclick="abrirModalPagos('${polizaId}'); return false;">💳 Ver / Registrar Pagos</a></li>
+                                    <li><a class="dropdown-item" href="#" onclick="verHistorialPoliza('${polizaId}'); return false;">🕒 Ver Detalle / Historial</a></li>
+                                    <li><a class="dropdown-item" href="#" onclick="window.abrirModalVerEndosos('${polizaId}'); return false;">📄 Endosos</a></li>
+                                    <li><a class="dropdown-item" href="#" onclick="agregarNotaPoliza('${polizaId}'); return false;">📝 Agregar Nota / Seguimiento</a></li>
                                     ${esCargoAutomatico ? '' : `<li><button type="button" class="dropdown-item" data-poliza-action="email" data-poliza-id="${polizaId}">✉️ Enviar Notificación por Correo</button></li>`}
                                     <li><button type="button" class="dropdown-item" data-poliza-action="email-free" data-poliza-id="${polizaId}">✉️ Enviar Correo Libre</button></li>
                                     ${esCargoAutomatico ? '' : `<li><button type="button" class="dropdown-item" data-poliza-action="reminder" data-poliza-id="${polizaId}">🔔 Enviar Recordatorio</button></li>`}
-                                    <li><a class="dropdown-item" href="#" onclick="abrirModalPagos('${polizaId}'); return false;">💳 Ver / Registrar Pagos</a></li>
-                                    <li><a class="dropdown-item" href="#" onclick="agregarNotaPoliza('${polizaId}'); return false;">📝 Agregar Nota / Seguimiento</a></li>
-                                    <li><a class="dropdown-item" href="#" onclick="verHistorialPoliza('${polizaId}'); return false;">🕒 Ver Historial</a></li>
                                     ${esCargoAutomatico ? '' : `<li><a class="dropdown-item" href="#" onclick="abrirModalProgramarRecordatorio('${polizaId}'); return false;">🔔 Programar Recordatorios</a></li>`}
                                     <li><a class="dropdown-item" href="#" onclick="verRecordatoriosPendientes('${polizaId}'); return false;">⏳ Recordatorios Pendientes</a></li>
                                     ${p.tipoPoliza === 'Flotilla' ? `<li><button type="button" class="dropdown-item" data-poliza-action="fleet" data-poliza-id="${polizaId}">🚛 Gestionar Flotilla</button></li>` : ''}
+                                    <li><hr class="dropdown-divider"></li>
+                                    <li><h6 class="dropdown-header">Editar</h6></li>
                                     <li><button type="button" class="dropdown-item" data-poliza-action="edit" data-poliza-id="${polizaId}">✏️ Editar Póliza</button></li>
+                                    <li><button type="button" class="dropdown-item" data-poliza-action="duplicate" data-poliza-id="${polizaId}">📑 Duplicar</button></li>
+                                    <li><button type="button" class="dropdown-item" data-poliza-action="renew" data-poliza-id="${polizaId}">↻ Renovar</button></li>
                                     ${getUserRoleAndId().role === 'admin' ? '<li><a class="dropdown-item" href="#" onclick="abrirGestionPlantillasCorreo(); return false;"><i class="fas fa-envelope-open-text"></i> Gestionar Plantillas</a></li>' : ''}
                                     <li><hr class="dropdown-divider"></li>
-                                    <li><button type="button" class="dropdown-item text-danger" data-poliza-action="delete" data-poliza-id="${polizaId}">🗑️ Eliminar Póliza</button></li>
+                                    <li><h6 class="dropdown-header text-danger">Zona de peligro</h6></li>
+                                    <li><button type="button" class="dropdown-item text-danger" data-poliza-action="cancel" data-poliza-id="${polizaId}">Cancelar Póliza</button></li>
+                                    <li><hr class="dropdown-divider"></li>
+                                    <li><button type="button" class="dropdown-item text-danger" data-poliza-action="delete" data-poliza-id="${polizaId}">Eliminar Póliza</button></li>
                                 </ul>
                             </div>
                         </div>
@@ -11429,6 +11541,28 @@ Fecha de firma: {{FECHA}}`;
         }).join('');
 
         renderizarControlesPaginacion();
+    }
+
+    async function duplicarPolizaDesdeTabla(polizaId) {
+        try {
+            const poliza = polizasGlobales.find(item => String(item._id) === String(polizaId))
+                || await fetchAPI(`/api/polizas/${encodeURIComponent(polizaId)}`);
+            if (!poliza || poliza.offline) {
+                throw new Error('No se pudieron cargar los datos de la póliza para duplicarla.');
+            }
+            window.polizaARenovar = null;
+            await abrirModalPoliza(null, {
+                ...poliza,
+                numeroPoliza: '',
+                clienteId: poliza.clienteId?._id || poliza.clienteId || null,
+                asesorId: poliza.asesorId?._id || poliza.asesorId || '',
+                fechaInicio: poliza.fechas?.inicio ? formatDateForInput(poliza.fechas.inicio) : '',
+                fechaVencimiento: poliza.fechas?.vencimiento ? formatDateForInput(poliza.fechas.vencimiento) : ''
+            });
+        } catch (error) {
+            console.error('[duplicarPolizaDesdeTabla] No se pudo duplicar la póliza:', error);
+            await Swal.fire('Error', error.message || 'No se pudo duplicar la póliza.', 'error');
+        }
     }
 
     async function abrirPagosPolizaDesdeTabla(polizaId) {
@@ -11555,6 +11689,9 @@ Fecha de firma: {{FECHA}}`;
         const estatusSeleccionado = document.getElementById('filtro-estatus-polizas')?.value || '';
         const aseguradoraSeleccionada = document.getElementById('filtro-aseguradora-polizas')?.value || '';
         const asesorSeleccionado = document.getElementById('filtroAsesorPolizas')?.value || '';
+        const claveAsesorSeleccionado = asesorSeleccionado.startsWith('__asesor_grupo__:')
+            ? asesorSeleccionado.slice('__asesor_grupo__:'.length)
+            : normalizarClaveAsesor(asesorSeleccionado);
         const fechaDesde = document.getElementById('filtroFechaDesde')?.value || '';
         const fechaHasta = document.getElementById('filtroFechaHasta')?.value || '';
         return polizasGlobales.filter(poliza => {
@@ -11579,10 +11716,16 @@ Fecha de firma: {{FECHA}}`;
                     || (estatusSeleccionado === 'Vencida' && estadoActual === 'Por Vencer'))
                 && (!aseguradoraSeleccionada || poliza.aseguradora === aseguradoraSeleccionada)
                 && (!asesorSeleccionado
-                    || (asesorSeleccionado === '__sin_asesor__' ? !nombreAsesor : nombreAsesor === asesorSeleccionado))
+                    || (asesorSeleccionado === '__sin_asesor__'
+                        ? !nombreAsesor
+                        : normalizarClaveAsesor(nombreAsesor) === claveAsesorSeleccionado))
                 && (!fechaDesde || (fechaInicioISO && fechaInicioISO >= fechaDesde))
                 && (!fechaHasta || (fechaInicioISO && fechaInicioISO <= fechaHasta));
         });
+    }
+
+    function normalizarClaveAsesor(nombre) {
+        return String(nombre || '').trim().toUpperCase();
     }
 
     function obtenerNombreAsesorPoliza(poliza) {
@@ -11605,18 +11748,41 @@ Fecha de firma: {{FECHA}}`;
         const selector = document.getElementById('filtroAsesorPolizas');
         if (!selector) return;
         const valorAnterior = selector.value;
-        const asesores = [...new Set((registros || [])
-            .map(obtenerNombreAsesorPoliza)
-            .filter(Boolean))]
-            .sort((a, b) => a.localeCompare(b, 'es'));
+        const etiquetaAnterior = selector.selectedOptions[0]?.textContent || valorAnterior;
+        const grupos = new Map();
+        (registros || []).map(obtenerNombreAsesorPoliza).filter(Boolean).forEach(nombre => {
+            const nombreLimpio = String(nombre).trim();
+            const clave = normalizarClaveAsesor(nombreLimpio);
+            if (!clave) return;
+            if (!grupos.has(clave)) grupos.set(clave, new Set());
+            grupos.get(clave).add(nombreLimpio);
+        });
+        const asesores = Array.from(grupos.entries())
+            .map(([clave, nombres]) => ({
+                clave,
+                nombres: Array.from(nombres).sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' }))
+            }))
+            .sort((a, b) => a.nombres[0].localeCompare(b.nombres[0], 'es'));
         selector.innerHTML = '<option value="">Todos los asesores</option>' + asesores
-            .map(asesor => `<option value="${escapeHTML(asesor)}">${escapeHTML(asesor)}</option>`)
+            .map(({ clave, nombres }) => {
+                const duplicadoNormalizado = nombres.length > 1;
+                const value = duplicadoNormalizado ? `__asesor_grupo__:${clave}` : nombres[0];
+                return `<option value="${escapeHTML(value)}">${escapeHTML(nombres[0])}</option>`;
+            })
             .join('');
         if ((registros || []).some(poliza => !obtenerNombreAsesorPoliza(poliza))) {
             selector.insertAdjacentHTML('beforeend', '<option value="__sin_asesor__">Sin Asesor</option>');
         }
-        if (asesores.includes(valorAnterior) || (valorAnterior === '__sin_asesor__'
-            && (registros || []).some(poliza => !obtenerNombreAsesorPoliza(poliza)))) {
+        if (valorAnterior.startsWith('__asesor_grupo__:')) {
+            const existeGrupo = Array.from(selector.options).some(option => option.value === valorAnterior);
+            if (!existeGrupo) {
+                selector.insertAdjacentHTML(
+                    'beforeend',
+                    `<option value="${escapeHTML(valorAnterior)}">${escapeHTML(etiquetaAnterior)}</option>`
+                );
+            }
+        }
+        if (Array.from(selector.options).some(option => option.value === valorAnterior)) {
             selector.value = valorAnterior;
         }
     }
@@ -11780,12 +11946,32 @@ Fecha de firma: {{FECHA}}`;
         contenedor.classList.remove('d-none');
         if (selector.options.length > 1) return;
         const asesores = await obtenerAsesoresCacheados('asesores', '/api/usuarios/asesores');
+        const grupos = new Map();
         asesores.forEach(asesor => {
-            const option = document.createElement('option');
-            option.value = asesor._id || asesor.id;
-            option.textContent = etiquetaAsesor(asesor);
-            selector.appendChild(option);
+            const id = asesor._id || asesor.id;
+            if (!id) return;
+            const nombre = etiquetaAsesor(asesor).trim();
+            const clave = normalizarClaveAsesor(nombre);
+            if (!clave) return;
+            if (!grupos.has(clave)) grupos.set(clave, { nombre, ids: new Set() });
+            grupos.get(clave).ids.add(String(id));
         });
+        Array.from(grupos.entries())
+            .sort((a, b) => a[1].nombre.localeCompare(b[1].nombre, 'es'))
+            .forEach(([, grupo]) => {
+                const option = document.createElement('option');
+                const ids = Array.from(grupo.ids);
+                option.value = ids.length > 1
+                    ? `__asesor_grupo__:${ids.join(',')}`
+                    : ids[0];
+                option.textContent = grupo.nombre;
+                selector.appendChild(option);
+            });
+    }
+
+    function obtenerAsesorIdFiltroCobranza() {
+        const asesorSeleccionado = document.getElementById('filtro-asesor-cobranza')?.value || '';
+        return asesorSeleccionado.startsWith('__asesor_grupo__:') ? '' : asesorSeleccionado;
     }
 
     function obtenerFiltrosServidorCobranza() {
@@ -11793,7 +11979,7 @@ Fecha de firma: {{FECHA}}`;
             filtroDias: filtroDiasCobranza,
             estadoPoliza: document.getElementById('filtro-estado-poliza-cobranza')?.value || filtroEstadoPolizaCobranza,
             aseguradora: document.getElementById('filtro-aseguradora-cobranza')?.value || '',
-            asesorId: document.getElementById('filtro-asesor-cobranza')?.value || ''
+            asesorId: obtenerAsesorIdFiltroCobranza()
         };
     }
 
@@ -12294,7 +12480,7 @@ Fecha de firma: {{FECHA}}`;
                     estadoPoliza: filtroEstadoPolizaCobranza
                 });
                 const aseguradora = document.getElementById('filtro-aseguradora-cobranza')?.value || '';
-                const asesorId = document.getElementById('filtro-asesor-cobranza')?.value || '';
+                const asesorId = obtenerAsesorIdFiltroCobranza();
                 if (aseguradora) params.set('aseguradora', aseguradora);
                 if (asesorId) params.set('asesorId', asesorId);
                 const datos = await obtenerTodasLasPaginasCobranza(params, forzarRecarga, tieneCache);
@@ -12371,7 +12557,7 @@ Fecha de firma: {{FECHA}}`;
         if (estado.toLowerCase() === 'vencida') return { texto: 'Vencida', clase: 'bg-danger' };
         if (estado.toLowerCase() === 'renovada') return { texto: 'Renovada', clase: 'bg-secondary' };
         if (/pendiente[\s_-]*renovaci[oó]n/i.test(estado)) {
-            return { texto: 'PendienteRenovacion', clase: 'bg-warning text-dark' };
+            return { texto: 'Renovación pendiente', clase: 'bg-warning text-dark' };
         }
         if (poliza?.yaRenovada === true && esPolizaVigenteParaCobranza(poliza)) {
             return { texto: 'Activa • Ya renovada', clase: 'bg-success' };
@@ -12438,30 +12624,43 @@ Fecha de firma: {{FECHA}}`;
 
     function renderizarTablaCobranza(polizas) {
         const asesorSeleccionado = document.getElementById('filtro-asesor-cobranza')?.value || '';
+        const idsAsesorSeleccionado = asesorSeleccionado.startsWith('__asesor_grupo__:')
+            ? new Set(asesorSeleccionado.slice('__asesor_grupo__:'.length).split(',').filter(Boolean))
+            : null;
         const aseguradoraSeleccionada = document.getElementById('filtro-aseguradora-cobranza')?.value || '';
         const estadoSeleccionado = document.getElementById('filtro-estado-poliza-cobranza')?.value || filtroEstadoPolizaCobranza;
         const textoBusqueda = (document.getElementById('buscadorCobranzaDiaria')?.value || '').trim().toLowerCase();
         const filtroNumeroRecibo = document.getElementById('numeroReciboCobranza')?.value || '';
-        const filtradas = (Array.isArray(polizas) ? polizas : []).filter(poliza =>
-            (!asesorSeleccionado || String(poliza.asesorId || '') === asesorSeleccionado)
-            && (!aseguradoraSeleccionada || poliza.aseguradora === aseguradoraSeleccionada)
-            && (estadoSeleccionado === 'todas'
-                || (estadoSeleccionado === 'canceladas'
-                    ? String(poliza.estado || '').toLowerCase() === 'cancelada'
-                    : esPolizaVigenteParaCobranza(poliza)))
-            && (!textoBusqueda
-                || [
-                    poliza.cliente,
-                    poliza.numeroPoliza,
-                    poliza.vehiculo,
-                    poliza.descripcionVehiculo,
-                    poliza.numeroSerie,
-                    poliza.placas
-                ].some(valor => String(valor || '').toLowerCase().includes(textoBusqueda)))
-            && coincideFiltroNumeroRecibo(poliza, filtroNumeroRecibo)
-            && coincideRangoFechasCobranza(poliza)
-            && coincidePresetCobranzaDashboard(poliza)
-        );
+        const filtradas = (Array.isArray(polizas) ? polizas : []).filter(poliza => {
+            const asesorId = poliza.asesorId?._id
+                || poliza.asesorId?.id
+                || poliza.asesorId
+                || poliza.asesor?._id
+                || poliza.asesor?.id
+                || '';
+            const coincideAsesor = !asesorSeleccionado
+                || (idsAsesorSeleccionado
+                    ? idsAsesorSeleccionado.has(String(asesorId))
+                    : String(asesorId) === asesorSeleccionado);
+            return coincideAsesor
+                && (!aseguradoraSeleccionada || poliza.aseguradora === aseguradoraSeleccionada)
+                && (estadoSeleccionado === 'todas'
+                    || (estadoSeleccionado === 'canceladas'
+                        ? String(poliza.estado || '').toLowerCase() === 'cancelada'
+                        : esPolizaVigenteParaCobranza(poliza)))
+                && (!textoBusqueda
+                    || [
+                        poliza.cliente,
+                        poliza.numeroPoliza,
+                        poliza.vehiculo,
+                        poliza.descripcionVehiculo,
+                        poliza.numeroSerie,
+                        poliza.placas
+                    ].some(valor => String(valor || '').toLowerCase().includes(textoBusqueda)))
+                && coincideFiltroNumeroRecibo(poliza, filtroNumeroRecibo)
+                && coincideRangoFechasCobranza(poliza)
+                && coincidePresetCobranzaDashboard(poliza);
+        });
         registrosFiltradosCompletos = filtradas;
         paginaActualCobranza = 1;
         renderizarPaginaCobranza();
@@ -12469,7 +12668,7 @@ Fecha de firma: {{FECHA}}`;
 
     function crearMensajeCobranzaDiaria({ cliente, tipoSeguro, monto, periodo, enlacePago, moneda = 'MXN' }) {
         const detallePeriodo = periodo ? ` correspondiente al periodo ${periodo}` : '';
-        let mensaje = `Hola ${cliente}, te saludamos de EME Asesores. Te escribimos para recordarte amablemente el pago de tu póliza de ${tipoSeguro} por la cantidad de $${Number(monto || 0).toFixed(2)} ${moneda}${detallePeriodo}. Cualquier duda estamos a tus órdenes.`;
+        let mensaje = `Hola ${cliente}, te saludamos de EME Asesores. Te escribimos para recordarte amablemente el pago de tu póliza de ${tipoSeguro} por la cantidad de ${formatCurrency(monto, moneda)}${detallePeriodo}. Cualquier duda estamos a tus órdenes.`;
         if (enlacePago) mensaje += ` Puedes realizar tu pago de forma segura aquí: ${enlacePago}`;
         return mensaje;
     }
@@ -12506,11 +12705,20 @@ Fecha de firma: {{FECHA}}`;
                 const reciboPendiente = p.reciboPendiente || null;
                 const comentarioPrevioCodificado = encodeURIComponent(reciboPendiente?.comentarioCobranza || '');
                 const fechaFinGracia = obtenerFechaFinGraciaCobranza(p);
-                const fechaVencimiento = p.vencimiento ? new Date(p.vencimiento).toLocaleDateString('es-MX') : 'N/A';
+                const formatearFecha = valor => {
+                    if (!valor) return 'Sin fecha registrada';
+                    const fecha = new Date(valor);
+                    return Number.isNaN(fecha.getTime())
+                        ? 'Sin fecha registrada'
+                        : fecha.toLocaleDateString('es-MX');
+                };
+                const fechaVencimiento = p.vencimiento ? formatearFecha(p.vencimiento) : 'Sin fecha registrada';
                 const fechaProximoPagoValor = fechaFinGracia || p.proximoPago;
-                const fechaProximoPago = fechaProximoPagoValor ? new Date(fechaProximoPagoValor).toLocaleDateString('es-MX') : 'N/A';
+                const fechaProximoPago = fechaProximoPagoValor
+                    ? formatearFecha(fechaProximoPagoValor)
+                    : 'Sin fecha registrada';
                 const fechaRecibo = reciboPendiente?.fechaVencimientoRecibo
-                    ? new Date(reciboPendiente.fechaVencimientoRecibo).toLocaleDateString('es-MX')
+                    ? formatearFecha(reciboPendiente.fechaVencimientoRecibo)
                     : null;
                 const fechaMostrar = fechaRecibo
                     || (p.tipoGestion === 'vencimiento_poliza' ? fechaVencimiento : fechaProximoPago);
@@ -12532,26 +12740,40 @@ Fecha de firma: {{FECHA}}`;
                 const montoFormateado = formatCurrency(montoPagar, moneda);
                 const advertenciaMonto = renderizarAdvertenciaMontoRecibo(reciboPendiente, p, moneda);
                 const estadoVisual = obtenerEstadoVisualCobranza(p);
+                const diaVencimiento = normalizarDiaCobranza(obtenerFechaVencimientoCobranza(p));
+                const hoyCobranza = normalizarDiaCobranza(new Date());
+                const diasApiValidos = p.diasRestantes !== null
+                    && p.diasRestantes !== undefined
+                    && p.diasRestantes !== ''
+                    && Number.isFinite(Number(p.diasRestantes));
+                const diasRestantes = diasApiValidos
+                    ? Number(p.diasRestantes)
+                    : diaVencimiento !== null && hoyCobranza !== null
+                        ? Math.round((diaVencimiento - hoyCobranza) / (24 * 60 * 60 * 1000))
+                        : null;
 
                 let diasClase = 'text-primary';
-                let diasTexto = p.diasRestantes + ' días';
+                let diasTexto = diaVencimiento === null
+                    ? 'Sin fecha de vencimiento'
+                    : diasRestantes === null ? 'Sin fecha registrada' : `${diasRestantes} días`;
 
-                if (p.diasRestantes === 0) {
+                if (diasRestantes === 0) {
                     diasClase = 'text-danger fw-bold';
                     diasTexto = 'Vence hoy';
-                } else if (p.diasRestantes < 0) {
+                } else if (diasRestantes !== null && diasRestantes < 0) {
                     diasClase = 'text-danger fw-bold';
-                    diasTexto = 'Vencida hace ' + Math.abs(p.diasRestantes) + ' días';
-                } else if (p.diasRestantes <= 3) {
+                    diasTexto = 'Vencida hace ' + Math.abs(diasRestantes) + ' días';
+                } else if (diasRestantes !== null && diasRestantes <= 3) {
                     diasClase = 'text-warning fw-bold';
-                } else if (p.diasRestantes <= 7) {
+                } else if (diasRestantes !== null && diasRestantes <= 7) {
                     diasClase = 'text-info';
                 }
 
                 // Alerta pre-envío: mostrar ⚠️ si faltan 4-5 días y no hay enlace
                 const esCargoAutomatico = p.esCargoAutomatico === true;
                 const polizaNoCobrable = ['cancelada', 'renovada'].includes(String(p.estado || '').toLowerCase());
-                const mostrarAlertaEnlace = (p.diasRestantes >= 4 && p.diasRestantes <= 5) && !p.enlacePago;
+                const mostrarAlertaEnlace = diasRestantes !== null
+                    && diasRestantes >= 4 && diasRestantes <= 5 && !p.enlacePago;
                 const alertaEnlace = mostrarAlertaEnlace
                     ? '<span class="me-1" title="Falta enlace de pago para envío automático">⚠️</span>'
                     : '';
@@ -12596,12 +12818,12 @@ Fecha de firma: {{FECHA}}`;
                     ? ' data-cobranza-log-channel="whatsapp" data-poliza-id="' + polizaIdAttr + '" data-recibo-index="' + reciboIndexWhatsApp + '" data-recibo-tipo="' + escapeHTML(reciboTipo) + '"'
                     : '';
                 const whatsappButton = esCargoAutomatico
-                    ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Cargo automático: no se envían recordatorios" aria-label="Recordatorio no disponible para cargo automático"><i class="bi bi-whatsapp" aria-hidden="true"></i></button>'
+                    ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Cargo automático: no se envían recordatorios" aria-label="Recordatorio no disponible para cargo automático"><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>'
                     : polizaNoCobrable
-                        ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Póliza cancelada o renovada" aria-label="Recordatorio no disponible para esta póliza"><i class="bi bi-whatsapp" aria-hidden="true"></i></button>'
+                        ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Póliza cancelada o renovada" aria-label="Recordatorio no disponible para esta póliza"><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>'
                     : telefonoValido
-                        ? '<a href="' + whatsappUrl + '" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-success cobranza-icon-button" title="WhatsApp" aria-label="WhatsApp"' + atributosHistorial + '><i class="bi bi-whatsapp" aria-hidden="true"></i></a>'
-                        : '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="' + escapeHTML(telefonoLimpio ? 'WhatsApp: formato de teléfono inválido (requiere 10 dígitos)' : 'WhatsApp: sin teléfono registrado') + '" aria-label="WhatsApp no disponible"><i class="bi bi-whatsapp" aria-hidden="true"></i></button>';
+                        ? '<a href="' + whatsappUrl + '" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-success cobranza-icon-button" title="WhatsApp" aria-label="WhatsApp"' + atributosHistorial + '><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></a>'
+                        : '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="' + escapeHTML(telefonoLimpio ? 'WhatsApp: formato de teléfono inválido (requiere 10 dígitos)' : 'WhatsApp: sin teléfono registrado') + '" aria-label="WhatsApp no disponible"><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>';
                 const whatsappPendiente = reciboPendiente?.whatsappPendienteConfirmacion === true;
                 const botonConfirmarWhatsApp = whatsappPendiente && !polizaNoCobrable
                     ? '<button type="button" class="btn btn-sm btn-outline-success" data-cobranza-whatsapp-confirm data-poliza-id="' + polizaIdAttr + '" data-recibo-index="' + reciboIndexWhatsApp + '" data-recibo-tipo="' + escapeHTML(reciboTipo) + '" title="Confirmar que el mensaje se envió">✓ Confirmar envío</button><small class="text-warning d-block">Pendiente de confirmar</small>'
@@ -12618,39 +12840,41 @@ Fecha de firma: {{FECHA}}`;
                 
                 let botonCorreo;
                 if (esCargoAutomatico) {
-                    botonCorreo = '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Cargo automático: no se envían recordatorios" aria-label="Recordatorio no disponible para cargo automático"><i class="bi bi-envelope" aria-hidden="true"></i></button>';
+                    botonCorreo = '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Cargo automático: no se envían recordatorios" aria-label="Recordatorio no disponible para cargo automático"><i class="bi bi-envelope" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Correo</span></button>';
                 } else if (polizaNoCobrable) {
-                    botonCorreo = '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Póliza cancelada o renovada" aria-label="Recordatorio no disponible para esta póliza"><i class="bi bi-envelope" aria-hidden="true"></i></button>';
+                    botonCorreo = '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Póliza cancelada o renovada" aria-label="Recordatorio no disponible para esta póliza"><i class="bi bi-envelope" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Correo</span></button>';
                 } else if (tieneCorreoReciente) {
-                    botonCorreo = '<button type="button" class="btn btn-sm btn-secondary cobranza-icon-button" data-cobranza-action="correo-confirmado" data-poliza-id="' + polizaIdAttr + '" data-recibo-index="' + reciboIndexAccion + '" data-comentario="' + comentarioPrevioCodificado + '" title="Correo enviado recientemente; clic para reenviar" aria-label="Reenviar correo"><i class="bi bi-check-circle" aria-hidden="true"></i></button>';
+                    botonCorreo = '<button type="button" class="btn btn-sm btn-secondary cobranza-icon-button" data-cobranza-action="correo-confirmado" data-poliza-id="' + polizaIdAttr + '" data-recibo-index="' + reciboIndexAccion + '" data-comentario="' + comentarioPrevioCodificado + '" title="Correo enviado recientemente; clic para reenviar" aria-label="Reenviar correo"><i class="bi bi-check-circle" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Correo</span></button>';
                 } else {
-                    botonCorreo = '<button type="button" class="btn btn-sm btn-info cobranza-icon-button" data-cobranza-action="correo" data-poliza-id="' + polizaIdAttr + '" data-recibo-index="' + reciboIndexAccion + '" data-comentario="' + comentarioPrevioCodificado + '" title="Enviar Correo" aria-label="Enviar correo"><i class="bi bi-envelope" aria-hidden="true"></i></button>';
+                    botonCorreo = '<button type="button" class="btn btn-sm btn-info cobranza-icon-button" data-cobranza-action="correo" data-poliza-id="' + polizaIdAttr + '" data-recibo-index="' + reciboIndexAccion + '" data-comentario="' + comentarioPrevioCodificado + '" title="Enviar Correo" aria-label="Enviar correo"><i class="bi bi-envelope" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Correo</span></button>';
                 }
                 const botonDatosTarjeta = esCargoAutomatico
                     ? p.tieneDatosTarjeta === true
-                        ? '<button type="button" class="btn btn-sm btn-outline-warning cobranza-icon-button" data-cobranza-action="datos-tarjeta" data-poliza-id="' + polizaIdAttr + '" title="Ver referencia de cargo automático" aria-label="Ver referencia de cargo automático"><i class="bi bi-credit-card" aria-hidden="true"></i></button>'
-                        : '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Sin referencia de tarjeta registrada" aria-label="Sin referencia de tarjeta registrada"><i class="bi bi-credit-card" aria-hidden="true"></i></button>'
+                        ? '<button type="button" class="btn btn-sm btn-outline-warning cobranza-icon-button" data-cobranza-action="datos-tarjeta" data-poliza-id="' + polizaIdAttr + '" title="Ver referencia de cargo automático" aria-label="Ver referencia de cargo automático"><i class="bi bi-credit-card" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Tarjeta</span></button>'
+                        : '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Sin referencia de tarjeta registrada" aria-label="Sin referencia de tarjeta registrada"><i class="bi bi-credit-card" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Tarjeta</span></button>'
                     : '';
-                const botonEditar = '<button type="button" class="btn btn-sm btn-outline-primary cobranza-icon-button" data-cobranza-action="editar" data-poliza-id="' + polizaIdAttr + '" title="Editar Póliza" aria-label="Editar póliza"><i class="bi bi-pencil" aria-hidden="true"></i></button>';
+                const botonEditar = '<button type="button" class="btn btn-sm btn-outline-primary cobranza-icon-button" data-cobranza-action="editar" data-poliza-id="' + polizaIdAttr + '" title="Editar Póliza" aria-label="Editar póliza"><i class="bi bi-pencil" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Editar</span></button>';
                 const botonEnlace = polizaNoCobrable
-                    ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Póliza cancelada o renovada" aria-label="Enlace de pago no disponible"><i class="bi bi-link-45deg" aria-hidden="true"></i></button>'
-                    : '<button type="button" class="btn btn-sm btn-outline-info cobranza-icon-button" onclick="app.agregarEnlacePago(\'' + polizaIdAttr + '\')" title="Agregar Enlace de Pago" aria-label="Agregar enlace de pago"><i class="bi bi-link-45deg" aria-hidden="true"></i></button>';
+                    ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Póliza cancelada o renovada" aria-label="Enlace de pago no disponible"><i class="bi bi-link-45deg" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Enlace</span></button>'
+                    : '<button type="button" class="btn btn-sm btn-outline-info cobranza-icon-button" onclick="app.agregarEnlacePago(\'' + polizaIdAttr + '\')" title="Agregar Enlace de Pago" aria-label="Agregar enlace de pago"><i class="bi bi-link-45deg" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Enlace</span></button>';
                 const botonResolver = polizaNoCobrable
-                    ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button ms-1" disabled title="Póliza cancelada o renovada" aria-label="Pago no disponible"><i class="bi bi-currency-dollar" aria-hidden="true"></i></button>'
-                    : '<button type="button" class="btn btn-sm btn-warning btn-pagar-cobranza cobranza-icon-button ms-1" data-id="' + polizaIdAttr + '" data-index="' + (Number.isSafeInteger(reciboIndex) && reciboIndex >= 0 ? reciboIndex : '') + '" onclick="app.marcarCobranzaResuelta(\'' + polizaIdAttr + '\', ' + Number(p.montoPagar || 0) + ', ' + (Number.isSafeInteger(reciboIndex) && reciboIndex >= 0 ? reciboIndex : 'null') + ', \'' + escapeHTML(reciboTipo) + '\', \'' + reciboId + '\')" title="Pagar" aria-label="Pagar"><i class="bi bi-currency-dollar text-dark" aria-hidden="true"></i></button>';
+                    ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button ms-1" disabled title="Póliza cancelada o renovada" aria-label="Pago no disponible"><i class="bi bi-currency-dollar" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Cobrar</span></button>'
+                    : '<button type="button" class="btn btn-sm btn-warning btn-pagar-cobranza cobranza-icon-button ms-1" data-id="' + polizaIdAttr + '" data-index="' + (Number.isSafeInteger(reciboIndex) && reciboIndex >= 0 ? reciboIndex : '') + '" onclick="app.marcarCobranzaResuelta(\'' + polizaIdAttr + '\', ' + Number(p.montoPagar || 0) + ', ' + (Number.isSafeInteger(reciboIndex) && reciboIndex >= 0 ? reciboIndex : 'null') + ', \'' + escapeHTML(reciboTipo) + '\', \'' + reciboId + '\')" title="Pagar" aria-label="Pagar"><i class="bi bi-currency-dollar text-dark" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Cobrar</span></button>';
                 const botonNotas = reciboPendiente && permiteHistorialRecibo && Number.isSafeInteger(reciboIndex) && reciboIndex >= 0
-                    ? '<button type="button" class="btn btn-sm btn-info btn-notas-cobranza cobranza-icon-button ms-1" data-cobranza-action="nota" data-id="' + polizaIdAttr + '" data-index="' + reciboIndex + '" data-notas="' + comentarioPrevioCodificado + '" title="Historial y Notas" aria-label="Historial y Notas"><i class="bi bi-chat-dots-fill text-white" aria-hidden="true"></i></button>'
+                    ? '<button type="button" class="btn btn-sm btn-info btn-notas-cobranza cobranza-icon-button ms-1" data-cobranza-action="nota" data-id="' + polizaIdAttr + '" data-index="' + reciboIndex + '" data-notas="' + comentarioPrevioCodificado + '" title="Historial y Notas" aria-label="Historial y Notas"><i class="bi bi-chat-dots-fill text-white" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Nota</span></button>'
                     : '';
                 const botonesPago = '<div class="d-flex align-items-center justify-content-center flex-wrap gap-2">' + botonResolver + botonNotas + '</div>';
+                const botonRecibos = '<button type="button" class="btn btn-sm btn-outline-primary cobranza-recibos-button" onclick="window.abrirModalPagos(\'' + polizaIdAttr + '\')" aria-label="Abrir recibos de la póliza" title="Abrir recibos de la póliza"><i class="bi bi-receipt" aria-hidden="true"></i><span>Recibos</span></button>';
                 const lineasComentario = String(reciboPendiente?.comentarioCobranza || '')
                     .split('\n')
                     .filter(linea => linea.trim() !== '');
                 const ultimaNota = lineasComentario[lineasComentario.length - 1] || '';
-                const comentarioCobranza = ultimaNota
-                    ? '<div class="text-muted mt-1 text-truncate" style="max-width: 250px; font-size: 0.75rem;" title="Clic en Notas para ver historial"><i class="fas fa-history text-info"></i> <em>' + escapeHTML(ultimaNota) + '</em></div>'
+                const indicadorNota = ultimaNota && permiteHistorialRecibo
+                    && Number.isSafeInteger(reciboIndex) && reciboIndex >= 0
+                    ? '<button type="button" class="btn btn-link btn-sm p-0 btn-notas-cobranza cobranza-note-indicator" data-cobranza-action="nota" data-id="' + polizaIdAttr + '" data-index="' + reciboIndex + '" data-notas="' + comentarioPrevioCodificado + '" title="' + escapeHTML(ultimaNota) + '" aria-label="Ver o editar nota del recibo"><i class="bi bi-chat-dots-fill" aria-hidden="true"></i></button>'
                     : '';
                 const detalleRecibo = reciboPendiente
-                    ? '<small class="d-block text-info">' + escapeHTML([reciboPendiente.numeroRecibo, reciboPendiente.periodoCobertura].filter(Boolean).join(' · ')) + '</small>'
+                    ? '<small class="d-block text-info cobranza-desktop-receipt">' + escapeHTML([reciboPendiente.numeroRecibo, reciboPendiente.periodoCobertura].filter(Boolean).join(' · ')) + '</small>'
                     : '';
                 const datosReferenciaPago = [
                     reciboPendiente?.referenciaPago
@@ -12665,8 +12889,37 @@ Fecha de firma: {{FECHA}}`;
                 const inicialTipoPoliza = Array.from(tipoPolizaTexto)[0]?.toLocaleUpperCase('es-MX') || '—';
                 const tipoPolizaNombre = tipoPolizaTexto ? escapeHTML(tipoPolizaTexto) : '—';
                 const tipoPolizaTooltip = escapeHTML(tipoPolizaTitulo);
+                const reciboVehiculoMobile = [
+                    reciboPendiente?.numeroRecibo,
+                    reciboPendiente?.periodoCobertura,
+                    p.vehiculo || p.descripcionVehiculo || p.placas
+                ].filter(Boolean).map(escapeHTML).join(' · ') || 'Sin recibo o vehículo';
+                const datosPolizaMobile = '<div class="cobranza-mobile-meta"><span><strong>Póliza:</strong> '
+                    + escapeHTML(p.numeroPoliza || '—')
+                    + '</span><span><strong>Recibo / vehículo:</strong> '
+                    + reciboVehiculoMobile
+                    + '</span></div>';
+                const detalleCliente = '<small class="d-block text-muted cobranza-client-policy">'
+                    + escapeHTML(p.numeroPoliza || 'Sin número de póliza')
+                    + (detalleRecibo
+                        ? ' • ' + escapeHTML([reciboPendiente?.numeroRecibo, reciboPendiente?.periodoCobertura].filter(Boolean).join(' • '))
+                        : '')
+                    + '</small>';
 
-                return '<tr><td data-label="Cliente y póliza" class="cobranza-client-cell" data-cobranza-poliza-id="' + polizaIdAttr + '" title="Doble clic para ver pagos e historial de la póliza" style="cursor: pointer;"><div class="fw-bold">' + nombreClienteConAlerta + '</div>' + telefonoMostrar + '<small class="text-muted">' + escapeHTML(p.numeroPoliza) + '</small>' + detalleRecibo + datosReferenciaPago + comentarioCobranza + '</td><td data-label="Tipo de póliza" class="cobranza-type-cell"><span class="tipo-poliza-pill" title="' + tipoPolizaTooltip + '">' + escapeHTML(inicialTipoPoliza) + '</span><span class="tipo-poliza-texto">' + tipoPolizaNombre + '</span></td><td data-label="Monto a pagar" class="fw-bold text-success currency-value">' + escapeHTML(montoFormateado) + advertenciaMonto + '</td><td data-label="Vencimiento" class="date-value"><div>' + escapeHTML(fechaMostrar) + '</div>' + indicadorGracia + '</td><td data-label="Estado de póliza"><span class="badge cobranza-status-badge ' + estadoVisual.clase + '">' + escapeHTML(estadoVisual.texto) + '</span></td><td data-label="Días restantes" class="' + diasClase + '">' + escapeHTML(diasTexto) + '</td><td data-label="Acciones" class="table-actions cobranza-actions-cell"><div class="cobranza-actions-group" role="group" aria-label="Acciones de cobranza">' + whatsappButton + botonConfirmarWhatsApp + botonCorreo + botonDatosTarjeta + botonEnlace + botonesPago + botonEditar + '</div></td></tr>';
+                return `
+                    <tr class="cobranza-card-row">
+                        <td data-label="Cliente y póliza" class="cobranza-client-cell cobranza-card-client" data-cobranza-poliza-id="${polizaIdAttr}" title="Doble clic para ver pagos e historial de la póliza" style="cursor: pointer;">
+                            <div class="fw-bold">${nombreClienteConAlerta}</div>
+                            <div class="cobranza-client-meta">${telefonoMostrar}${detalleCliente}${indicadorNota}</div>
+                            ${datosReferenciaPago}
+                        </td>
+                        <td data-label="Póliza / recibo" class="cobranza-type-cell cobranza-card-type">${datosPolizaMobile}<span class="tipo-poliza-pill" title="${tipoPolizaTooltip}">${escapeHTML(inicialTipoPoliza)}</span><span class="tipo-poliza-texto">${tipoPolizaNombre}</span></td>
+                        <td data-label="Monto a pagar" class="fw-bold text-success currency-value cobranza-card-amount">${escapeHTML(montoFormateado)}${advertenciaMonto}</td>
+                        <td data-label="Vencimiento" class="date-value cobranza-card-due"><div class="cobranza-due-content"><div>${escapeHTML(fechaMostrar)}</div>${indicadorGracia}</div></td>
+                        <td data-label="Estado de póliza" class="cobranza-card-status"><span class="badge cobranza-status-badge ${estadoVisual.clase}">${escapeHTML(estadoVisual.texto)}</span></td>
+                        <td data-label="Días restantes" class="${diasClase} cobranza-card-days">${escapeHTML(diasTexto)}</td>
+                        <td data-label="Acciones" class="table-actions cobranza-actions-cell cobranza-card-actions"><div class="cobranza-actions-group" role="group" aria-label="Acciones de cobranza">${whatsappButton}${botonCorreo}${botonDatosTarjeta}${botonEnlace}${botonesPago}${botonEditar}${botonRecibos}</div></td>
+                    </tr>`;
             }).join('');
 
             if (sinCobranza) sinCobranza.style.display = 'none';
@@ -13571,7 +13824,7 @@ Fecha de firma: {{FECHA}}`;
                     <td>${escapeHTML(fila.cliente || '')}</td>
                     <td>${escapeHTML(fila.numeroReciboOriginal || fila.recibo || '')}</td>
                     <td>${escapeHTML(fecha)}</td>
-                    <td>${monto.toLocaleString('es-MX', { style: 'currency', currency: 'MXN' })}</td>
+                    <td>${formatCurrency(monto, 'MXN')}</td>
                     <td>
                         <select class="form-select form-select-sm" data-reporte-cobranza-estatus
                             data-poliza-id="${escapeHTML(fila.idPoliza)}"
@@ -14691,6 +14944,7 @@ Fecha de firma: {{FECHA}}`;
                 const estadoVisual = obtenerEstadoVisual(r);
                 const estadoRecibo = String(r.estadoRecibo || '').toLowerCase();
                 const fechaVencimiento = formatearFechaCorta(obtenerFechaVencimiento(r)) || '—';
+                const fechaGracia = formatearFechaCorta(obtenerFechaGracia(r)) || 'Sin fecha';
                 const fechaPago = estadoRecibo !== 'pagado'
                     ? '—'
                     : formatearFechaCorta(r.fechaPago) || 'Sin fecha';
@@ -14735,17 +14989,20 @@ Fecha de firma: {{FECHA}}`;
                     ? `<button type="button" class="btn btn-primary recibo-pay-button" onclick="window.pagarRecibo('${escapeHTML(poliza._id)}', ${index})">Pagar</button>`
                     : `<button type="button" class="btn btn-outline-secondary recibo-revert-button" onclick="window.revertirPago('${escapeHTML(poliza._id)}', ${index})">Revertir pago</button>`;
                 return `
-                    <tr>
-                        <td class="recibo-nowrap numeric-value"><strong>${escapeHTML(r.numeroRecibo || 'N/A')}</strong></td>
-                        <td class="recibo-nowrap numeric-value">${escapeHTML(r.periodoCobertura || `${indiceVista + 1}/${recibosOrdenados.length}`)}</td>
-                        <td class="recibo-nowrap currency-value">
+                    <tr class="recibo-card-row">
+                        <td data-label="Recibo" class="recibo-nowrap numeric-value recibo-number-cell"><strong>${escapeHTML(r.numeroRecibo || 'N/A')}</strong></td>
+                        <td data-label="Periodo" class="recibo-nowrap numeric-value recibo-period-cell">${escapeHTML(r.periodoCobertura || `${indiceVista + 1}/${recibosOrdenados.length}`)}</td>
+                        <td data-label="Monto" class="recibo-nowrap currency-value recibo-amount-cell">
                             <strong>${formatCurrency(montoRecibo, monedaRecibos)}${advertenciaMonto}</strong>
                             ${comentarioHTML}
                         </td>
-                        <td class="recibo-nowrap date-value">${fechaVencimiento}</td>
-                        <td class="recibo-nowrap date-value ${fechaPago === 'Sin fecha' ? 'text-muted' : ''}">${fechaPago}</td>
-                        <td class="recibo-nowrap"><span class="badge recibo-status-badge ${estadoVisual.clase}">${estadoVisual.texto}</span></td>
-                        <td class="recibo-actions-cell">
+                        <td data-label="Vencimiento" class="recibo-nowrap date-value recibo-due-cell">
+                            <span>${fechaVencimiento}</span>
+                            <small class="recibo-mobile-grace">Gracia: ${fechaGracia}</small>
+                        </td>
+                        <td data-label="Pagado" class="recibo-nowrap date-value recibo-paid-cell ${fechaPago === 'Sin fecha' ? 'text-muted' : ''}">${fechaPago}</td>
+                        <td data-label="Estado" class="recibo-nowrap recibo-status-cell"><span class="badge recibo-status-badge ${estadoVisual.clase}">${estadoVisual.texto}</span></td>
+                        <td data-label="Acciones" class="recibo-actions-cell">
                             <div class="recibo-actions">
                                 ${accionPagoHTML}
                                 ${detalleButtonHTML}
@@ -15031,12 +15288,6 @@ Fecha de firma: {{FECHA}}`;
         const logoData = await cargarLogoParaPDF();
         const documento = new jsPDFConstructor({ orientation: 'landscape' });
         const moneda = poliza.moneda || 'MXN';
-        const monedaFormatter = new Intl.NumberFormat('es-MX', {
-            style: 'currency',
-            currency: moneda,
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2
-        });
         const unidadesActivas = unidades.filter(unidad => unidad.estado === 'activa');
         const totales = obtenerTotalesUnidadesActivas(unidades);
         if (logoData) dibujarLogoEnPDF(documento, logoData);
@@ -15056,8 +15307,8 @@ Fecha de firma: {{FECHA}}`;
                     unidad.serie || '',
                     unidad.motor || '',
                     unidad.placas || '',
-                    monedaFormatter.format(Number(unidad.primaNeta) || 0),
-                    monedaFormatter.format(Number(unidad.primaTotal) || 0)
+                    formatCurrency(Number(unidad.primaNeta) || 0, moneda),
+                    formatCurrency(Number(unidad.primaTotal) || 0, moneda)
                 ])
                 : [['—', 'Sin unidades activas', '', '', '', '', '']],
             foot: [[
@@ -15066,8 +15317,8 @@ Fecha de firma: {{FECHA}}`;
                     colSpan: 5,
                     styles: { halign: 'right', fillColor: [33, 37, 41], textColor: 255, fontStyle: 'bold' }
                 },
-                monedaFormatter.format(totales.primaNeta),
-                monedaFormatter.format(totales.primaTotal)
+                formatCurrency(totales.primaNeta, moneda),
+                formatCurrency(totales.primaTotal, moneda)
             ]],
             theme: 'striped',
             headStyles: { fillColor: [13, 110, 253] },
@@ -17770,9 +18021,9 @@ Fecha de firma: {{FECHA}}`;
             return `
             <tr class="${d.estatus === 'Liquidada' ? 'fila-cancelada' : ''}">
                 <td data-label="Concepto"><strong>${escapeHTML(d.concepto)}</strong></td>
-                <td data-label="Total">$${safeMoney(d.total)}</td>
-                <td data-label="Abonado">$${safeMoney(d.montoPagado)}</td>
-                <td data-label="Restante" class="text-danger fw-bold">$${safeMoney(restante)}</td>
+                <td data-label="Total">${formatCurrency(d.total)}</td>
+                <td data-label="Abonado">${formatCurrency(d.montoPagado)}</td>
+                <td data-label="Restante" class="text-danger fw-bold">${formatCurrency(restante)}</td>
                 <td data-label="Estatus">${badge}</td>
                 <td data-label="Acciones" class="table-actions">
                     ${buildDropdown(menuDeuda)}
@@ -17780,7 +18031,7 @@ Fecha de firma: {{FECHA}}`;
             </tr>`;
         }).join('');
 
-        document.getElementById('total-deuda-global').textContent = `$${safeMoney(totalGlobal)}`;
+        document.getElementById('total-deuda-global').textContent = formatCurrency(totalGlobal);
     }
 
     window.deudaFiltroActivo = 'pendientes';
@@ -17877,7 +18128,7 @@ Fecha de firma: {{FECHA}}`;
         let htmlLista = deuda.pagos.map(p => `
             <div class="d-flex justify-content-between border-bottom p-2 small text-start">
                 <span>${safeDate(p.fecha)} ${p.nota ? `(<i class="text-muted">${escapeHTML(p.nota)}</i>)` : ''}</span>
-                <strong class="text-success">+$${safeMoney(p.monto)}</strong>
+                <strong class="text-success">+${formatCurrency(p.monto)}</strong>
             </div>
         `).join('');
 
@@ -18404,7 +18655,7 @@ Fecha de firma: {{FECHA}}`;
         }
 
         if (tieneSaldo) {
-            inputOptions['recordatorio'] = `💰 Recordatorio de Saldo ($${safeMoney(saldoPendiente)})`;
+            inputOptions['recordatorio'] = `💰 Recordatorio de Saldo (${formatCurrency(saldoPendiente)})`;
         }
 
         const { value: tipo } = await Swal.fire({
@@ -18525,7 +18776,7 @@ Fecha de firma: {{FECHA}}`;
                     <div class="text-start">
                         <p><strong>Proyecto:</strong> ${proyecto.nombreProyecto || 'Sin nombre'}</p>
                         <p><strong>Artista:</strong> ${artistaNombre}</p>
-                        <p><strong>Monto:</strong> $${safeMoney(pago.monto)}</p>
+                        <p><strong>Monto:</strong> ${formatCurrency(pago.monto)}</p>
                         <p><strong>Método:</strong> ${pago.metodo || 'N/A'}</p>
                         <p><strong>Fecha:</strong> ${fecha}</p>
                     </div>

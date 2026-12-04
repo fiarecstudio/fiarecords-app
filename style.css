@@ -5689,3 +5689,166 @@ body {
         border-radius: 6px;
     }
 }
+
+.dropdown-menu .dropdown-header {
+    padding: 8px 16px 4px;
+    color: var(--text-color-light);
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.dropdown-menu .dropdown-divider {
+    margin: 0.35rem 0;
+    border-color: var(--border-color);
+    opacity: 1;
+}
+
+body.dark-mode .dropdown-menu {
+    --bs-dropdown-bg: #1e1e22;
+    border-color: #2d2d32;
+}
+
+body.dark-mode .dropdown-menu .dropdown-header {
+    color: #a1a1aa;
+}
+
+body.dark-mode .dropdown-menu .dropdown-divider {
+    border-color: #2d2d32;
+}
+
+#tablaPolizas tbody td:first-child .poliza-cliente-nombre {
+    display: block;
+    width: 100%;
+    font-size: 0.95rem;
+    font-weight: 700;
+    line-height: 1.3;
+    white-space: normal;
+    word-break: normal;
+    overflow-wrap: break-word;
+}
+
+#tablaPolizas tbody td:first-child .poliza-cliente-detalles {
+    display: flex;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    flex: 0 0 auto !important;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.45rem;
+    margin-top: 0.15rem;
+    color: #71717a;
+    font-size: 0.8rem;
+    line-height: 1.35;
+    text-align: left !important;
+    white-space: normal !important;
+    word-break: normal !important;
+    overflow-wrap: break-word !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+}
+
+#tablaPolizas tbody td:first-child .poliza-cargo-automatico {
+    display: inline-flex;
+    width: auto;
+    font-size: 0.66rem;
+    white-space: nowrap;
+}
+
+#tablaPolizas tbody td.col-cliente {
+    max-width: none !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    white-space: normal !important;
+}
+
+#tablaPolizas .poliza-status-container {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.25rem;
+}
+
+#tablaPolizas .poliza-status-detail {
+    color: #71717a;
+    font-size: 0.72rem;
+    line-height: 1.3;
+    white-space: normal;
+}
+
+body.dark-mode #tablaPolizas tbody td:first-child .poliza-cliente-detalles,
+body.dark-mode #tablaPolizas .poliza-status-detail {
+    color: #a1a1aa;
+}
+
+#cobranza-diaria .cobranza-client-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.55rem;
+    margin-top: 0.2rem;
+}
+
+#cobranza-diaria .cobranza-client-meta > small {
+    margin: 0 !important;
+    line-height: 1.35;
+}
+
+#cobranza-diaria .cobranza-note-indicator {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    min-height: 24px;
+    color: var(--text-color-light);
+    text-decoration: none;
+}
+
+.insurance-kpi-card {
+    min-height: 112px;
+}
+
+.insurance-kpi-card .card-body {
+    padding: 0.9rem 3.25rem 0.9rem 1rem;
+}
+
+.insurance-kpi-card .card-body > .d-flex {
+    min-height: 76px;
+    gap: 0.6rem;
+    align-items: center;
+}
+
+.insurance-kpi-card h3 {
+    font-size: clamp(1rem, 1.7vw, 1.5rem);
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.insurance-kpi-icon {
+    font-size: 2rem;
+    opacity: 0.14;
+}
+
+body.dark-mode .insurance-kpi-card {
+    background-color: #161618;
+    border-top-color: #2d2d32;
+    border-right-color: #2d2d32;
+    border-bottom-color: #2d2d32;
+}
+
+@media (max-width: 1023.98px) {
+    .insurance-kpi-card .card-body {
+        padding-right: 2.8rem;
+    }
+
+    .insurance-kpi-card .card-body > .d-flex {
+        min-height: 72px;
+    }
+
+    #graficasDashboardSeguros canvas {
+        min-height: 260px;
+    }
+}
