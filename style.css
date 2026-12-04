@@ -4397,7 +4397,7 @@ body {
         text-align: right;
     }
 
-    #cobranza-diaria .table-responsive > table td[data-label="Vencimiento"] > div:first-child {
+    #cobranza-diaria .table-responsive > table td[data-label="Vencimiento"] > .cobranza-due-content > div:first-child {
         white-space: nowrap;
     }
 
@@ -4621,5 +4621,1071 @@ body {
         width: 100%;
         min-width: 0;
         max-width: 100%;
+    }
+}
+
+/* P1 responsive breakpoints: tablet 640-1024px, mobile below 640px. */
+html,
+body {
+    max-width: 100%;
+    overflow-x: hidden;
+}
+
+.poliza-mobile-receipts,
+.poliza-options-label,
+.cobranza-mobile-action-label,
+.cobranza-recibos-button,
+.cobranza-mobile-meta,
+.poliza-mobile-premium {
+    display: none;
+}
+
+.recibos-swal-popup .recibo-mobile-grace {
+    display: none;
+}
+
+@media (min-width: 1025px) {
+    #dashboard-estandar.grid-container {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
+    .recibos-swal-popup {
+        width: 1140px !important;
+        max-width: 96vw !important;
+    }
+}
+
+@media (min-width: 640px) and (max-width: 1024px) {
+    #dashboard-estandar.grid-container {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    #tarjetas-seguros > .row > [class*="col-"],
+    #dashboard-seuros .row > [class*="col-"] {
+        flex: 0 0 50%;
+        max-width: 50%;
+    }
+
+    #graficasDashboardSeguros > .row > .col-md-6 {
+        flex: 0 0 100%;
+        max-width: 100%;
+    }
+
+    #graficasDashboardSeguros .card-body {
+        display: flex;
+        height: 320px;
+        min-height: 300px;
+        flex-direction: column;
+    }
+
+    #graficasDashboardSeguros canvas {
+        width: 100% !important;
+        min-height: 260px;
+        flex: 1 1 auto;
+    }
+
+    .chart-container-responsive {
+        width: 100%;
+        height: 300px;
+        min-height: 260px;
+    }
+}
+
+@media (max-width: 1023.98px) {
+    #polizas .table-responsive,
+    #cobranza-diaria .table-responsive {
+        width: 100%;
+        max-width: 100%;
+        overflow-x: hidden !important;
+        border: 0;
+        box-sizing: border-box !important;
+    }
+
+    #tablaPolizas,
+    #tablaPolizas thead,
+    #tablaPolizas tbody,
+    #tablaPolizas tr,
+    #tablaPolizas th,
+    #tablaPolizas td,
+    #cobranza-diaria table,
+    #cobranza-diaria thead,
+    #cobranza-diaria tbody,
+    #cobranza-diaria tr,
+    #cobranza-diaria th,
+    #cobranza-diaria td {
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        box-sizing: border-box !important;
+    }
+
+    #tablaPolizas,
+    #cobranza-diaria .table-responsive > table {
+        display: block;
+        table-layout: auto;
+    }
+
+    #tablaPolizas thead,
+    #cobranza-diaria .table-responsive > table thead {
+        display: none;
+    }
+
+    #tablaPolizas tbody,
+    #cobranza-diaria .table-responsive > table tbody {
+        display: grid;
+        width: 100%;
+        gap: 0.75rem;
+    }
+
+    #tablaPolizas tbody tr[data-policy-id] {
+        display: grid;
+        width: 100%;
+        min-width: 0;
+        grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+        grid-template-areas:
+            "client client"
+            "status status"
+            "advisor advisor"
+            "insurer insurer"
+            "expiry expiry"
+            "next next"
+            "actions actions";
+        margin: 0;
+        padding: 14px;
+        border: 1px solid var(--border-color);
+        border-radius: 12px;
+        background: var(--card-background);
+        box-shadow: var(--shadow-sm);
+    }
+
+    #tablaPolizas tbody tr[data-policy-id] > td {
+        display: flex;
+        width: auto;
+        min-width: 0;
+        max-width: 100%;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.55rem 0;
+        border: 0;
+        border-bottom: 1px solid var(--border-color);
+        overflow-wrap: break-word;
+        word-break: normal !important;
+        text-align: right;
+        white-space: normal;
+    }
+
+    #tablaPolizas tbody tr[data-policy-id] > td:not(:first-child):not(:last-child),
+    #cobranza-diaria tbody td:not(:first-child):not(:last-child) {
+        display: flex !important;
+        justify-content: space-between !important;
+        align-items: center !important;
+        gap: 12px;
+        width: 100% !important;
+    }
+
+    #tablaPolizas tbody tr[data-policy-id] > td:not(:first-child):not(:last-child)::before,
+    #cobranza-diaria tbody td:not(:first-child):not(:last-child)::before {
+        flex: 0 0 auto;
+        flex-shrink: 0;
+        text-align: left;
+    }
+
+    #tablaPolizas tbody tr[data-policy-id] > td:not(:first-child):not(:last-child) > *,
+    #cobranza-diaria tbody td:not(:first-child):not(:last-child) > * {
+        min-width: 0;
+        text-align: right;
+        word-break: normal !important;
+        overflow-wrap: break-word;
+    }
+
+    #tablaPolizas tbody tr[data-policy-id] > td:last-child,
+    #cobranza-diaria tbody tr.cobranza-card-row > td:last-child {
+        display: flex !important;
+        flex-wrap: wrap;
+        align-items: stretch;
+        justify-content: flex-start !important;
+        gap: 8px;
+        width: 100% !important;
+    }
+
+    #tablaPolizas tbody tr[data-policy-id] > td::before {
+        content: attr(data-label);
+        flex: 0 0 auto;
+        color: var(--text-color-light);
+        font-size: 0.78rem;
+        font-weight: 600;
+        text-align: left;
+    }
+
+    #tablaPolizas tbody tr[data-policy-id] > .col-cliente {
+        display: block;
+        grid-area: client;
+        padding: 0 0.5rem 0.7rem 0;
+        text-align: left;
+    }
+
+    #tablaPolizas tbody td:first-child,
+    #cobranza-diaria tbody td:first-child {
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: stretch !important;
+        gap: 6px;
+        width: 100% !important;
+        min-width: 0 !important;
+        overflow-wrap: break-word !important;
+        word-break: normal !important;
+        white-space: normal;
+    }
+
+    #tablaPolizas tbody td:first-child::before,
+    #cobranza-diaria tbody td:first-child::before {
+        content: none !important;
+    }
+
+    #tablaPolizas tbody td:first-child div,
+    #tablaPolizas tbody td:first-child span,
+    #tablaPolizas tbody td:first-child small,
+    #tablaPolizas tbody td:first-child strong,
+    #cobranza-diaria tbody td:first-child div,
+    #cobranza-diaria tbody td:first-child span,
+    #cobranza-diaria tbody td:first-child small,
+    #cobranza-diaria tbody td:first-child strong {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        flex: 0 0 auto;
+        white-space: normal;
+        word-break: normal !important;
+        overflow-wrap: break-word;
+    }
+
+    #tablaPolizas tbody td:first-child > div,
+    #cobranza-diaria tbody td:first-child > div {
+        display: flex;
+        flex-direction: column !important;
+        align-items: flex-start !important;
+        width: 100% !important;
+        word-break: normal !important;
+        overflow-wrap: break-word;
+        white-space: normal;
+    }
+
+    #tablaPolizas tbody td:first-child .poliza-cliente-nombre,
+    #cobranza-diaria tbody td:first-child > .fw-bold {
+        width: 100%;
+        font-size: 0.95rem;
+        font-weight: 700;
+        line-height: 1.3;
+    }
+
+    #tablaPolizas tbody td:first-child .poliza-cliente-detalles,
+    #tablaPolizas tbody td:first-child .poliza-cliente-serie,
+    #cobranza-diaria tbody td:first-child > small {
+        width: 100%;
+        font-size: 0.8rem;
+        color: #a1a1aa;
+        line-height: 1.35;
+    }
+
+    #tablaPolizas tbody td:first-child .poliza-cliente-detalles,
+    #tablaPolizas tbody td:first-child .poliza-cliente-serie {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+    }
+
+    #tablaPolizas tbody td:first-child .badge,
+    #cobranza-diaria tbody td:first-child .badge,
+    #tablaPolizas tbody tr[data-policy-id] > .col-estado .badge,
+    #cobranza-diaria .cobranza-card-status .badge {
+        width: auto;
+        white-space: nowrap;
+    }
+
+    #tablaPolizas tbody tr[data-policy-id] > .col-cliente::before,
+    #tablaPolizas tbody tr[data-policy-id] > .col-estado::before,
+    #tablaPolizas tbody tr[data-policy-id] > .col-acciones::before {
+        display: none;
+    }
+
+    #tablaPolizas tbody tr[data-policy-id] > .col-asesor { grid-area: advisor; }
+    #tablaPolizas tbody tr[data-policy-id] > .col-aseguradora { grid-area: insurer; }
+    #tablaPolizas tbody tr[data-policy-id] > .col-vencimiento { grid-area: expiry; }
+    #tablaPolizas tbody tr[data-policy-id] > .col-proximo-pago { grid-area: next; }
+
+    #tablaPolizas tbody tr[data-policy-id] > .col-estado {
+        display: flex;
+        grid-area: status;
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        width: 100% !important;
+        padding: 0.55rem 0 0.7rem;
+        white-space: normal;
+    }
+
+    #tablaPolizas .poliza-mobile-premium {
+        display: inline-block;
+        width: auto;
+        margin-bottom: 0;
+        color: var(--text-color-dark);
+        font-size: 0.9rem;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+    }
+
+    #tablaPolizas tbody tr[data-policy-id] > .col-estado > div {
+        display: flex;
+        width: auto;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 6px;
+        min-width: 0;
+    }
+
+    #tablaPolizas .poliza-cliente-detalles,
+    #tablaPolizas .poliza-cliente-serie {
+        display: block;
+        width: 100%;
+        max-width: 100%;
+        overflow: visible;
+        text-align: left;
+        white-space: normal;
+        word-break: normal !important;
+        overflow-wrap: break-word;
+    }
+
+    #tablaPolizas tbody tr[data-policy-id] > .col-acciones {
+        grid-area: actions;
+        padding: 0.7rem 0 0;
+        border-bottom: 0;
+        text-align: left;
+    }
+
+    #tablaPolizas .polizas-action-buttons {
+        display: flex !important;
+        width: 100% !important;
+        min-width: 0;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    #tablaPolizas .polizas-action-buttons .poliza-renew-button {
+        min-height: 40px;
+        flex: 1 1 100%;
+    }
+
+    #tablaPolizas .poliza-mobile-receipts {
+        display: inline-flex;
+        flex: 1 1 0;
+        min-width: 0;
+        min-height: 40px;
+        align-items: center;
+        justify-content: center;
+        gap: 0.4rem;
+        white-space: normal;
+    }
+
+    #tablaPolizas .polizas-action-buttons .btn {
+        flex: 1 1 0;
+        min-width: 0;
+        min-height: 40px;
+    }
+
+    #tablaPolizas .polizas-action-buttons > .dropdown {
+        flex: 1 1 0;
+        min-width: 0;
+    }
+
+    #tablaPolizas .poliza-actions-toggle {
+        display: inline-flex;
+        width: 100%;
+        min-height: 40px;
+        align-items: center;
+        justify-content: center;
+        gap: 0.4rem;
+        padding: 0.35rem 0.6rem;
+    }
+
+    #tablaPolizas .poliza-options-label { display: inline; }
+
+    #tablaPolizas tbody > tr:not([data-policy-id]) {
+        display: block;
+        width: 100%;
+        margin: 0;
+        padding: 0.75rem;
+        border: 1px solid var(--border-color);
+        border-radius: 12px;
+        background: var(--card-background);
+    }
+
+    #tablaPolizas tbody > tr:not([data-policy-id]) > td {
+        display: block;
+        width: 100%;
+        min-width: 0;
+        border: 0;
+    }
+
+    #tablaPolizas tbody > tr:not([data-policy-id]) > td::before {
+        content: attr(data-label);
+        display: inline-block;
+        margin-right: 0.5rem;
+        color: var(--text-color-light);
+        font-size: 0.78rem;
+        font-weight: 600;
+    }
+
+    #tablaPolizas tbody > tr:not([data-policy-id]) > td.empty-state-cell {
+        display: block;
+        width: 100%;
+        border: 0;
+        text-align: center;
+    }
+
+    #tablaPolizas tbody > tr:not([data-policy-id]) > td.empty-state-cell::before { content: none; }
+
+    #cobranza-diaria .table-responsive > table tbody > tr:not(.cobranza-card-row) {
+        display: block;
+        width: 100%;
+        margin: 0;
+        padding: 0.75rem;
+        border: 1px solid var(--border-color);
+        border-radius: 12px;
+        background: var(--card-background);
+    }
+
+    #cobranza-diaria .table-responsive > table tbody > tr:not(.cobranza-card-row) > td {
+        display: block;
+        width: 100%;
+        min-width: 0;
+        border: 0;
+    }
+
+    #cobranza-diaria .table-responsive > table tbody > tr:not(.cobranza-card-row) > td::before {
+        content: attr(data-label);
+        margin-right: 0.5rem;
+        color: var(--text-color-light);
+        font-size: 0.78rem;
+        font-weight: 600;
+    }
+
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row {
+        display: grid;
+        width: 100%;
+        min-width: 0;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            "client client"
+            "amount status"
+            "type type"
+            "due due"
+            "days days"
+            "actions actions";
+        margin: 0;
+        padding: 14px;
+        border: 1px solid var(--border-color);
+        border-radius: 12px;
+        background: var(--card-background);
+        box-shadow: var(--shadow-sm);
+    }
+
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > td {
+        display: flex;
+        width: auto;
+        min-width: 0;
+        max-width: 100%;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.55rem 0;
+        border: 0;
+        border-bottom: 1px solid var(--border-color);
+        overflow-wrap: anywhere;
+        text-align: right;
+        white-space: normal !important;
+    }
+
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > td::before {
+        content: attr(data-label);
+        flex: 0 0 auto;
+        max-width: 45%;
+        color: var(--text-color-light);
+        font-size: 0.78rem;
+        font-weight: 600;
+        text-align: left;
+        white-space: normal;
+    }
+
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > .cobranza-card-client {
+        grid-area: client;
+        padding: 0 0.5rem 0.7rem 0;
+        overflow-wrap: break-word;
+        word-break: normal !important;
+        text-align: left;
+    }
+
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > .cobranza-card-client::before,
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > .cobranza-card-amount::before,
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > .cobranza-card-status::before,
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > .cobranza-card-actions::before {
+        display: none;
+    }
+
+    #cobranza-diaria .cobranza-desktop-policy,
+    #cobranza-diaria .cobranza-desktop-receipt {
+        display: none !important;
+    }
+
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > .cobranza-card-type {
+        display: flex !important;
+        flex-wrap: wrap;
+        align-items: flex-start !important;
+        justify-content: space-between !important;
+        gap: 12px;
+        width: 100% !important;
+        text-align: left;
+    }
+
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > .cobranza-card-due,
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > .cobranza-card-days {
+        display: flex !important;
+        align-items: flex-start !important;
+        justify-content: space-between !important;
+        gap: 12px;
+        width: 100% !important;
+    }
+
+    #cobranza-diaria .cobranza-mobile-meta {
+        display: grid;
+        flex: 1 1 100%;
+        gap: 0.25rem;
+        margin-bottom: 0.5rem;
+        text-align: left;
+        overflow-wrap: anywhere;
+    }
+
+    #cobranza-diaria .cobranza-card-type::before {
+        display: block;
+        flex: 0 0 auto;
+        max-width: 45%;
+        margin: 0;
+    }
+
+    #cobranza-diaria .cobranza-card-type .tipo-poliza-texto {
+        white-space: nowrap;
+    }
+
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > .cobranza-card-amount {
+        grid-area: amount;
+        display: flex !important;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+        padding: 4px 0 0;
+        border: 0;
+        font-size: 1rem;
+        white-space: nowrap !important;
+    }
+
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > .cobranza-card-status {
+        grid-area: status;
+        display: flex !important;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+        padding: 4px 0 0;
+        border: 0;
+    }
+
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > .cobranza-card-type { grid-area: type; }
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > .cobranza-card-due { grid-area: due; }
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > .cobranza-card-days { grid-area: days; }
+
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > .cobranza-card-actions {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        grid-area: actions;
+        width: 100% !important;
+        padding: 10px 0 0;
+        border: 0;
+        text-align: left;
+    }
+
+    #cobranza-diaria .cobranza-actions-group {
+        display: grid !important;
+        grid-column: 1 / -1;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        width: 100% !important;
+        max-width: none;
+        min-width: 0;
+        margin: 0;
+    }
+
+    #cobranza-diaria .cobranza-actions-group > .d-flex { display: contents !important; }
+
+    #cobranza-diaria .cobranza-actions-group .cobranza-icon-button,
+    #cobranza-diaria .cobranza-recibos-button {
+        display: inline-flex !important;
+        flex-direction: row !important;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        width: 100% !important;
+        min-width: 0;
+        min-height: 38px;
+        padding: 6px 10px;
+        font-size: 0.82rem;
+        white-space: nowrap !important;
+        word-break: normal !important;
+    }
+
+    #cobranza-diaria .cobranza-actions-group .btn {
+        display: inline-flex !important;
+        flex-direction: row !important;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        width: 100% !important;
+        min-width: 0;
+        min-height: 38px;
+        margin: 0 !important;
+        padding: 6px 10px;
+        font-size: 0.82rem;
+        white-space: nowrap !important;
+        word-break: normal !important;
+    }
+
+    #cobranza-diaria .cobranza-actions-group .btn-pagar-cobranza {
+        grid-column: 1 / -1;
+    }
+
+    #cobranza-diaria .cobranza-recibos-button { display: inline-flex; }
+    #cobranza-diaria .cobranza-mobile-action-label { display: inline; }
+
+    #cobranza-diaria td[data-label="Vencimiento"] .cobranza-due-content {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 2px;
+        min-width: 0;
+        text-align: right;
+    }
+
+    #cobranza-diaria td[data-label="Vencimiento"] .cobranza-due-content > div:first-child {
+        white-space: nowrap;
+    }
+
+    #cobranza-diaria #paginacionCobranza { flex-wrap: wrap; gap: 0.5rem; }
+
+    #tablaPolizas tbody tr[data-policy-id],
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row {
+        border-color: var(--border-color);
+    }
+
+    body.dark-mode #tablaPolizas tbody tr[data-policy-id],
+    body.dark-mode #tablaPolizas tbody > tr:not([data-policy-id]),
+    body.dark-mode #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row {
+        border-color: #2d2d32;
+        background: #161618;
+        color: #f4f4f5;
+    }
+
+    body.dark-mode #tablaPolizas tbody tr[data-policy-id] > td,
+    body.dark-mode #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row > td {
+        border-color: #2d2d32;
+    }
+
+    body.dark-mode #tablaPolizas .polizas-action-buttons .poliza-mobile-receipts,
+    body.dark-mode #tablaPolizas .poliza-actions-toggle,
+    body.dark-mode #cobranza-diaria .cobranza-actions-group .cobranza-icon-button,
+    body.dark-mode #cobranza-diaria .cobranza-recibos-button {
+        border-color: #2d2d32;
+        background-color: #1e1e22;
+        color: #f4f4f5;
+    }
+}
+
+@media (max-width: 1024px) {
+    body:not(.dark-mode) #cobranza-diaria .cobranza-filter-card {
+        border-color: var(--border-color);
+        background: var(--card-background);
+        color: var(--text-color-dark);
+    }
+
+    body:not(.dark-mode) #cobranza-diaria .cobranza-urgency-tabs [data-filtro-dias],
+    body:not(.dark-mode) #cobranza-diaria .cobranza-page-size,
+    body:not(.dark-mode) #cobranza-diaria .cobranza-filter-field .form-control,
+    body:not(.dark-mode) #cobranza-diaria .cobranza-filter-field .form-select,
+    body:not(.dark-mode) #cobranza-diaria .cobranza-advanced-toggle,
+    body:not(.dark-mode) #cobranza-diaria .cobranza-clear-filters {
+        border-color: var(--border-color) !important;
+        background-color: var(--input-bg) !important;
+        color: var(--text-color-dark) !important;
+    }
+
+    body:not(.dark-mode) #cobranza-diaria .cobranza-filter-field .form-label,
+    body:not(.dark-mode) #cobranza-diaria .cobranza-page-size-label,
+    body:not(.dark-mode) #cobranza-diaria .cobranza-filter-field .form-control::placeholder {
+        color: var(--text-color-light);
+    }
+
+    .recibos-swal-popup {
+        width: 96vw !important;
+        max-width: 96vw !important;
+    }
+
+    .recibos-swal-popup .swal2-html-container {
+        max-height: calc(100dvh - 11rem);
+        overflow-x: hidden;
+        overflow-y: auto;
+    }
+
+    .recibos-swal-popup .recibos-summary {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.25rem;
+    }
+
+    .recibos-swal-popup .recibos-summary-item {
+        min-width: 0;
+        border-right: 0;
+        border-bottom: 1px solid var(--border-color);
+    }
+
+    .recibos-swal-popup .recibos-summary-item:nth-last-child(-n + 2) { border-bottom: 0; }
+    .recibos-swal-popup .recibos-table-scroll { max-height: none; overflow: visible; }
+    .recibos-swal-popup .table-responsive { overflow: visible; }
+    .recibos-swal-popup #tablaRecibos { display: block; width: 100%; min-width: 0; }
+    .recibos-swal-popup #tablaRecibos thead { display: none; }
+    .recibos-swal-popup #tablaRecibos tbody { display: grid; width: 100%; gap: 0.7rem; }
+
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row {
+        display: grid;
+        width: 100%;
+        min-width: 0;
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+        grid-template-areas:
+            "number period status"
+            "amount amount amount"
+            "due due paid"
+            "actions actions actions";
+        margin: 0;
+        padding: 0.75rem;
+        border: 1px solid var(--border-color);
+        border-radius: 12px;
+        background: var(--card-background);
+        box-shadow: var(--shadow-sm);
+    }
+
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > td {
+        display: block;
+        width: auto;
+        min-width: 0;
+        padding: 0.4rem;
+        border: 0;
+        overflow-wrap: anywhere;
+        white-space: normal !important;
+    }
+
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-number-cell { grid-area: number; }
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-number-cell::before {
+        content: "Recibo ";
+        color: var(--text-color-light);
+        font-size: 0.78rem;
+    }
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-period-cell {
+        grid-area: period;
+        align-self: center;
+        color: var(--text-color-light);
+        font-size: 0.8rem;
+        text-align: center;
+    }
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-period-cell::before { content: "Periodo "; }
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-status-cell {
+        grid-area: status;
+        justify-self: end;
+        text-align: right;
+    }
+
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-amount-cell {
+        grid-area: amount;
+        padding: 0.5rem 0.25rem;
+        border-top: 1px solid var(--border-color);
+        border-bottom: 1px solid var(--border-color);
+        font-size: 1.25rem;
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-amount-cell::before { content: none; }
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row .recibo-payment-comment { max-width: 100%; }
+
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-due-cell,
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-paid-cell {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: baseline;
+        gap: 0.2rem 0.5rem;
+        font-size: 0.82rem;
+    }
+
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-due-cell { grid-area: due; }
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-paid-cell { grid-area: paid; }
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-due-cell::before { content: "Vence"; }
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-paid-cell::before { content: "Pagado"; }
+    .recibos-swal-popup .recibo-mobile-grace {
+        display: block;
+        grid-column: 2;
+        color: var(--text-color-light);
+        font-size: 0.75rem;
+        white-space: normal;
+    }
+
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-actions-cell {
+        grid-area: actions;
+        padding: 0.5rem 0.25rem 0.1rem;
+        border-top: 1px solid var(--border-color);
+    }
+
+    .recibos-swal-popup .recibo-actions {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0.5rem;
+        white-space: normal;
+    }
+
+    .recibos-swal-popup .recibo-pay-button,
+    .recibos-swal-popup .recibo-revert-button,
+    .recibos-swal-popup .recibo-detail-toggle {
+        width: 100%;
+        min-height: 42px;
+        order: 2;
+    }
+
+    .recibos-swal-popup .recibo-detail-toggle { order: 1; }
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-detail-row[hidden] { display: none !important; }
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-detail-row {
+        display: block;
+        width: 100%;
+        margin: -0.35rem 0 0;
+        padding: 0;
+        border: 1px solid var(--border-color);
+        border-radius: 12px;
+        background: var(--card-background);
+    }
+
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-detail-row > td {
+        display: block;
+        width: 100%;
+        padding: 0.85rem;
+        border: 0;
+        white-space: normal;
+    }
+
+    .recibos-swal-popup .recibo-detail-content { grid-template-columns: minmax(0, 1fr); }
+    .recibos-swal-popup .recibo-detail-content > * { min-width: 0; overflow-wrap: anywhere; }
+    .recibos-swal-popup .recibo-detail-note,
+    .recibos-swal-popup .recibo-detail-documents { grid-column: 1; }
+
+    body.dark-mode .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row,
+    body.dark-mode .recibos-swal-popup #tablaRecibos tbody tr.recibo-detail-row {
+        border-color: #2d2d32;
+        background: #161618;
+        color: #f4f4f5;
+    }
+
+    body.dark-mode .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-amount-cell,
+    body.dark-mode .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-actions-cell {
+        border-color: #2d2d32;
+    }
+
+    body.dark-mode #dashboard .card,
+    body.dark-mode #polizas .card,
+    body.dark-mode #cobranza-diaria .card,
+    body.dark-mode #graficasDashboardSeguros .card,
+    body.dark-mode #tarjetas-seguros .card,
+    body.dark-mode #tarjetas-cobranza-seguros .card {
+        border-color: #2d2d32;
+        background: #161618;
+        color: #f4f4f5;
+    }
+}
+
+@media (max-width: 639.98px) {
+    #cobranza-diaria .cobranza-filter-card .cobranza-urgency-tabs {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+        width: 100%;
+        overflow: visible;
+    }
+
+    #cobranza-diaria .cobranza-filter-card .cobranza-urgency-tabs [data-filtro-dias] {
+        width: 100%;
+        min-width: 0;
+        justify-content: center;
+        text-align: center;
+        padding: 7px 6px;
+        font-size: 0.76rem;
+        white-space: nowrap;
+    }
+
+    #dashboard-estandar.grid-container {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    #tarjetas-seguros > .row > [class*="col-"],
+    #dashboard-seuros .row > [class*="col-"] {
+        flex: 0 0 100%;
+        max-width: 100%;
+    }
+
+    #filtrosDashboardVentas {
+        width: 100%;
+        align-items: stretch !important;
+        flex-direction: column;
+    }
+
+    #filtrosDashboardVentas .form-select {
+        width: 100% !important;
+        max-width: 100%;
+        min-height: 42px;
+        padding-right: 2.25rem;
+    }
+
+    #filtrosPolizasUI > [class*="col-"],
+    #polizas .card-body > .row.g-2:not(#filtrosPolizasUI) > [class*="col-"] {
+        flex: 0 0 100%;
+        width: 100%;
+        max-width: 100%;
+    }
+
+    #filtrosPolizasUI input,
+    #filtrosPolizasUI select,
+    #polizas .card-body > .row.g-2:not(#filtrosPolizasUI) input,
+    #polizas .card-body > .row.g-2:not(#filtrosPolizasUI) select {
+        width: 100%;
+        min-height: 42px;
+        padding-right: 2.25rem;
+    }
+
+    input,
+    select,
+    textarea {
+        font-size: 16px !important;
+    }
+
+    #graficasDashboardSeguros > .row > .col-md-6,
+    #graficasDashboardSeguros > .row > .col-12 {
+        flex: 0 0 100%;
+        max-width: 100%;
+    }
+
+    #graficasDashboardSeguros .card-body {
+        height: 300px;
+        min-height: 280px;
+    }
+
+    #graficasDashboardSeguros canvas {
+        width: 100% !important;
+        min-height: 260px;
+        flex: 1 1 auto;
+    }
+
+    .chart-container-responsive {
+        width: 100%;
+        height: 280px;
+        min-height: 260px;
+    }
+
+    #tablaPolizas tbody tr[data-policy-id],
+    #cobranza-diaria .table-responsive > table tbody tr.cobranza-card-row {
+        padding: 12px;
+    }
+
+    #tablaPolizas .polizas-action-buttons {
+        gap: 8px;
+    }
+
+    #cobranza-diaria .cobranza-actions-group {
+        gap: 8px;
+    }
+
+    #cobranza-diaria .cobranza-actions-group .cobranza-icon-button,
+    #cobranza-diaria .cobranza-recibos-button {
+        flex-basis: calc(50% - 4px);
+    }
+
+    .recibos-swal-popup .recibos-summary-item {
+        padding: 0.25rem;
+        font-size: 0.72rem;
+    }
+
+    .recibos-swal-popup .recibos-summary-item strong {
+        font-size: 0.9rem;
+        overflow-wrap: anywhere;
+    }
+
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row {
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+        padding: 0.65rem;
+    }
+
+    .recibos-swal-popup #tablaRecibos tbody tr.recibo-card-row > .recibo-amount-cell {
+        font-size: 1.3rem;
+    }
+}
+
+@media (min-width: 1024px) {
+    #cobranza-diaria .cobranza-mobile-action-label,
+    #cobranza-diaria .cobranza-recibos-button > span {
+        display: none !important;
+    }
+
+    #cobranza-diaria .table-responsive > table tbody td:last-child > .cobranza-actions-group {
+        display: inline-flex !important;
+        flex-wrap: nowrap !important;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 3px;
+        width: auto !important;
+        max-width: none;
+        margin: 0;
+        padding: 0;
+        white-space: nowrap;
+    }
+
+    #cobranza-diaria .table-responsive > table tbody td:last-child .cobranza-actions-group > .d-flex {
+        display: inline-flex !important;
+        flex-wrap: nowrap !important;
+        align-items: center;
+        gap: 3px !important;
+        width: auto;
+        margin: 0;
+        padding: 0;
+        white-space: nowrap;
+    }
+
+    #cobranza-diaria .table-responsive > table tbody td:last-child .cobranza-actions-group .btn:not([data-cobranza-whatsapp-confirm]) {
+        display: inline-flex !important;
+        flex: 0 0 26px;
+        align-items: center;
+        justify-content: center;
+        width: 26px !important;
+        height: 26px;
+        min-width: 26px;
+        min-height: 26px;
+        margin: 0;
+        padding: 0;
+        font-size: 0.8rem;
+        border-radius: 6px;
     }
 }
