@@ -6914,6 +6914,8 @@ Fecha de firma: {{FECHA}}`;
                 
                 // showApp carga config + logo; evitar fetch duplicado antes del login
                 await showApp(payload);
+                inicializarSocketWhatsapp();
+                cargarEstadoWhatsApp();
                 
                 // PASO 4: Inicializar chat después del login
                 if (window.chatInit && typeof window.chatInit.autoInit === 'function') {
@@ -12133,13 +12135,54 @@ Fecha de firma: {{FECHA}}`;
                 const reciboIndex = Number(recordatorioBtn.getAttribute('data-recibo-index'));
                 const canal = recordatorioBtn.getAttribute('data-cobranza-log-channel');
                 const tipoCobranza = recordatorioBtn.getAttribute('data-recibo-tipo') || 'recibo';
-                if (polizaId && Number.isSafeInteger(reciboIndex) && reciboIndex >= 0) {
+                if (!window.whatsappEstado?.connected && polizaId && Number.isSafeInteger(reciboIndex) && reciboIndex >= 0) {
                     guardarEventoWhatsAppCobranza(polizaId, reciboIndex, canal, tipoCobranza)
                         .catch(error => {
                             console.error('[Cobranza] No se pudo registrar el recordatorio:', error);
                             showToast('WhatsApp se abrió, pero no se pudo registrar su apertura en el historial.', 'warning');
                         });
                 }
+            }
+
+            const whatsappDirectBtn = e.target.closest('[data-whatsapp-direct]');
+            if (whatsappDirectBtn && window.whatsappEstado?.connected) {
+                e.preventDefault();
+                const polizaId = whatsappDirectBtn.dataset.polizaId;
+                const reciboIndex = Number(whatsappDirectBtn.dataset.reciboIndex);
+                const tipoCobranza = whatsappDirectBtn.dataset.reciboTipo || 'recibo';
+                try {
+                    const texto = decodeURIComponent(whatsappDirectBtn.dataset.whatsappTexto || '');
+                    const nombreContacto = decodeURIComponent(whatsappDirectBtn.dataset.whatsappNombre || '');
+                    const resultado = await window.enviarRecordatorioWhatsAppDirecto({
+                        telefono: whatsappDirectBtn.dataset.whatsappTelefono,
+                        texto,
+                        nombreContacto,
+                        polizaId
+                    });
+                    if (resultado.sent) {
+                        if (Number.isSafeInteger(reciboIndex) && reciboIndex >= 0) {
+                            try {
+                                await guardarEventoWhatsAppCobranza(polizaId, reciboIndex, 'confirmada', tipoCobranza);
+                            } catch (error) {
+                                console.error('[Cobranza] El mensaje se envió, pero no se actualizó su historial:', error);
+                                showToast('El mensaje se envió, pero no se pudo actualizar el historial de cobranza.', 'warning');
+                            }
+                        }
+                        showToast('Recordatorio enviado desde el Centro WhatsApp.', 'success');
+                    } else {
+                        if (Number.isSafeInteger(reciboIndex) && reciboIndex >= 0) {
+                            guardarEventoWhatsAppCobranza(polizaId, reciboIndex, 'whatsapp', tipoCobranza)
+                                .catch(error => console.error('[Cobranza] No se pudo registrar el respaldo wa.me:', error));
+                        }
+                        if (resultado.error) {
+                            showToast('WhatsApp directo no respondió. Se abrió el respaldo wa.me.', 'warning');
+                        }
+                    }
+                } catch (error) {
+                    console.error('[Cobranza] No se pudo enviar el recordatorio directo:', error);
+                    showToast(error.message || 'No se pudo enviar el recordatorio.', 'error');
+                }
+                return;
             }
 
             const confirmarWhatsAppBtn = e.target.closest('[data-cobranza-whatsapp-confirm]');
@@ -12821,12 +12864,13 @@ Fecha de firma: {{FECHA}}`;
                 const atributosHistorial = reciboIndexWhatsApp !== ''
                     ? ' data-cobranza-log-channel="whatsapp" data-poliza-id="' + polizaIdAttr + '" data-recibo-index="' + reciboIndexWhatsApp + '" data-recibo-tipo="' + escapeHTML(reciboTipo) + '"'
                     : '';
+                const atributosEnvioDirecto = ' data-whatsapp-direct data-whatsapp-telefono="' + escapeHTML(telefonoLimpio) + '" data-whatsapp-texto="' + escapeHTML(mensajeWhatsApp) + '" data-whatsapp-nombre="' + escapeHTML(encodeURIComponent(p.cliente || 'Asegurado')) + '" data-poliza-id="' + polizaIdAttr + '"';
                 const whatsappButton = esCargoAutomatico
                     ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Cargo automático: no se envían recordatorios" aria-label="Recordatorio no disponible para cargo automático"><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>'
                     : polizaNoCobrable
                         ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Póliza cancelada o renovada" aria-label="Recordatorio no disponible para esta póliza"><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>'
                     : telefonoValido
-                        ? '<a href="' + whatsappUrl + '" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-success cobranza-icon-button" title="WhatsApp" aria-label="WhatsApp"' + atributosHistorial + '><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></a>'
+                        ? '<a href="' + whatsappUrl + '" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-success cobranza-icon-button" title="WhatsApp" aria-label="WhatsApp"' + atributosHistorial + atributosEnvioDirecto + '><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></a>'
                         : '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="' + escapeHTML(telefonoLimpio ? 'WhatsApp: formato de teléfono inválido (requiere 10 dígitos)' : 'WhatsApp: sin teléfono registrado') + '" aria-label="WhatsApp no disponible"><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>';
                 const whatsappPendiente = reciboPendiente?.whatsappPendienteConfirmacion === true;
                 const botonConfirmarWhatsApp = whatsappPendiente && !polizaNoCobrable
@@ -19524,6 +19568,317 @@ Fecha de firma: {{FECHA}}`;
             await Swal.fire('Error', error.message || 'No se pudo abrir el pago desde Cobranza Diaria.', 'error');
         }
     }
+
+    let whatsappSocketToken = null;
+    let whatsappConversaciones = [];
+    let whatsappTelefonoActivo = null;
+    let whatsappUnreadTotal = 0;
+
+    function escaparHtmlWhatsApp(value) {
+        return String(value ?? '').replace(/[&<>"']/g, character => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+        })[character]);
+    }
+
+    function actualizarBadgeWhatsApp(total) {
+        whatsappUnreadTotal = Math.max(0, Number(total) || 0);
+        const badge = document.getElementById('whatsapp-header-unread');
+        if (!badge) return;
+        badge.textContent = whatsappUnreadTotal > 99 ? '99+' : String(whatsappUnreadTotal);
+        badge.classList.toggle('d-none', whatsappUnreadTotal === 0);
+    }
+
+    function aplicarEstadoWhatsApp(data = {}) {
+        window.whatsappEstado = {
+            ...(window.whatsappEstado || {}),
+            ...data,
+            connected: Boolean(data.connected)
+        };
+        const dot = document.getElementById('whatsapp-header-status');
+        const label = document.getElementById('whatsapp-modal-status');
+        const qrPanel = document.getElementById('whatsapp-qr-panel');
+        const inboxPanel = document.getElementById('whatsapp-inbox-panel');
+        const unlinkButton = document.getElementById('whatsapp-unlink-button');
+        if (!dot || !label || !qrPanel || !inboxPanel) return;
+
+        dot.classList.toggle('is-connected', window.whatsappEstado.connected);
+        dot.classList.toggle('is-disconnected', !window.whatsappEstado.connected);
+        dot.setAttribute('aria-label', window.whatsappEstado.connected ? 'WhatsApp conectado' : 'WhatsApp desconectado');
+        label.textContent = window.whatsappEstado.connected
+            ? 'Conectado'
+            : (data.status === 'connecting' ? 'Conectando...' : data.status === 'qr' ? 'Escanea el QR' : 'Desconectado');
+        qrPanel.classList.toggle('d-none', window.whatsappEstado.connected);
+        inboxPanel.classList.toggle('d-none', !window.whatsappEstado.connected);
+        unlinkButton?.classList.toggle('d-none', !window.whatsappEstado.connected);
+        if (data.qr) mostrarQrWhatsApp(data.qr);
+        else if (!window.whatsappEstado.connected) {
+            document.getElementById('whatsapp-qr-image')?.classList.add('d-none');
+            const placeholder = document.getElementById('whatsapp-qr-placeholder');
+            placeholder?.classList.remove('d-none');
+            if (placeholder) placeholder.textContent = data.status === 'connecting' ? 'Conectando...' : 'Esperando código QR...';
+        }
+        cargarConversacionesWhatsApp();
+    }
+
+    function mostrarQrWhatsApp(qr) {
+        const image = document.getElementById('whatsapp-qr-image');
+        const placeholder = document.getElementById('whatsapp-qr-placeholder');
+        if (!image || !placeholder || !qr) return;
+        image.src = qr;
+        image.classList.remove('d-none');
+        placeholder.classList.add('d-none');
+    }
+
+    function renderizarConversacionesWhatsApp() {
+        const list = document.getElementById('whatsapp-conversation-list');
+        const search = document.getElementById('whatsapp-conversation-search');
+        if (!list) return;
+        const query = String(search?.value || '').trim().toLowerCase();
+        const filtradas = whatsappConversaciones.filter(conversacion =>
+            `${conversacion.nombreContacto || ''} ${conversacion.telefono || ''} ${conversacion.ultimoMensaje || ''}`
+                .toLowerCase().includes(query)
+        );
+        if (!filtradas.length) {
+            list.innerHTML = '<div class="p-3 small text-muted">No hay conversaciones para mostrar.</div>';
+            return;
+        }
+        list.innerHTML = filtradas.map(conversacion => {
+            const telefono = escaparHtmlWhatsApp(conversacion.telefono);
+            const nombre = escaparHtmlWhatsApp(conversacion.nombreContacto || conversacion.telefono);
+            const preview = escaparHtmlWhatsApp(conversacion.ultimoMensaje || '');
+            const unread = Number(conversacion.noLeidos) || 0;
+            return `<button type="button" class="whatsapp-conversation-item${String(conversacion.telefono) === String(whatsappTelefonoActivo) ? ' is-active' : ''}" data-whatsapp-conversation="${telefono}">
+                <span class="whatsapp-conversation-copy"><span class="d-block fw-semibold text-truncate">${nombre}</span><span class="whatsapp-conversation-preview">${preview}</span></span>
+                ${unread ? `<span class="whatsapp-conversation-unread">${unread > 99 ? '99+' : unread}</span>` : ''}
+            </button>`;
+        }).join('');
+    }
+
+    async function cargarConversacionesWhatsApp() {
+        if (!localStorage.getItem('token') || typeof window.fetchAPI !== 'function') return;
+        try {
+            const respuesta = await window.fetchAPI('/api/whatsapp/conversaciones', { silent: true });
+            whatsappConversaciones = respuesta.conversaciones || [];
+            actualizarBadgeWhatsApp(whatsappConversaciones.reduce((total, item) => total + (Number(item.noLeidos) || 0), 0));
+            renderizarConversacionesWhatsApp();
+        } catch (error) {
+            console.error('[WhatsApp] No se pudieron cargar las conversaciones:', error);
+        }
+    }
+
+    async function cargarMensajesWhatsApp(telefono) {
+        if (!telefono || !localStorage.getItem('token') || typeof window.fetchAPI !== 'function') return;
+        const respuesta = await window.fetchAPI(`/api/whatsapp/mensajes/${encodeURIComponent(telefono)}`, { silent: true });
+        const list = document.getElementById('whatsapp-message-list');
+        if (!list) return;
+        list.innerHTML = (respuesta.mensajes || []).map(mensaje => {
+            const hora = mensaje.createdAt
+                ? new Date(mensaje.createdAt).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' })
+                : '';
+            return `<div class="whatsapp-message-bubble${mensaje.direccion === 'saliente' ? ' is-outgoing' : ''}">
+                ${escaparHtmlWhatsApp(mensaje.texto)}
+                <span class="whatsapp-message-time">${escaparHtmlWhatsApp(hora)}</span>
+            </div>`;
+        }).join('');
+        list.scrollTop = list.scrollHeight;
+        await cargarConversacionesWhatsApp();
+    }
+
+    async function seleccionarConversacionWhatsApp(telefono) {
+        const conversacion = whatsappConversaciones.find(item => String(item.telefono) === String(telefono));
+        whatsappTelefonoActivo = telefono;
+        const container = document.getElementById('whatsapp-inbox-panel');
+        const empty = document.getElementById('whatsapp-chat-empty');
+        const content = document.getElementById('whatsapp-chat-content');
+        document.getElementById('whatsapp-chat-name').textContent = conversacion?.nombreContacto || telefono;
+        document.getElementById('whatsapp-chat-phone').textContent = telefono;
+        empty?.classList.add('d-none');
+        content?.classList.remove('d-none');
+        container?.classList.add('whatsapp-mobile-chat-active');
+        renderizarConversacionesWhatsApp();
+        try {
+            await cargarMensajesWhatsApp(telefono);
+        } catch (error) {
+            console.error('[WhatsApp] No se pudo cargar el historial:', error);
+            showToast('No se pudo cargar el historial de esta conversación.', 'error');
+        }
+    }
+
+    async function cargarEstadoWhatsApp() {
+        if (!localStorage.getItem('token') || typeof window.fetchAPI !== 'function') return;
+        try {
+            const respuesta = await window.fetchAPI('/api/whatsapp/estado', { silent: true });
+            aplicarEstadoWhatsApp(respuesta);
+        } catch (error) {
+            console.error('[WhatsApp] No se pudo consultar el estado:', error);
+            aplicarEstadoWhatsApp({ status: 'disconnected', connected: false });
+        }
+    }
+
+    function inicializarSocketWhatsapp() {
+        const token = localStorage.getItem('token');
+        if (!token || typeof window.io !== 'function') return;
+        if (window.whatsappSocket && whatsappSocketToken === token) return;
+        window.whatsappSocket?.disconnect();
+        whatsappSocketToken = token;
+        const socket = window.io(`${window.API_URL || window.location.origin}/chat`, {
+            auth: { token },
+            transports: ['websocket', 'polling'],
+            reconnection: true
+        });
+        window.whatsappSocket = socket;
+        socket.on('whatsapp:status', aplicarEstadoWhatsApp);
+        socket.on('whatsapp:qr', payload => mostrarQrWhatsApp(payload?.qr));
+        socket.on('whatsapp:mensaje', mensaje => {
+            const telefono = String(mensaje.telefono || '');
+            if (telefono === String(whatsappTelefonoActivo)) {
+                cargarMensajesWhatsApp(telefono).catch(error => console.error('[WhatsApp] Error actualizando chat:', error));
+            } else if (document.getElementById('modalCentroWhatsapp')?.classList.contains('show')) {
+                cargarConversacionesWhatsApp();
+            } else if (mensaje.direccion === 'entrante') {
+                actualizarBadgeWhatsApp(whatsappUnreadTotal + 1);
+            }
+        });
+        socket.on('connect_error', error => {
+            console.warn('[WhatsApp] Socket autenticado no disponible:', error.message);
+        });
+    }
+
+    window.enviarRecordatorioWhatsAppDirecto = async function({ telefono, texto, nombreContacto, polizaId } = {}) {
+        const digits = String(telefono || '').replace(/\D/g, '');
+        const waTelefono = digits.length === 10 ? `52${digits}` : digits;
+        const waUrl = `https://wa.me/${waTelefono}?text=${encodeURIComponent(String(texto || ''))}`;
+        if (!window.whatsappEstado?.connected) {
+            window.open(waUrl, '_blank', 'noopener,noreferrer');
+            return { sent: false, fallback: true };
+        }
+
+        const fallbackWindow = window.open('about:blank', '_blank');
+        try {
+            const respuesta = await window.fetchAPI('/api/whatsapp/enviar', {
+                method: 'POST',
+                body: JSON.stringify({ telefono, texto, nombreContacto, polizaId }),
+                skipOfflineQueue: true,
+                silent: true
+            });
+            if (!respuesta?.success) throw new Error(respuesta?.error || 'No se pudo enviar el mensaje directo.');
+            fallbackWindow?.close();
+            return { sent: true, mensaje: respuesta.mensaje };
+        } catch (error) {
+            if (/WhatsApp no está conectado/i.test(error.message || '')) {
+                aplicarEstadoWhatsApp({ status: 'disconnected', connected: false, qr: null });
+            }
+            if (fallbackWindow) {
+                fallbackWindow.opener = null;
+                fallbackWindow.location.href = waUrl;
+            } else {
+                window.open(waUrl, '_blank', 'noopener,noreferrer');
+            }
+            return { sent: false, fallback: true, error };
+        }
+    };
+
+    function inicializarCentroWhatsapp() {
+        const modal = document.getElementById('modalCentroWhatsapp');
+        if (!modal) return;
+        inicializarSocketWhatsapp();
+        modal.addEventListener('show.bs.modal', () => {
+            inicializarSocketWhatsapp();
+            cargarEstadoWhatsApp();
+        });
+        document.getElementById('whatsapp-conversation-search')?.addEventListener('input', renderizarConversacionesWhatsApp);
+        document.getElementById('whatsapp-conversation-list')?.addEventListener('click', event => {
+            const item = event.target.closest('[data-whatsapp-conversation]');
+            if (item) seleccionarConversacionWhatsApp(item.dataset.whatsappConversation);
+        });
+        document.getElementById('whatsapp-chat-back')?.addEventListener('click', () => {
+            document.getElementById('whatsapp-inbox-panel')?.classList.remove('whatsapp-mobile-chat-active');
+        });
+        document.getElementById('whatsapp-send-form')?.addEventListener('submit', async event => {
+            event.preventDefault();
+            const input = document.getElementById('whatsapp-message-input');
+            const texto = input.value.trim();
+            if (!texto || !whatsappTelefonoActivo) return;
+            const button = event.currentTarget.querySelector('button[type="submit"]');
+            button.disabled = true;
+            try {
+                await window.fetchAPI('/api/whatsapp/enviar', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        telefono: whatsappTelefonoActivo,
+                        texto,
+                        nombreContacto: document.getElementById('whatsapp-chat-name').textContent
+                    }),
+                    skipOfflineQueue: true,
+                    silent: true
+                });
+                input.value = '';
+                await cargarMensajesWhatsApp(whatsappTelefonoActivo);
+            } catch (error) {
+                showToast(error.message || 'No se pudo enviar el mensaje.', 'error');
+            } finally {
+                button.disabled = false;
+                input.focus();
+            }
+        });
+        document.getElementById('whatsapp-reconnect-button')?.addEventListener('click', async () => {
+            try {
+                await window.fetchAPI('/api/whatsapp/reconectar', {
+                    method: 'POST',
+                    body: '{}',
+                    skipOfflineQueue: true,
+                    silent: true
+                });
+                aplicarEstadoWhatsApp({ status: 'connecting', connected: false });
+            } catch (error) {
+                showToast(error.message || 'No se pudo iniciar WhatsApp.', 'error');
+            }
+        });
+        document.getElementById('whatsapp-regenerate-qr')?.addEventListener('click', async () => {
+            try {
+                await window.fetchAPI('/api/whatsapp/reconectar', {
+                    method: 'POST',
+                    body: JSON.stringify({ regenerar: true }),
+                    skipOfflineQueue: true,
+                    silent: true
+                });
+                document.getElementById('whatsapp-qr-image')?.classList.add('d-none');
+                document.getElementById('whatsapp-qr-placeholder')?.classList.remove('d-none');
+                document.getElementById('whatsapp-qr-placeholder').textContent = 'Generando un nuevo código QR...';
+            } catch (error) {
+                showToast(error.message || 'No se pudo regenerar el QR.', 'error');
+            }
+        });
+        document.getElementById('whatsapp-unlink-button')?.addEventListener('click', async () => {
+            const confirmado = await Swal.fire({
+                title: '¿Desvincular WhatsApp?',
+                text: 'Será necesario escanear un nuevo código QR para volver a conectar.',
+                icon: 'warning',
+                showCancelButton: true,
+                confirmButtonText: 'Desvincular',
+                cancelButtonText: 'Cancelar'
+            });
+            if (!confirmado.isConfirmed) return;
+            try {
+                await window.fetchAPI('/api/whatsapp/desvincular', {
+                    method: 'POST',
+                    body: '{}',
+                    skipOfflineQueue: true,
+                    silent: true
+                });
+                aplicarEstadoWhatsApp({ status: 'connecting', connected: false, qr: null });
+            } catch (error) {
+                showToast(error.message || 'No se pudo desvincular WhatsApp.', 'error');
+            }
+        });
+        cargarEstadoWhatsApp();
+    }
+
+    inicializarCentroWhatsapp();
 
 }); // Cierre del DOMContentLoaded principal
 }

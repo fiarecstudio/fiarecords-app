@@ -178,6 +178,7 @@ app.use('/api/drive', require('./routes/drive')); // Subida de archivos a Google
 app.use('/api/chat', require('./routes/chat')); // FASE 2: Sistema de Chat
 app.use('/api/bandeja-entrada', require('./routes/bandejaEntrada'));
 app.use('/api/polizas', require('./routes/polizas')); // Módulo de Seguros
+app.use('/api/whatsapp', require('./middleware/auth'), require('./routes/whatsappRoutes'));
 app.use('/api/plantillas', require('./routes/plantillas')); // Plantillas de correo por empresa
 app.use('/api/clientes', require('./routes/clientes')); // Módulo de Seguros - CRM
 app.use('/api/cobranza-temp', require('./routes/cobranza-temp')); // Ruta temporal para envio manual
@@ -247,7 +248,10 @@ mongoose.connect(process.env.MONGO_URI, mongooseOptions)
     });
     
     // --- INICIALIZAR SOCKET.IO ---
-    initializeSocket(server);
+    const io = initializeSocket(server);
+    require('./services/whatsappService').inicializarWhatsApp(io).catch(error => {
+      console.error('[WhatsApp] Error al inicializar el servicio:', error.message);
+    });
     // -----------------------------
   })
   .catch((err) => {

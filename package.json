@@ -12,6 +12,7 @@
   "description": "",
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
+    "@whiskeysockets/baileys": "^7.0.2",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
     "dotenv": "^17.2.3",
@@ -31,6 +32,8 @@
     "nodemailer": "^8.0.1",
     "pdf-parse": "^2.4.5",
     "pdfkit": "^0.19.1",
+    "pino": "^10.4.0",
+    "qrcode": "^1.5.4",
     "sanitize-html": "^2.18.0",
     "socket.io": "^4.8.1",
     "xlsx": "^0.18.5",
