@@ -5852,3 +5852,69 @@ body.dark-mode .insurance-kpi-card {
         min-height: 260px;
     }
 }
+
+.form-check-input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    background-color: #1e1e22;
+    border: 1.5px solid #52525b;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: contain;
+    cursor: pointer;
+    opacity: 1;
+}
+
+body:not(.dark-mode) .form-check-input[type="checkbox"] {
+    background-color: #ffffff;
+    border-color: #9ca3af;
+}
+
+.form-check-input[type="checkbox"]:checked {
+    background-color: #2563eb !important;
+    border-color: #2563eb !important;
+    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3e%3cpath fill='none' stroke='%23ffffff' stroke-linecap='round' stroke-linejoin='round' stroke-width='3' d='m6 10 3 3 6-6'/%3e%3c/svg%3e") !important;
+}
+
+.form-switch .form-check-input {
+    width: 2.4em;
+    height: 1.25em;
+    border-radius: 2em;
+    background-position: left center !important;
+    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3e%3ccircle r='3' fill='%23a1a1aa'/%3e%3c/svg%3e") !important;
+    transition: background-position 0.15s ease-in-out, background-color 0.15s ease-in-out;
+}
+
+.form-switch .form-check-input:checked {
+    background-color: #2563eb !important;
+    border-color: #2563eb !important;
+    background-position: right center !important;
+    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3e%3ccircle r='3' fill='%23ffffff'/%3e%3c/svg%3e") !important;
+}
+
+.poliza-preview-calendario-box {
+    width: 100% !important;
+    max-width: 100% !important;
+    flex: 0 0 100% !important;
+    grid-column: 1 / -1 !important;
+    box-sizing: border-box;
+}
+
+.poliza-preview-calendario-box table {
+    width: 100% !important;
+    table-layout: auto;
+    margin-top: 8px;
+}
+
+.poliza-preview-calendario-box th,
+.poliza-preview-calendario-box td {
+    white-space: nowrap !important;
+    word-break: normal !important;
+    padding: 8px 10px;
+    font-variant-numeric: tabular-nums;
+}
+
+.poliza-preview-calendario-estado {
+    display: inline-block;
+    white-space: nowrap !important;
+}

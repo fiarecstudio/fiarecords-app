@@ -10573,7 +10573,7 @@ Fecha de firma: {{FECHA}}`;
                         </label>
                     </div>
                     ` : ''}
-                    <div id="vistaPreviaRecibos" class="mt-3" hidden>
+                    <div id="vistaPreviaRecibos" class="mt-3 poliza-preview-calendario-box" hidden>
                         <h6 class="text-uppercase text-secondary small fw-bold">Vista previa del calendario</h6>
                         <p id="resumenVistaPreviaRecibos" class="small mb-2"></p>
                         <div class="table-responsive" style="max-height: 240px; overflow-y: auto;">
@@ -10697,13 +10697,17 @@ Fecha de firma: {{FECHA}}`;
                                 data-monto-primer-recibo value="${escapeHTML(Number(recibo.montoRecibo || 0).toFixed(2))}"
                                 aria-label="Monto del primer recibo">`
                             : formatCurrency(recibo.montoRecibo, moneda);
+                        const estadoPagado = ['pagado', 'pagado_completo'].includes(
+                            String(recibo.estadoRecibo || '').toLowerCase()
+                        );
+                        const estadoHTML = `<span class="badge ${estadoPagado ? 'bg-success' : 'bg-warning text-dark'} poliza-preview-calendario-estado">${estadoPagado ? 'Pagado' : 'Pendiente'}</span>`;
                         return `<tr>
                             <td>${escapeHTML(recibo.numeroRecibo)}</td>
                             <td>${escapeHTML(recibo.periodoCobertura)}</td>
                             <td class="currency-value">${montoHTML}</td>
                             <td class="currency-value">${formatCurrency(recibo.montoPagoNeto, moneda)}</td>
                             <td class="date-value">${new Date(recibo.fechaVencimientoRecibo).toLocaleDateString('es-MX')}</td>
-                            <td>${escapeHTML(recibo.estadoRecibo)}</td>
+                            <td>${estadoHTML}</td>
                         </tr>`;
                     }).join('');
                     document.getElementById('resumenVistaPreviaRecibos').textContent =
