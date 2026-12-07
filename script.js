@@ -19675,7 +19675,8 @@ Fecha de firma: {{FECHA}}`;
         const respuesta = await window.fetchAPI(`/api/whatsapp/mensajes/${encodeURIComponent(telefono)}`, { silent: true });
         const list = document.getElementById('whatsapp-message-list');
         if (!list) return;
-        list.innerHTML = (respuesta.mensajes || []).map(mensaje => {
+        const mensajes = respuesta.mensajes || [];
+        list.innerHTML = mensajes.length ? mensajes.map(mensaje => {
             const hora = mensaje.createdAt
                 ? new Date(mensaje.createdAt).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' })
                 : '';
@@ -19683,7 +19684,7 @@ Fecha de firma: {{FECHA}}`;
                 ${escaparHtmlWhatsApp(mensaje.texto)}
                 <span class="whatsapp-message-time">${escaparHtmlWhatsApp(hora)}</span>
             </div>`;
-        }).join('');
+        }).join('') : '<div class="small text-muted text-center">Aún no hay mensajes. Escribe el primero.</div>';
         list.scrollTop = list.scrollHeight;
         await cargarConversacionesWhatsApp();
     }
@@ -19699,11 +19700,13 @@ Fecha de firma: {{FECHA}}`;
         empty?.classList.add('d-none');
         content?.classList.remove('d-none');
         container?.classList.add('whatsapp-mobile-chat-active');
+        document.getElementById('whatsapp-message-list').innerHTML = '';
         renderizarConversacionesWhatsApp();
         try {
             await cargarMensajesWhatsApp(telefono);
         } catch (error) {
             console.error('[WhatsApp] No se pudo cargar el historial:', error);
+            document.getElementById('whatsapp-message-list').textContent = 'No se pudo cargar el historial de esta conversación.';
             showToast('No se pudo cargar el historial de esta conversación.', 'error');
         }
     }
@@ -19737,7 +19740,7 @@ Fecha de firma: {{FECHA}}`;
             const telefono = String(mensaje.telefono || '');
             if (telefono === String(whatsappTelefonoActivo)) {
                 cargarMensajesWhatsApp(telefono).catch(error => console.error('[WhatsApp] Error actualizando chat:', error));
-            } else if (document.getElementById('modalCentroWhatsapp')?.classList.contains('show')) {
+            } else if (document.getElementById('modalCentroWhatsapp')?.classList.contains('is-open')) {
                 cargarConversacionesWhatsApp();
             } else if (mensaje.direccion === 'entrante') {
                 actualizarBadgeWhatsApp(whatsappUnreadTotal + 1);
@@ -19783,14 +19786,71 @@ Fecha de firma: {{FECHA}}`;
     };
 
     function inicializarCentroWhatsapp() {
-        const modal = document.getElementById('modalCentroWhatsapp');
-        if (!modal) return;
+        const modalEl = document.getElementById('modalCentroWhatsapp');
+        if (!modalEl) return;
+        if (modalEl.parentElement !== document.body) document.body.appendChild(modalEl);
         inicializarSocketWhatsapp();
-        modal.addEventListener('show.bs.modal', () => {
-            inicializarSocketWhatsapp();
-            cargarEstadoWhatsApp();
+
+        function cerrarCentroWhatsapp() {
+            modalEl.classList.remove('is-open');
+            modalEl.setAttribute('aria-hidden', 'true');
+        }
+
+        document.addEventListener('click', event => {
+            const trigger = event.target.closest('#btn-abrir-centro-whatsapp');
+            if (trigger) {
+                event.preventDefault();
+                modalEl.classList.add('is-open');
+                modalEl.setAttribute('aria-hidden', 'false');
+                inicializarSocketWhatsapp();
+                cargarEstadoWhatsApp();
+                cargarConversacionesWhatsApp();
+                return;
+            }
+
+            if (!modalEl.classList.contains('is-open')) return;
+            const closeButton = event.target.closest('#btn-cerrar-centro-whatsapp');
+            if (closeButton && modalEl.contains(closeButton)) {
+                event.preventDefault();
+                cerrarCentroWhatsapp();
+            } else if (event.target === modalEl && !event.target.closest('.wa-custom-dialog')) {
+                cerrarCentroWhatsapp();
+            }
+        });
+
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && modalEl.classList.contains('is-open')) {
+                event.preventDefault();
+                cerrarCentroWhatsapp();
+            }
         });
         document.getElementById('whatsapp-conversation-search')?.addEventListener('input', renderizarConversacionesWhatsApp);
+        document.getElementById('whatsapp-new-chat-button')?.addEventListener('click', async () => {
+            const result = await Swal.fire({
+                target: modalEl,
+                title: 'Nuevo chat',
+                text: 'Ingresa un teléfono de 10 dígitos.',
+                input: 'tel',
+                inputLabel: 'Teléfono',
+                inputPlaceholder: 'Ej. 5512345678',
+                inputAttributes: {
+                    maxlength: '10',
+                    inputmode: 'numeric',
+                    autocomplete: 'tel'
+                },
+                inputValidator: value => /^\d{10}$/.test(String(value || '').replace(/\D/g, ''))
+                    ? undefined
+                    : 'Ingresa un teléfono válido de 10 dígitos.',
+                showCancelButton: true,
+                confirmButtonText: 'Abrir chat',
+                cancelButtonText: 'Cancelar'
+            });
+            if (!result.isConfirmed) return;
+            const telefono = String(result.value || '').replace(/\D/g, '');
+            if (!/^\d{10}$/.test(telefono)) return;
+            await seleccionarConversacionWhatsApp(telefono);
+            document.getElementById('whatsapp-message-input')?.focus();
+        });
         document.getElementById('whatsapp-conversation-list')?.addEventListener('click', event => {
             const item = event.target.closest('[data-whatsapp-conversation]');
             if (item) seleccionarConversacionWhatsApp(item.dataset.whatsappConversation);
