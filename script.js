@@ -138,7 +138,7 @@ document.addEventListener('click', () => {
     }
 }, { once: true, capture: true }); // 'capture: true' lo ejecuta antes, 'once: true' lo destruye para siempre
 
-document.addEventListener('DOMContentLoaded', () => {
+const inicializarAplicacion = () => {
     // ==================================================================
     // 0. GUARDIA DE IDENTIDAD VISUAL (PRIMERO - ANTI-FLICKER)
     // ==================================================================
@@ -19586,7 +19586,7 @@ Fecha de firma: {{FECHA}}`;
 
     function actualizarBadgeWhatsApp(total) {
         whatsappUnreadTotal = Math.max(0, Number(total) || 0);
-        const badge = document.getElementById('whatsapp-header-unread');
+        const badge = document.getElementById('wa-unread-badge');
         if (!badge) return;
         badge.textContent = whatsappUnreadTotal > 99 ? '99+' : String(whatsappUnreadTotal);
         badge.classList.toggle('d-none', whatsappUnreadTotal === 0);
@@ -19598,7 +19598,7 @@ Fecha de firma: {{FECHA}}`;
             ...data,
             connected: Boolean(data.connected)
         };
-        const dot = document.getElementById('whatsapp-header-status');
+        const dot = document.getElementById('wa-status-dot');
         const label = document.getElementById('whatsapp-modal-status');
         const qrPanel = document.getElementById('whatsapp-qr-panel');
         const inboxPanel = document.getElementById('whatsapp-inbox-panel');
@@ -19816,7 +19816,7 @@ Fecha de firma: {{FECHA}}`;
             } else if (event.target === modalEl && !event.target.closest('.wa-custom-dialog')) {
                 cerrarCentroWhatsapp();
             }
-        });
+        }, true);
 
         document.addEventListener('keydown', event => {
             if (event.key === 'Escape' && modalEl.classList.contains('is-open')) {
@@ -19940,5 +19940,11 @@ Fecha de firma: {{FECHA}}`;
 
     inicializarCentroWhatsapp();
 
-}); // Cierre del DOMContentLoaded principal
+};
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', inicializarAplicacion, { once: true });
+} else {
+    inicializarAplicacion();
+}
 }
