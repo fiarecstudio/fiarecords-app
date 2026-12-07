@@ -19858,7 +19858,56 @@ Fecha de firma: {{FECHA}}`;
         document.getElementById('whatsapp-chat-back')?.addEventListener('click', () => {
             document.getElementById('whatsapp-inbox-panel')?.classList.remove('whatsapp-mobile-chat-active');
         });
-        document.getElementById('whatsapp-send-form')?.addEventListener('submit', async event => {
+        const formularioEnviar = document.getElementById('wa-form-enviar');
+        const botonAdjuntar = document.getElementById('wa-btn-adjuntar');
+        const inputArchivo = document.getElementById('wa-input-archivo');
+        botonAdjuntar?.addEventListener('click', () => inputArchivo?.click());
+        inputArchivo?.addEventListener('change', async event => {
+            const archivo = event.target.files?.[0];
+            if (!archivo) return;
+            if (!whatsappTelefonoActivo) {
+                showToast('Selecciona o crea un chat antes de adjuntar un archivo.', 'error');
+                event.target.value = '';
+                return;
+            }
+
+            const telefono = String(whatsappTelefonoActivo);
+            const input = document.getElementById('whatsapp-message-input');
+            const caption = input?.value.trim() || '';
+            const botonEnviar = formularioEnviar?.querySelector('button[type="submit"]');
+            if (botonAdjuntar) botonAdjuntar.disabled = true;
+            if (botonEnviar) botonEnviar.disabled = true;
+            try {
+                const formData = new FormData();
+                formData.append('archivo', archivo);
+                formData.append('telefono', telefono);
+                formData.append('caption', caption);
+                formData.append('nombreContacto', document.getElementById('whatsapp-chat-name')?.textContent || '');
+                const respuesta = await window.fetchAPI('/api/whatsapp/enviar-archivo', {
+                    method: 'POST',
+                    body: formData,
+                    isFormData: true,
+                    skipOfflineQueue: true,
+                    silent: true
+                });
+                if (!respuesta?.success) {
+                    throw new Error(respuesta?.error || 'No se pudo enviar el archivo.');
+                }
+                if (String(whatsappTelefonoActivo) === telefono && input) {
+                    input.value = '';
+                    await cargarMensajesWhatsApp(telefono);
+                } else {
+                    await cargarConversacionesWhatsApp();
+                }
+            } catch (error) {
+                showToast(error.message || 'No se pudo enviar el archivo.', 'error');
+            } finally {
+                event.target.value = '';
+                if (botonAdjuntar) botonAdjuntar.disabled = false;
+                if (botonEnviar) botonEnviar.disabled = false;
+            }
+        });
+        formularioEnviar?.addEventListener('submit', async event => {
             event.preventDefault();
             const input = document.getElementById('whatsapp-message-input');
             const texto = input.value.trim();

@@ -4,7 +4,7 @@ const qrcode = require('qrcode');
 const WhatsappAuth = require('../models/WhatsappAuth');
 const WhatsappMensaje = require('../models/WhatsappMensaje');
 
-let io = null;
+let ioRef = null;
 let socket = null;
 let conexionActivaId = 0;
 let conexionPromiseId = null;
@@ -16,14 +16,18 @@ let connectionPromise = null;
 let reconnectTimer = null;
 let suppressReconnect = false;
 let loteActivo = false;
+const nombresContactosWhatsApp = new Map();
+const mensajesEnCurso = new Map();
 
-function emitir(evento, data) {
-    if (io) io.of('/chat').emit(evento, data);
+function emitirSocketWA(evento, payload) {
+    if (!ioRef) return;
+    ioRef.emit(evento, payload);
+    ioRef.of('/chat').emit(evento, payload);
 }
 
 function actualizarEstado(status, connected = false, extra = {}) {
     estado = { ...estado, status, connected, ...extra };
-    emitir('whatsapp:status', {
+    emitirSocketWA('whatsapp:status', {
         status: estado.status,
         connected: estado.connected,
         qrAvailable: Boolean(estado.qr)
@@ -41,9 +45,135 @@ function normalizarTelefono(value) {
 function jidATelefono(jid) {
     if (typeof jid !== 'string' || !jid.endsWith('@s.whatsapp.net')) return null;
     try {
-        return normalizarTelefono(jid.split('@')[0]);
+        return normalizarTelefono(jid.split('@')[0].split(':')[0]);
     } catch (error) {
         return null;
+    }
+}
+
+function telefonoContacto(value) {
+    const telefonoJid = jidATelefono(value);
+    if (telefonoJid || typeof value !== 'string' || value.includes('@')) return telefonoJid;
+    try {
+        return normalizarTelefono(value);
+    } catch (error) {
+        return null;
+    }
+}
+
+async function resolverTelefonoMensaje(message, socketWA) {
+    const key = message.key || {};
+    const remoteJid = String(key.remoteJid || '');
+    if (remoteJid === 'status@broadcast' || remoteJid.endsWith('@g.us')) return null;
+
+    if (remoteJid.endsWith('@lid')) {
+        for (const alternateJid of [key.remoteJidAlt, key.participantAlt]) {
+            const telefono = jidATelefono(alternateJid);
+            if (telefono) return { telefono, jid: alternateJid };
+        }
+
+        try {
+            const mappedJid = await socketWA.signalRepository?.lidMapping?.getPNForLID?.(remoteJid);
+            const telefono = jidATelefono(mappedJid);
+            if (telefono) return { telefono, jid: mappedJid };
+        } catch (error) {
+            console.warn('[WhatsApp] No se pudo resolver el teléfono para el LID:', error.message);
+        }
+        return null;
+    }
+
+    const telefono = jidATelefono(remoteJid);
+    return telefono ? { telefono, jid: remoteJid } : null;
+}
+
+function fechaMensajeWhatsApp(message) {
+    const timestamp = message.messageTimestamp;
+    if (timestamp instanceof Date) return timestamp;
+    const segundos = typeof timestamp?.toNumber === 'function' ? timestamp.toNumber() : Number(timestamp);
+    return Number.isFinite(segundos) && segundos > 0
+        ? new Date(segundos * 1000)
+        : new Date();
+}
+
+async function prepararMensajeWhatsApp(message, socketWA) {
+    const key = message.key || {};
+    const contacto = await resolverTelefonoMensaje(message, socketWA);
+    const texto = obtenerTexto(message).trim();
+    const messageId = String(key.id || '');
+    if (!contacto || !texto || !messageId) return null;
+
+    const fromMe = key.fromMe === true;
+    return {
+        telefono: contacto.telefono,
+        jid: contacto.jid,
+        nombreContacto: String(
+            message.pushName || nombresContactosWhatsApp.get(contacto.telefono) || ''
+        ).trim(),
+        direccion: fromMe ? 'saliente' : 'entrante',
+        texto,
+        messageId,
+        estadoEnvio: fromMe ? 'enviado' : 'recibido',
+        leido: fromMe,
+        createdAt: fechaMensajeWhatsApp(message)
+    };
+}
+
+async function guardarMensajeWhatsApp(registro) {
+    const pendiente = mensajesEnCurso.get(registro.messageId);
+    if (pendiente) return pendiente;
+
+    const escritura = WhatsappMensaje.findOneAndUpdate(
+        { messageId: registro.messageId },
+        { $setOnInsert: registro },
+        { new: true, upsert: true, setDefaultsOnInsert: true }
+    ).lean().exec();
+    mensajesEnCurso.set(registro.messageId, escritura);
+    try {
+        return await escritura;
+    } finally {
+        if (mensajesEnCurso.get(registro.messageId) === escritura) {
+            mensajesEnCurso.delete(registro.messageId);
+        }
+    }
+}
+
+async function limitarMensajesWhatsApp(telefono) {
+    const antiguos = await WhatsappMensaje.find({ telefono })
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(15)
+        .select('_id')
+        .lean();
+    if (antiguos.length) {
+        await WhatsappMensaje.deleteMany({ _id: { $in: antiguos.map(mensaje => mensaje._id) } });
+    }
+}
+
+async function actualizarContactosWhatsApp(contacts, socketWA, miConexionId) {
+    for (const contact of contacts || []) {
+        if (miConexionId !== conexionActivaId || socket !== socketWA) return;
+
+        const candidates = [contact.id, contact.jid, contact.phoneNumber, contact.pn];
+        let telefono = candidates.map(telefonoContacto).find(Boolean);
+        if (!telefono) {
+            const lidJid = candidates.find(jid => typeof jid === 'string' && jid.endsWith('@lid'));
+            if (lidJid) {
+                try {
+                    telefono = jidATelefono(
+                        await socketWA.signalRepository?.lidMapping?.getPNForLID?.(lidJid)
+                    );
+                } catch (error) {
+                    console.warn('[WhatsApp] No se pudo resolver el teléfono del contacto LID:', error.message);
+                }
+            }
+        }
+        const nombre = String(
+            contact.name || contact.notify || contact.verifiedName || contact.shortName || ''
+        ).trim();
+        if (miConexionId !== conexionActivaId || socket !== socketWA) return;
+        if (!telefono || !nombre) continue;
+
+        nombresContactosWhatsApp.set(telefono, nombre);
+        await WhatsappMensaje.updateMany({ telefono }, { $set: { nombreContacto: nombre } });
     }
 }
 
@@ -155,12 +285,19 @@ function programarReconexion(delayMs = 1500) {
 
 function obtenerTexto(message) {
     const payload = message.message || {};
-    return payload.conversation
+    const texto = payload.conversation
         || payload.extendedTextMessage?.text
         || payload.imageMessage?.caption
+        || payload.audioMessage?.caption
         || payload.videoMessage?.caption
         || payload.documentMessage?.caption
         || '';
+    if (String(texto).trim()) return String(texto).trim();
+    if (payload.imageMessage) return '[Imagen recibida]';
+    if (payload.audioMessage) return '[Audio recibido]';
+    if (payload.documentMessage) return '[Documento recibido]';
+    if (payload.videoMessage) return '[Video recibido]';
+    return '';
 }
 
 async function conectarSocket(miConexionId) {
@@ -227,7 +364,7 @@ async function conectarSocket(miConexionId) {
                     const qr = await qrcode.toDataURL(update.qr);
                     if (miConexionId !== conexionActivaId || socket !== nuevoSocket) return;
                     actualizarEstado('qr', false, { qr });
-                    emitir('whatsapp:qr', { qr });
+                    emitirSocketWA('whatsapp:qr', { qr });
                 } catch (error) {
                     if (miConexionId !== conexionActivaId || socket !== nuevoSocket) return;
                     console.error('[WhatsApp] No se pudo generar el QR:', error.message);
@@ -290,31 +427,65 @@ async function conectarSocket(miConexionId) {
         nuevoSocket.ev.on('messages.upsert', async ({ messages, type }) => {
             if (miConexionId !== conexionActivaId || socket !== nuevoSocket) return;
             if (type !== 'notify') return;
+            const telefonos = new Set();
             for (const message of messages || []) {
                 if (miConexionId !== conexionActivaId || socket !== nuevoSocket) return;
-                const key = message.key || {};
-                const jid = key.remoteJid || '';
-                if (key.fromMe || jid === 'status@broadcast' || jid.endsWith('@g.us')) continue;
-                const telefono = jidATelefono(jid);
-                const texto = obtenerTexto(message);
-                if (!telefono || !texto.trim()) continue;
+                if (message.key?.fromMe) continue;
                 try {
-                    const guardado = await WhatsappMensaje.create({
-                        telefono,
-                        jid,
-                        nombreContacto: message.pushName || '',
-                        direccion: 'entrante',
-                        texto: texto.trim(),
-                        messageId: key.id || '',
-                        estadoEnvio: 'recibido',
-                        leido: false
-                    });
+                    const registro = await prepararMensajeWhatsApp(message, nuevoSocket);
                     if (miConexionId !== conexionActivaId || socket !== nuevoSocket) return;
-                    emitir('whatsapp:mensaje', guardado.toObject());
+                    if (!registro) continue;
+                    const guardado = await guardarMensajeWhatsApp(registro);
+                    if (miConexionId !== conexionActivaId || socket !== nuevoSocket) return;
+                    telefonos.add(guardado.telefono);
+                    emitirSocketWA('whatsapp:mensaje', guardado);
                 } catch (error) {
                     if (miConexionId !== conexionActivaId || socket !== nuevoSocket) return;
                     console.error('[WhatsApp] No se pudo guardar mensaje entrante:', error.message);
                 }
+            }
+            try {
+                for (const telefono of telefonos) {
+                    await limitarMensajesWhatsApp(telefono);
+                }
+            } catch (error) {
+                if (miConexionId !== conexionActivaId || socket !== nuevoSocket) return;
+                console.error('[WhatsApp] No se pudo limitar el historial reciente:', error.message);
+            }
+        });
+        nuevoSocket.ev.on('contacts.upsert', async contacts => {
+            if (miConexionId !== conexionActivaId || socket !== nuevoSocket) return;
+            try {
+                await actualizarContactosWhatsApp(contacts, nuevoSocket, miConexionId);
+            } catch (error) {
+                console.error('[WhatsApp] No se pudieron actualizar los contactos:', error.message);
+            }
+        });
+        nuevoSocket.ev.on('messaging-history.set', async ({ messages = [], contacts = [] } = {}) => {
+            if (miConexionId !== conexionActivaId || socket !== nuevoSocket) return;
+            try {
+                await actualizarContactosWhatsApp(contacts, nuevoSocket, miConexionId);
+                const porTelefono = new Map();
+                for (const message of messages) {
+                    if (miConexionId !== conexionActivaId || socket !== nuevoSocket) return;
+                    const registro = await prepararMensajeWhatsApp(message, nuevoSocket);
+                    if (miConexionId !== conexionActivaId || socket !== nuevoSocket) return;
+                    if (!registro) continue;
+                    if (!porTelefono.has(registro.telefono)) porTelefono.set(registro.telefono, []);
+                    porTelefono.get(registro.telefono).push(registro);
+                }
+                for (const [telefono, registros] of porTelefono) {
+                    registros.sort((a, b) => a.createdAt - b.createdAt);
+                    for (const registro of registros.slice(-15)) {
+                        if (miConexionId !== conexionActivaId || socket !== nuevoSocket) return;
+                        const guardado = await guardarMensajeWhatsApp(registro);
+                        emitirSocketWA('whatsapp:mensaje', guardado);
+                    }
+                    await limitarMensajesWhatsApp(telefono);
+                }
+            } catch (error) {
+                if (miConexionId !== conexionActivaId || socket !== nuevoSocket) return;
+                console.error('[WhatsApp] No se pudo importar el historial reciente:', error.message);
             }
         });
         return nuevoSocket;
@@ -338,7 +509,7 @@ async function inicializarWhatsApp(socketIo) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
     }
-    if (socketIo) io = socketIo;
+    if (socketIo) ioRef = socketIo;
     if (socket) {
         try {
             socket.ev.removeAllListeners();
@@ -425,7 +596,54 @@ async function enviarMensaje({ telefono, texto, nombreContacto = '', polizaId = 
         polizaId: polizaId && mongoose.Types.ObjectId.isValid(polizaId) ? polizaId : null
     });
     const data = guardado.toObject();
-    emitir('whatsapp:mensaje', data);
+    await limitarMensajesWhatsApp(numero);
+    emitirSocketWA('whatsapp:mensaje', data);
+    return data;
+}
+
+async function enviarArchivo({ telefono, buffer, mimetype, fileName, caption = '', nombreContacto = '' }) {
+    if (!estado.connected || !socket) throw new Error('WhatsApp no está conectado.');
+    if (!Buffer.isBuffer(buffer)) throw new Error('El archivo adjunto no es válido.');
+    const mime = String(mimetype || '').toLowerCase();
+    const esImagen = mime.startsWith('image/');
+    const esPdf = mime === 'application/pdf';
+    if (!esImagen && !esPdf) throw new Error('Solo se permiten imágenes o documentos PDF.');
+
+    const numero = normalizarTelefono(telefono);
+    const nombreArchivo = String(fileName || 'archivo')
+        .split(/[\\/]/)
+        .pop()
+        .replace(/[\u0000-\u001f]/g, '')
+        .slice(0, 200) || 'archivo';
+    const textoCaption = String(caption || '').trim().slice(0, 4000);
+    const marcador = `📎 ${nombreArchivo}`;
+    const socketActual = socket;
+    let jid = `521${numero}@s.whatsapp.net`;
+    if (typeof socketActual.onWhatsApp === 'function') {
+        const [destinatario] = await socketActual.onWhatsApp(jid);
+        if (!destinatario?.exists) throw new Error('El número no está registrado en WhatsApp.');
+        jid = destinatario.jid || jid;
+    }
+
+    const contenido = esImagen
+        ? { image: buffer, caption: textoCaption }
+        : { document: buffer, mimetype: mime, fileName: nombreArchivo, caption: textoCaption };
+    const resultado = await socketActual.sendMessage(jid, contenido);
+    const guardado = await guardarMensajeWhatsApp({
+        telefono: numero,
+        jid,
+        nombreContacto: String(nombreContacto || '').trim(),
+        direccion: 'saliente',
+        texto: textoCaption ? `${marcador}\n${textoCaption}` : marcador,
+        messageId: String(resultado?.key?.id || `local_${new mongoose.Types.ObjectId()}`),
+        estadoEnvio: 'enviado',
+        leido: true,
+        polizaId: null,
+        createdAt: new Date()
+    });
+    const data = guardado.toObject ? guardado.toObject() : guardado;
+    await limitarMensajesWhatsApp(numero);
+    emitirSocketWA('whatsapp:mensaje', data);
     return data;
 }
 
@@ -446,7 +664,7 @@ async function enviarLoteRecordatorios(listaDestinatarios) {
             } catch (error) {
                 resultados.push({ success: false, telefono: String(destinatario?.telefono || ''), error: error.message });
             }
-            emitir('whatsapp:lote-progreso', {
+            emitirSocketWA('whatsapp:lote-progreso', {
                 actual: index + 1,
                 total: listaDestinatarios.length,
                 resultado: resultados[resultados.length - 1]
@@ -470,6 +688,7 @@ module.exports = {
     reconectarWhatsApp,
     desvincularWhatsApp,
     enviarMensaje,
+    enviarArchivo,
     enviarLoteRecordatorios,
     normalizarTelefono,
     obtenerEstado

@@ -2987,8 +2987,10 @@
                 </div>
               </header>
               <div id="whatsapp-message-list" class="whatsapp-message-list" aria-live="polite"></div>
-              <form id="whatsapp-send-form" class="whatsapp-send-form">
+              <form id="wa-form-enviar" class="whatsapp-send-form">
                 <textarea id="whatsapp-message-input" class="form-control" rows="1" maxlength="4000" placeholder="Escribe un mensaje..." aria-label="Escribe un mensaje" required></textarea>
+                <button type="button" id="wa-btn-adjuntar" class="btn btn-outline-secondary px-2" aria-label="Adjuntar imagen o PDF" title="Adjuntar imagen o PDF"><i class="bi bi-paperclip" aria-hidden="true"></i></button>
+                <input type="file" id="wa-input-archivo" accept="image/*,application/pdf" hidden>
                 <button type="submit" class="btn btn-success" aria-label="Enviar mensaje"><i class="bi bi-send-fill"></i></button>
               </form>
             </div>

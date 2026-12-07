@@ -244,7 +244,8 @@ body.dark-mode .whatsapp-message-bubble.is-outgoing {
     border-top: 1px solid var(--border-color);
     background: var(--card-background);
 }
-.whatsapp-send-form .form-control { resize: none; }
+.whatsapp-send-form .form-control { resize: none; min-width: 0; flex: 1; }
+#wa-btn-adjuntar { flex: 0 0 auto; }
 body.dark-mode .whatsapp-modal-content,
 body.dark-mode .whatsapp-conversations,
 body.dark-mode .whatsapp-chat-header,
