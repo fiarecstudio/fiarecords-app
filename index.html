@@ -2963,10 +2963,17 @@
         </section>
         <section id="whatsapp-inbox-panel" class="whatsapp-inbox-panel d-none">
           <aside class="whatsapp-conversations">
-            <div class="p-3 border-bottom">
-              <div class="d-flex align-items-center gap-2">
-                <input id="whatsapp-conversation-search" type="search" class="form-control form-control-sm flex-grow-1" style="min-width: 0" placeholder="Buscar conversación" aria-label="Buscar conversación">
-                <button type="button" id="whatsapp-new-chat-button" class="btn btn-sm btn-outline-success flex-shrink-0">+ Nuevo chat</button>
+            <div class="wa-sidebar-toolbar">
+              <div class="wa-sidebar-heading">
+                <span class="wa-sidebar-brand"><i class="bi bi-whatsapp"></i> Chats</span>
+                <span class="wa-sidebar-status"><span id="wa-sidebar-status-dot" class="wa-sidebar-status-dot"></span><span id="wa-sidebar-status">Desconectado</span></span>
+              </div>
+              <div class="wa-sidebar-search-row">
+                <label class="wa-search-field">
+                  <i class="bi bi-search" aria-hidden="true"></i>
+                  <input id="whatsapp-conversation-search" type="search" placeholder="Buscar conversación" aria-label="Buscar conversación">
+                </label>
+                <button type="button" id="whatsapp-new-chat-button" class="wa-new-chat-button" title="Nuevo chat" aria-label="Nuevo chat">+ Nuevo chat</button>
               </div>
             </div>
             <div id="whatsapp-conversation-list" class="whatsapp-conversation-list" aria-live="polite"></div>
@@ -2981,6 +2988,7 @@
                 <button type="button" id="whatsapp-chat-back" class="btn btn-sm btn-outline-secondary whatsapp-chat-back" aria-label="Volver a conversaciones">
                   <i class="bi bi-arrow-left"></i>
                 </button>
+                <span id="whatsapp-chat-avatar" class="wa-avatar wa-chat-avatar" aria-hidden="true"></span>
                 <div class="min-w-0">
                   <div id="whatsapp-chat-name" class="fw-semibold text-truncate"></div>
                   <small id="whatsapp-chat-phone" class="text-muted"></small>
@@ -2988,10 +2996,20 @@
               </header>
               <div id="whatsapp-message-list" class="whatsapp-message-list" aria-live="polite"></div>
               <form id="wa-form-enviar" class="whatsapp-send-form">
-                <textarea id="whatsapp-message-input" class="form-control" rows="1" maxlength="4000" placeholder="Escribe un mensaje..." aria-label="Escribe un mensaje" required></textarea>
-                <button type="button" id="wa-btn-adjuntar" class="btn btn-outline-secondary px-2" aria-label="Adjuntar imagen o PDF" title="Adjuntar imagen o PDF"><i class="bi bi-paperclip" aria-hidden="true"></i></button>
-                <input type="file" id="wa-input-archivo" accept="image/*,application/pdf" hidden>
-                <button type="submit" class="btn btn-success" aria-label="Enviar mensaje"><i class="bi bi-send-fill"></i></button>
+                <div id="wa-reply-preview" class="wa-reply-preview" hidden>
+                  <span class="wa-reply-accent" aria-hidden="true"></span>
+                  <div class="wa-reply-copy">
+                    <strong id="wa-reply-name"></strong>
+                    <span id="wa-reply-text"></span>
+                  </div>
+                  <button type="button" id="wa-reply-cancel" aria-label="Cancelar respuesta" title="Cancelar respuesta">✕</button>
+                </div>
+                <div class="wa-compose-row">
+                  <textarea id="whatsapp-message-input" class="form-control" rows="1" maxlength="4000" placeholder="Escribe un mensaje..." aria-label="Escribe un mensaje" required></textarea>
+                  <button type="button" id="wa-btn-adjuntar" class="btn btn-outline-secondary px-2" aria-label="Adjuntar imagen o PDF" title="Adjuntar imagen o PDF"><i class="bi bi-paperclip" aria-hidden="true"></i></button>
+                  <input type="file" id="wa-input-archivo" accept="image/*,application/pdf" hidden>
+                  <button type="submit" class="btn btn-success" aria-label="Enviar mensaje"><i class="bi bi-send-fill"></i></button>
+                </div>
               </form>
             </div>
           </section>

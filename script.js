@@ -898,7 +898,7 @@ let proyectoIdEnEdicion = null;
         try {
             const response = await fetchAPI('/api/configuracion/empresa');
             if (response && response.nombre) {
-                document.title = `${response.nombre} - Panel de Administración`;
+                window.actualizarTituloBaseWhatsApp?.(`${response.nombre} - Panel de Administración`);
             }
         } catch (e) {
             }
@@ -12129,23 +12129,8 @@ Fecha de firma: {{FECHA}}`;
                 return;
             }
 
-            const recordatorioBtn = e.target.closest('[data-cobranza-log-channel]');
-            if (recordatorioBtn) {
-                const polizaId = recordatorioBtn.getAttribute('data-poliza-id');
-                const reciboIndex = Number(recordatorioBtn.getAttribute('data-recibo-index'));
-                const canal = recordatorioBtn.getAttribute('data-cobranza-log-channel');
-                const tipoCobranza = recordatorioBtn.getAttribute('data-recibo-tipo') || 'recibo';
-                if (!window.whatsappEstado?.connected && polizaId && Number.isSafeInteger(reciboIndex) && reciboIndex >= 0) {
-                    guardarEventoWhatsAppCobranza(polizaId, reciboIndex, canal, tipoCobranza)
-                        .catch(error => {
-                            console.error('[Cobranza] No se pudo registrar el recordatorio:', error);
-                            showToast('WhatsApp se abrió, pero no se pudo registrar su apertura en el historial.', 'warning');
-                        });
-                }
-            }
-
             const whatsappDirectBtn = e.target.closest('[data-whatsapp-direct]');
-            if (whatsappDirectBtn && window.whatsappEstado?.connected) {
+            if (whatsappDirectBtn) {
                 e.preventDefault();
                 const polizaId = whatsappDirectBtn.dataset.polizaId;
                 const reciboIndex = Number(whatsappDirectBtn.dataset.reciboIndex);
@@ -12159,25 +12144,24 @@ Fecha de firma: {{FECHA}}`;
                         nombreContacto,
                         polizaId
                     });
-                    if (resultado.sent) {
-                        if (Number.isSafeInteger(reciboIndex) && reciboIndex >= 0) {
-                            try {
-                                await guardarEventoWhatsAppCobranza(polizaId, reciboIndex, 'confirmada', tipoCobranza);
-                            } catch (error) {
-                                console.error('[Cobranza] El mensaje se envió, pero no se actualizó su historial:', error);
-                                showToast('El mensaje se envió, pero no se pudo actualizar el historial de cobranza.', 'warning');
-                            }
-                        }
-                        showToast('Recordatorio enviado desde el Centro WhatsApp.', 'success');
-                    } else {
-                        if (Number.isSafeInteger(reciboIndex) && reciboIndex >= 0) {
-                            guardarEventoWhatsAppCobranza(polizaId, reciboIndex, 'whatsapp', tipoCobranza)
-                                .catch(error => console.error('[Cobranza] No se pudo registrar el respaldo wa.me:', error));
-                        }
-                        if (resultado.error) {
-                            showToast('WhatsApp directo no respondió. Se abrió el respaldo wa.me.', 'warning');
+                    if (!resultado.sent) {
+                        throw resultado.error || new Error('No se pudo enviar el recordatorio.');
+                    }
+                    if (Number.isSafeInteger(reciboIndex) && reciboIndex >= 0) {
+                        try {
+                            await guardarEventoWhatsAppCobranza(
+                                polizaId,
+                                reciboIndex,
+                                'enviada',
+                                tipoCobranza,
+                                resultado.mensaje?.messageId
+                            );
+                        } catch (error) {
+                            console.error('[Cobranza] El mensaje se envió, pero no se actualizó su historial:', error);
+                            showToast('El mensaje se envió, pero no se pudo actualizar el historial de cobranza.', 'warning');
                         }
                     }
+                    showToast('Recordatorio enviado desde el Centro WhatsApp.', 'success');
                 } catch (error) {
                     console.error('[Cobranza] No se pudo enviar el recordatorio directo:', error);
                     showToast(error.message || 'No se pudo enviar el recordatorio.', 'error');
@@ -12846,9 +12830,6 @@ Fecha de firma: {{FECHA}}`;
                 });
                 const mensajeWhatsApp = encodeURIComponent(mensajeWhatsAppBase);
 
-                const whatsappNumero = telefonoLimpio.length === 10 ? '52' + telefonoLimpio : telefonoLimpio;
-                const whatsappUrl = telefonoValido ? 'https://wa.me/' + whatsappNumero + '?text=' + mensajeWhatsApp : '#';
-
                 const reciboIndex = Number(p.reciboPendienteIndex ?? p.indiceRecibo);
                 const reciboTipo = p.reciboPendienteTipo || 'recibo';
                 const reciboId = reciboPendiente?._id ? escapeHTML(String(reciboPendiente._id)) : '';
@@ -12861,16 +12842,16 @@ Fecha de firma: {{FECHA}}`;
                     && Number.isSafeInteger(reciboIndex) && reciboIndex >= 0
                     ? reciboIndex
                     : '';
-                const atributosHistorial = reciboIndexWhatsApp !== ''
-                    ? ' data-cobranza-log-channel="whatsapp" data-poliza-id="' + polizaIdAttr + '" data-recibo-index="' + reciboIndexWhatsApp + '" data-recibo-tipo="' + escapeHTML(reciboTipo) + '"'
-                    : '';
-                const atributosEnvioDirecto = ' data-whatsapp-direct data-whatsapp-telefono="' + escapeHTML(telefonoLimpio) + '" data-whatsapp-texto="' + escapeHTML(mensajeWhatsApp) + '" data-whatsapp-nombre="' + escapeHTML(encodeURIComponent(p.cliente || 'Asegurado')) + '" data-poliza-id="' + polizaIdAttr + '"';
+                const atributosEnvioDirecto = ' data-whatsapp-direct data-whatsapp-telefono="' + escapeHTML(telefonoLimpio) + '" data-whatsapp-texto="' + escapeHTML(mensajeWhatsApp) + '" data-whatsapp-nombre="' + escapeHTML(encodeURIComponent(p.cliente || 'Asegurado')) + '" data-poliza-id="' + polizaIdAttr + '"'
+                    + (reciboIndexWhatsApp !== ''
+                        ? ' data-recibo-index="' + reciboIndexWhatsApp + '" data-recibo-tipo="' + escapeHTML(reciboTipo) + '"'
+                        : '');
                 const whatsappButton = esCargoAutomatico
                     ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Cargo automático: no se envían recordatorios" aria-label="Recordatorio no disponible para cargo automático"><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>'
                     : polizaNoCobrable
                         ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Póliza cancelada o renovada" aria-label="Recordatorio no disponible para esta póliza"><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>'
                     : telefonoValido
-                        ? '<a href="' + whatsappUrl + '" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-success cobranza-icon-button" title="WhatsApp" aria-label="WhatsApp"' + atributosHistorial + atributosEnvioDirecto + '><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></a>'
+                        ? '<button type="button" class="btn btn-sm btn-success cobranza-icon-button" title="Enviar recordatorio por WhatsApp" aria-label="Enviar recordatorio por WhatsApp"' + atributosEnvioDirecto + '><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>'
                         : '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="' + escapeHTML(telefonoLimpio ? 'WhatsApp: formato de teléfono inválido (requiere 10 dígitos)' : 'WhatsApp: sin teléfono registrado') + '" aria-label="WhatsApp no disponible"><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>';
                 const whatsappPendiente = reciboPendiente?.whatsappPendienteConfirmacion === true;
                 const botonConfirmarWhatsApp = whatsappPendiente && !polizaNoCobrable
@@ -16881,13 +16862,35 @@ Fecha de firma: {{FECHA}}`;
                 enlacePago: poliza.enlacePago,
                 moneda: poliza.moneda || 'MXN'
             });
-            const mensajeCodificado = encodeURIComponent(mensaje);
-            const whatsappUrl = `https://wa.me/52${telefono}?text=${mensajeCodificado}`;
+            const resultado = await window.enviarRecordatorioWhatsAppDirecto({
+                telefono,
+                texto: mensaje,
+                nombreContacto: cliente,
+                polizaId
+            });
+            if (!resultado.sent) throw resultado.error || new Error('No se pudo enviar el recordatorio.');
 
-            window.open(whatsappUrl, '_blank');
+            try {
+                await fetchAPI(`/api/polizas/${encodeURIComponent(polizaId)}/notificar-manual`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        canal: 'whatsapp',
+                        tipo: 'pago_pendiente',
+                        registrarSolo: true,
+                        mensajeEnviado: mensaje,
+                        destinatarioEnviado: telefono,
+                        messageIdEnviado: resultado.mensaje?.messageId
+                    })
+                });
+                await cargarPolizas();
+                showToast('Recordatorio enviado y guardado en el historial.', 'success');
+            } catch (error) {
+                console.error('[enviarRecordatorioWhatsApp] El mensaje se envió, pero no se registró el historial:', error);
+                showToast('El recordatorio se envió, pero no se pudo actualizar su historial.', 'warning');
+            }
         } catch (error) {
             console.error('[enviarRecordatorioWhatsApp] Error:', error);
-            Swal.fire('Error', 'No se pudo enviar el recordatorio', 'error');
+            Swal.fire('Error', error.message || 'No se pudo enviar el recordatorio', 'error');
         }
     }
 
@@ -16997,30 +17000,42 @@ Fecha de firma: {{FECHA}}`;
                     });
                 }
 
-                // Obtener teléfono del cliente asociado (prioridad: clienteId.telefono > poliza.clienteTelefono > default)
-                let telefono = '5512345678';
-                if (poliza.clienteId && poliza.clienteId.telefono) {
-                    telefono = poliza.clienteId.telefono;
-                } else if (poliza.clienteTelefono) {
-                    telefono = poliza.clienteTelefono;
-                }
-                
-                // Limpiamos el número de teléfono (remueve espacios y guiones)
+                // Obtener teléfono del cliente asociado sin recurrir a un número de prueba.
+                const telefono = String(poliza.clienteId?.telefono || poliza.clienteTelefono || '');
                 const telefonoClean = telefono.replace(/[^0-9]/g, '');
-                const whatsappUrl = `https://wa.me/${telefonoClean}?text=${encodeURIComponent(texto)}`;
-                
-                // ABRIR DIRECTAMENTE WHATSAPP WEB REAL EN OTRA PESTAÑA
-                window.open(whatsappUrl, '_blank');
+                if (!/^\d{10,15}$/.test(telefonoClean)) {
+                    throw new Error('La póliza no tiene un número de teléfono válido.');
+                }
+                const resultado = await window.enviarRecordatorioWhatsAppDirecto({
+                    telefono: telefonoClean,
+                    texto,
+                    nombreContacto: clienteNombre,
+                    polizaId
+                });
+                if (!resultado.sent) throw resultado.error || new Error('No se pudo enviar el recordatorio.');
 
-                // Registrar el log en la base de datos de manera silenciosa de fondo
-                fetchAPI(`/api/polizas/${polizaId}/notificar-manual`, {
-                    method: 'POST',
-                    body: JSON.stringify({ canal: 'whatsapp', tipo: tipoSeleccionado })
-                }).catch(e => console.error('Error al registrar notificación:', e));
+                try {
+                    await fetchAPI(`/api/polizas/${encodeURIComponent(polizaId)}/notificar-manual`, {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            canal: 'whatsapp',
+                            tipo: tipoSeleccionado,
+                            registrarSolo: true,
+                            mensajeEnviado: texto,
+                            destinatarioEnviado: telefonoClean,
+                            messageIdEnviado: resultado.mensaje?.messageId
+                        })
+                    });
+                    await cargarPolizas();
+                    await Swal.fire('Éxito', 'Recordatorio enviado y guardado en el historial.', 'success');
+                } catch (error) {
+                    console.error('El recordatorio se envió, pero no se pudo registrar:', error);
+                    showToast('El recordatorio se envió, pero no se pudo actualizar su historial.', 'warning');
+                }
 
             } catch (error) {
-                console.error('Error al intentar abrir WhatsApp:', error);
-                Swal.fire('Error', 'Error al intentar abrir WhatsApp.', 'error');
+                console.error('Error al enviar recordatorio por WhatsApp:', error);
+                Swal.fire('Error', error.message || 'No se pudo enviar el recordatorio por WhatsApp.', 'error');
             }
         } else {
             // Si es correo, usar el backend
@@ -19499,13 +19514,19 @@ Fecha de firma: {{FECHA}}`;
         return resultado;
     }
 
-    async function guardarEventoWhatsAppCobranza(polizaId, reciboIndex, accion, tipoCobranza = 'recibo') {
+    async function guardarEventoWhatsAppCobranza(
+        polizaId,
+        reciboIndex,
+        accion,
+        tipoCobranza = 'recibo',
+        messageIdEnviado = ''
+    ) {
         const accionBackend = accion === 'whatsapp' ? 'abierta' : accion;
         const respuesta = await fetchAPI(
             `/api/polizas/${encodeURIComponent(polizaId)}/recibos/${encodeURIComponent(reciboIndex)}/whatsapp`,
             {
                 method: 'POST',
-                body: JSON.stringify({ accion: accionBackend, tipoCobranza })
+                body: JSON.stringify({ accion: accionBackend, tipoCobranza, messageIdEnviado })
             }
         );
         if (!respuesta?.success) {
@@ -19572,7 +19593,33 @@ Fecha de firma: {{FECHA}}`;
     let whatsappSocketToken = null;
     let whatsappConversaciones = [];
     let whatsappTelefonoActivo = null;
+    let whatsappCitadoActivo = null;
     let whatsappUnreadTotal = 0;
+    let whatsappTituloBase = document.title;
+    let whatsappAudioContext = null;
+    let whatsappMediaObserver = null;
+    let whatsappConversacionesRefreshTimer = null;
+    let whatsappQrPollTimer = null;
+    let whatsappQrPollInFlight = false;
+    const whatsappMediaObjectUrls = new Set();
+    const waMediaBlobCache = new Map();
+    let waMediaCacheGeneration = 0;
+    let waAudioObjectUrl = null;
+    let waAudioRequestId = 0;
+    let waAudioEventsConfigured = false;
+    let waVoiceAudioContext = null;
+    let waVoiceAudioBuffer = null;
+    let waVoiceAudioSource = null;
+    let waVoiceAudioStartedAt = 0;
+    let waVoiceAudioOffset = 0;
+    let waVoiceAudioPlaying = false;
+    let waVoiceAudioLoading = false;
+    let waVoiceProgressTimer = null;
+    window._waAudioState = window._waAudioState || {
+        audio: new Audio(),
+        mediaId: null,
+        btn: null
+    };
 
     function escaparHtmlWhatsApp(value) {
         return String(value ?? '').replace(/[&<>"']/g, character => ({
@@ -19587,17 +19634,128 @@ Fecha de firma: {{FECHA}}`;
     function actualizarBadgeWhatsApp(total) {
         whatsappUnreadTotal = Math.max(0, Number(total) || 0);
         const badge = document.getElementById('wa-unread-badge');
-        if (!badge) return;
-        badge.textContent = whatsappUnreadTotal > 99 ? '99+' : String(whatsappUnreadTotal);
-        badge.classList.toggle('d-none', whatsappUnreadTotal === 0);
+        if (badge) {
+            badge.textContent = whatsappUnreadTotal > 99 ? '99+' : String(whatsappUnreadTotal);
+            badge.classList.toggle('d-none', whatsappUnreadTotal === 0);
+        }
+        document.title = whatsappUnreadTotal
+            ? `(${whatsappUnreadTotal}) Nuevo mensaje WhatsApp`
+            : whatsappTituloBase;
+    }
+
+    window.actualizarTituloBaseWhatsApp = function(titulo) {
+        whatsappTituloBase = String(titulo || document.title);
+        document.title = whatsappUnreadTotal
+            ? `(${whatsappUnreadTotal}) Nuevo mensaje WhatsApp`
+            : whatsappTituloBase;
+    };
+
+    function inicialesWhatsApp(nombre) {
+        const partes = String(nombre || '').trim().split(/\s+/).filter(Boolean).slice(0, 2);
+        return partes.map(parte => Array.from(parte)[0]?.toUpperCase() || '').join('') || '?';
+    }
+
+    function colorAvatarWhatsApp(value) {
+        const colors = ['#6b7c85', '#8064a2', '#b26b56', '#587f8d', '#9a7048', '#55775b', '#766b9f'];
+        let hash = 0;
+        for (const character of String(value || '')) hash = ((hash << 5) - hash + character.charCodeAt(0)) | 0;
+        return colors[Math.abs(hash) % colors.length];
+    }
+
+    function urlFotoWhatsApp(value) {
+        try {
+            const url = new URL(String(value || ''), window.location.href);
+            return url.protocol === 'https:' ? url.href : '';
+        } catch (error) {
+            return '';
+        }
+    }
+
+    function actualizarAvatarWhatsApp(element, nombre, telefono, fotoUrl) {
+        if (!element) return;
+        element.replaceChildren();
+        element.style.backgroundColor = colorAvatarWhatsApp(telefono || nombre);
+        element.textContent = inicialesWhatsApp(nombre || telefono);
+        const foto = urlFotoWhatsApp(fotoUrl);
+        if (!foto) return;
+        const image = document.createElement('img');
+        image.src = foto;
+        image.alt = '';
+        image.referrerPolicy = 'no-referrer';
+        element.appendChild(image);
+    }
+
+    function horaListaWhatsApp(value) {
+        if (!value) return '';
+        const fecha = new Date(value);
+        if (Number.isNaN(fecha.getTime())) return '';
+        const hoy = new Date();
+        if (fecha.toDateString() === hoy.toDateString()) {
+            return fecha.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
+        }
+        const ayer = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 1);
+        if (fecha.toDateString() === ayer.toDateString()) return 'Ayer';
+        return fecha.toLocaleDateString('es-MX', {
+            day: '2-digit',
+            month: '2-digit',
+            year: '2-digit'
+        });
+    }
+
+    function etiquetaFechaChatWhatsApp(value) {
+        const fecha = new Date(value);
+        if (Number.isNaN(fecha.getTime())) return '';
+        const hoy = new Date();
+        if (fecha.toDateString() === hoy.toDateString()) return 'Hoy';
+        const ayer = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 1);
+        if (fecha.toDateString() === ayer.toDateString()) return 'Ayer';
+        return fecha.toLocaleDateString('es-MX', {
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric'
+        });
+    }
+
+    function detenerPollingQrWhatsApp() {
+        if (!whatsappQrPollTimer) return;
+        window.clearInterval(whatsappQrPollTimer);
+        whatsappQrPollTimer = null;
+    }
+
+    function sincronizarPollingQrWhatsApp() {
+        const modalAbierto = document.getElementById('modalCentroWhatsapp')?.classList.contains('is-open');
+        if (!modalAbierto || window.whatsappEstado?.connected || window.whatsappEstado?.qr) {
+            detenerPollingQrWhatsApp();
+            return;
+        }
+        if (whatsappQrPollTimer) return;
+        whatsappQrPollTimer = window.setInterval(() => {
+            const abierto = document.getElementById('modalCentroWhatsapp')?.classList.contains('is-open');
+            if (!abierto || window.whatsappEstado?.connected || window.whatsappEstado?.qr) {
+                detenerPollingQrWhatsApp();
+                return;
+            }
+            if (whatsappQrPollInFlight) return;
+            whatsappQrPollInFlight = true;
+            cargarEstadoWhatsApp().finally(() => {
+                whatsappQrPollInFlight = false;
+            });
+        }, 2000);
     }
 
     function aplicarEstadoWhatsApp(data = {}) {
-        window.whatsappEstado = {
-            ...(window.whatsappEstado || {}),
-            ...data,
-            connected: Boolean(data.connected)
-        };
+        const anterior = window.whatsappEstado || {};
+        const status = data.status || data.estado || anterior.status || 'disconnected';
+        const connected = data.connected !== undefined
+            ? Boolean(data.connected)
+            : data.conectado !== undefined
+                ? Boolean(data.conectado)
+                : status === 'connected' || status === 'conectado';
+        const qr = data.qr !== undefined
+            ? data.qr
+            : connected || data.qrAvailable === false ? null : anterior.qr || null;
+        window.whatsappEstado = { ...anterior, ...data, status, connected, qr };
+        sincronizarPollingQrWhatsApp();
         const dot = document.getElementById('wa-status-dot');
         const label = document.getElementById('whatsapp-modal-status');
         const qrPanel = document.getElementById('whatsapp-qr-panel');
@@ -19608,20 +19766,26 @@ Fecha de firma: {{FECHA}}`;
         dot.classList.toggle('is-connected', window.whatsappEstado.connected);
         dot.classList.toggle('is-disconnected', !window.whatsappEstado.connected);
         dot.setAttribute('aria-label', window.whatsappEstado.connected ? 'WhatsApp conectado' : 'WhatsApp desconectado');
+        const sidebarStatus = document.getElementById('wa-sidebar-status');
+        const sidebarDot = document.getElementById('wa-sidebar-status-dot');
+        if (sidebarStatus) sidebarStatus.textContent = window.whatsappEstado.connected ? 'En línea' : 'Desconectado';
+        sidebarDot?.classList.toggle('is-connected', window.whatsappEstado.connected);
         label.textContent = window.whatsappEstado.connected
             ? 'Conectado'
-            : (data.status === 'connecting' ? 'Conectando...' : data.status === 'qr' ? 'Escanea el QR' : 'Desconectado');
+            : (status === 'connecting' ? 'Conectando...' : status === 'qr' ? 'Escanea el QR' : 'Desconectado');
         qrPanel.classList.toggle('d-none', window.whatsappEstado.connected);
         inboxPanel.classList.toggle('d-none', !window.whatsappEstado.connected);
         unlinkButton?.classList.toggle('d-none', !window.whatsappEstado.connected);
-        if (data.qr) mostrarQrWhatsApp(data.qr);
+        if (qr) mostrarQrWhatsApp(qr);
         else if (!window.whatsappEstado.connected) {
             document.getElementById('whatsapp-qr-image')?.classList.add('d-none');
             const placeholder = document.getElementById('whatsapp-qr-placeholder');
             placeholder?.classList.remove('d-none');
-            if (placeholder) placeholder.textContent = data.status === 'connecting' ? 'Conectando...' : 'Esperando código QR...';
+            if (placeholder) placeholder.textContent = status === 'connecting' ? 'Conectando...' : 'Esperando código QR...';
         }
-        cargarConversacionesWhatsApp();
+        if (status !== anterior.status || connected !== Boolean(anterior.connected)) {
+            cargarConversacionesWhatsApp();
+        }
     }
 
     function mostrarQrWhatsApp(qr) {
@@ -19639,7 +19803,7 @@ Fecha de firma: {{FECHA}}`;
         if (!list) return;
         const query = String(search?.value || '').trim().toLowerCase();
         const filtradas = whatsappConversaciones.filter(conversacion =>
-            `${conversacion.nombreContacto || ''} ${conversacion.telefono || ''} ${conversacion.ultimoMensaje || ''}`
+            `${conversacion.nombreMostrar || conversacion.nombreContacto || ''} ${conversacion.telefono || ''} ${conversacion.ultimoMensaje || ''}`
                 .toLowerCase().includes(query)
         );
         if (!filtradas.length) {
@@ -19648,12 +19812,22 @@ Fecha de firma: {{FECHA}}`;
         }
         list.innerHTML = filtradas.map(conversacion => {
             const telefono = escaparHtmlWhatsApp(conversacion.telefono);
-            const nombre = escaparHtmlWhatsApp(conversacion.nombreContacto || conversacion.telefono);
+            const nombreReal = conversacion.nombreMostrar || conversacion.nombreContacto || conversacion.telefono;
+            const nombre = escaparHtmlWhatsApp(nombreReal);
             const preview = escaparHtmlWhatsApp(conversacion.ultimoMensaje || '');
             const unread = Number(conversacion.noLeidos) || 0;
+            const iniciales = escaparHtmlWhatsApp(inicialesWhatsApp(nombreReal));
+            const avatarColor = colorAvatarWhatsApp(conversacion.telefono);
+            const foto = escaparHtmlWhatsApp(urlFotoWhatsApp(conversacion.fotoUrl));
+            const hora = escaparHtmlWhatsApp(horaListaWhatsApp(conversacion.fecha));
             return `<button type="button" class="whatsapp-conversation-item${String(conversacion.telefono) === String(whatsappTelefonoActivo) ? ' is-active' : ''}" data-whatsapp-conversation="${telefono}">
-                <span class="whatsapp-conversation-copy"><span class="d-block fw-semibold text-truncate">${nombre}</span><span class="whatsapp-conversation-preview">${preview}</span></span>
-                ${unread ? `<span class="whatsapp-conversation-unread">${unread > 99 ? '99+' : unread}</span>` : ''}
+                <span class="wa-avatar" style="background-color:${avatarColor}">${iniciales}${foto ? `<img src="${foto}" alt="" referrerpolicy="no-referrer">` : ''}</span>
+                <span class="whatsapp-conversation-copy">
+                  <span class="wa-conversation-top"><span class="wa-conversation-name">${nombre}</span><span class="wa-conversation-time">${hora}</span></span>
+                  <span class="wa-conversation-bottom"><span class="whatsapp-conversation-preview">${preview}</span>
+                  ${unread ? `<span class="whatsapp-conversation-unread">${unread > 99 ? '99+' : unread}</span>` : ''}
+                  </span>
+                </span>
             </button>`;
         }).join('');
     }
@@ -19665,42 +19839,901 @@ Fecha de firma: {{FECHA}}`;
             whatsappConversaciones = respuesta.conversaciones || [];
             actualizarBadgeWhatsApp(whatsappConversaciones.reduce((total, item) => total + (Number(item.noLeidos) || 0), 0));
             renderizarConversacionesWhatsApp();
+            if (whatsappTelefonoActivo) {
+                const activa = whatsappConversaciones.find(item => String(item.telefono) === String(whatsappTelefonoActivo));
+                if (activa) {
+                    const nombre = activa.nombreMostrar || activa.nombreContacto || activa.telefono;
+                    document.getElementById('whatsapp-chat-name').textContent = nombre;
+                    document.getElementById('whatsapp-chat-phone').textContent = String(activa.telefono).startsWith('lid_')
+                        ? 'Contacto nuevo (WhatsApp)'
+                        : activa.telefono;
+                    actualizarAvatarWhatsApp(
+                        document.getElementById('whatsapp-chat-avatar'),
+                        nombre,
+                        activa.telefono,
+                        activa.fotoUrl
+                    );
+                }
+            }
         } catch (error) {
             console.error('[WhatsApp] No se pudieron cargar las conversaciones:', error);
         }
     }
 
-    async function cargarMensajesWhatsApp(telefono) {
-        if (!telefono || !localStorage.getItem('token') || typeof window.fetchAPI !== 'function') return;
-        const respuesta = await window.fetchAPI(`/api/whatsapp/mensajes/${encodeURIComponent(telefono)}`, { silent: true });
+    function programarCargaConversacionesWhatsApp() {
+        window.clearTimeout(whatsappConversacionesRefreshTimer);
+        whatsappConversacionesRefreshTimer = window.setTimeout(() => {
+            whatsappConversacionesRefreshTimer = null;
+            cargarConversacionesWhatsApp();
+        }, 250);
+    }
+
+    function liberarMediaWhatsApp() {
+        waMediaCacheGeneration += 1;
+        waAudioRequestId += 1;
+        whatsappMediaObserver?.disconnect();
+        whatsappMediaObserver = null;
+        const voiceState = window._waAudioState;
+        limpiarFuenteFallbackVozWA(true);
+        voiceState.audio.pause();
+        voiceState.audio.removeAttribute('src');
+        voiceState.audio.load();
+        voiceState.mediaId = null;
+        voiceState.btn = null;
+        if (waAudioObjectUrl) {
+            URL.revokeObjectURL(waAudioObjectUrl);
+            whatsappMediaObjectUrls.delete(waAudioObjectUrl);
+            waAudioObjectUrl = null;
+        }
+        for (const url of whatsappMediaObjectUrls) URL.revokeObjectURL(url);
+        whatsappMediaObjectUrls.clear();
+        waMediaBlobCache.clear();
+    }
+
+    function getHeadersAuth() {
+        const token = localStorage.getItem('token');
+        if (!token) throw new Error('La sesión expiró; inicia sesión para abrir el archivo.');
+        return { Authorization: `Bearer ${token}` };
+    }
+
+    async function obtenerBlobUrlMediaWA(mediaId, fileName = '') {
+        const key = String(mediaId || '');
+        if (!key) throw new Error('El identificador del archivo no es válido.');
+        const cached = waMediaBlobCache.get(key);
+        if (cached) return cached;
+
+        const generation = waMediaCacheGeneration;
+        const request = (async () => {
+            const baseUrl = String(window.API_URL || '').replace(/\/$/, '');
+            const response = await fetch(
+                `${baseUrl}/api/whatsapp/media/${encodeURIComponent(key)}`,
+                { headers: getHeadersAuth() }
+            );
+            if (!response.ok) {
+                const errData = await response.json().catch(() => ({})) || {};
+                const mensaje = typeof errData.error === 'string'
+                    ? errData.error
+                    : typeof errData.message === 'string'
+                        ? errData.message
+                        : `Error HTTP ${response.status}`;
+                throw new Error(mensaje);
+            }
+            const responseBlob = await response.blob();
+            const responseType = response.headers.get('Content-Type') || responseBlob.type;
+            const blobType = /\.ogg(?:$|[?#])/i.test(fileName) || /ogg|opus/i.test(responseType)
+                ? 'audio/ogg'
+                : responseBlob.type || responseType || 'application/octet-stream';
+            const url = URL.createObjectURL(new Blob([responseBlob], { type: blobType }));
+            if (generation === waMediaCacheGeneration) whatsappMediaObjectUrls.add(url);
+            else URL.revokeObjectURL(url);
+            return url;
+        })();
+        waMediaBlobCache.set(key, request);
+        try {
+            const url = await request;
+            if (generation === waMediaCacheGeneration && waMediaBlobCache.get(key) === request) {
+                waMediaBlobCache.set(key, url);
+            }
+            return url;
+        } catch (error) {
+            if (waMediaBlobCache.get(key) === request) waMediaBlobCache.delete(key);
+            throw error;
+        }
+    }
+
+    function agregarAccionesMediaWhatsApp(container, mediaId, fileName) {
+        const actions = document.createElement('div');
+        actions.className = 'wa-media-actions';
+        const download = document.createElement('button');
+        download.type = 'button';
+        download.textContent = 'Descargar';
+        download.dataset.waMediaAction = 'download';
+        download.dataset.mediaId = mediaId;
+        download.dataset.fileName = fileName;
+        actions.appendChild(download);
+        container.appendChild(actions);
+    }
+
+    async function cargarMiniaturaWhatsApp(container, preservarScroll = false) {
+        if (!container.isConnected || container.dataset.loaded === 'true') return;
+        container.dataset.loaded = 'true';
+        const mediaId = container.dataset.waMediaId;
+        const fileName = container.dataset.waMediaName || 'imagen';
+        const esSticker = container.dataset.waMediaKind === 'sticker';
+        const mostrarFalloPreview = () => {
+            if (!container.isConnected) return;
+            container.replaceChildren();
+            const notice = document.createElement('span');
+            notice.className = 'wa-media-loading';
+            notice.textContent = esSticker ? 'No se pudo cargar el sticker.' : 'No se pudo cargar la vista previa.';
+            container.appendChild(notice);
+            if (!esSticker) agregarAccionesMediaWhatsApp(container, mediaId, fileName);
+        };
+        try {
+            const blobUrl = await obtenerBlobUrlMediaWA(mediaId);
+            if (!container.isConnected) return;
+            container.replaceChildren();
+            if (esSticker) {
+                const image = document.createElement('img');
+                image.className = 'wa-sticker-image';
+                image.alt = 'Sticker de WhatsApp';
+                image.onload = () => {
+                    if (!preservarScroll) {
+                        desplazarAlFinalWhatsApp(document.getElementById('whatsapp-message-list'));
+                    }
+                };
+                image.onerror = mostrarFalloPreview;
+                image.src = blobUrl;
+                container.appendChild(image);
+                return;
+            }
+            const preview = document.createElement('button');
+            preview.type = 'button';
+            preview.className = 'wa-media-image-button';
+            preview.dataset.waMediaAction = 'view';
+            preview.dataset.mediaId = mediaId;
+            preview.dataset.fileName = fileName;
+            const image = document.createElement('img');
+            image.alt = fileName;
+            image.onerror = mostrarFalloPreview;
+            image.onload = () => {
+                if (!preservarScroll) {
+                    desplazarAlFinalWhatsApp(document.getElementById('whatsapp-message-list'));
+                }
+            };
+            preview.appendChild(image);
+            image.src = blobUrl;
+            container.appendChild(preview);
+            agregarAccionesMediaWhatsApp(container, mediaId, fileName);
+        } catch {
+            mostrarFalloPreview();
+        }
+    }
+
+    function formatearTiempoVozWA(seconds) {
+        const total = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+        return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+    }
+
+    function tiempoActualVozWA() {
+        if (waVoiceAudioBuffer && waVoiceAudioPlaying && waVoiceAudioContext) {
+            return Math.min(
+                waVoiceAudioBuffer.duration,
+                waVoiceAudioOffset + waVoiceAudioContext.currentTime - waVoiceAudioStartedAt
+            );
+        }
+        return waVoiceAudioBuffer ? waVoiceAudioOffset : window._waAudioState.audio.currentTime;
+    }
+
+    function duracionActualVozWA() {
+        if (waVoiceAudioBuffer) return waVoiceAudioBuffer.duration;
+        const duration = window._waAudioState.audio.duration;
+        return Number.isFinite(duration) ? duration : 0;
+    }
+
+    function limpiarFuenteFallbackVozWA(resetBuffer) {
+        if (waVoiceAudioPlaying && waVoiceAudioContext && waVoiceAudioBuffer) {
+            waVoiceAudioOffset = Math.min(
+                waVoiceAudioBuffer.duration,
+                waVoiceAudioOffset + waVoiceAudioContext.currentTime - waVoiceAudioStartedAt
+            );
+        }
+        if (waVoiceProgressTimer) {
+            clearInterval(waVoiceProgressTimer);
+            waVoiceProgressTimer = null;
+        }
+        const source = waVoiceAudioSource;
+        waVoiceAudioSource = null;
+        waVoiceAudioPlaying = false;
+        if (source) {
+            source.onended = null;
+            source.stop();
+            source.disconnect();
+        }
+        if (resetBuffer) {
+            waVoiceAudioBuffer = null;
+            waVoiceAudioOffset = 0;
+        }
+    }
+
+    async function iniciarFuenteFallbackVozWA(offset = waVoiceAudioOffset) {
+        const audioBuffer = waVoiceAudioBuffer;
+        if (!waVoiceAudioContext || !audioBuffer) {
+            throw new Error('El respaldo Web Audio no tiene audio decodificado.');
+        }
+        if (waVoiceAudioContext.state === 'suspended') await waVoiceAudioContext.resume();
+        if (audioBuffer !== waVoiceAudioBuffer) return;
+        const duration = audioBuffer.duration;
+        const startOffset = offset >= duration ? 0 : Math.max(0, offset);
+        const source = waVoiceAudioContext.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(waVoiceAudioContext.destination);
+        waVoiceAudioSource = source;
+        waVoiceAudioOffset = startOffset;
+        waVoiceAudioStartedAt = waVoiceAudioContext.currentTime;
+        waVoiceAudioPlaying = true;
+        source.onended = () => {
+            if (waVoiceAudioSource !== source) return;
+            waVoiceAudioSource = null;
+            waVoiceAudioPlaying = false;
+            waVoiceAudioOffset = 0;
+            source.disconnect();
+            if (waVoiceProgressTimer) {
+                clearInterval(waVoiceProgressTimer);
+                waVoiceProgressTimer = null;
+            }
+            actualizarControlesVozWA();
+        };
+        source.start(0, startOffset);
+        waVoiceProgressTimer = window.setInterval(actualizarControlesVozWA, 100);
+        actualizarControlesVozWA();
+    }
+
+    async function reproducirFallbackWebAudioWA(buffer, requestId) {
+        const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextConstructor) throw new Error('Este navegador no ofrece Web Audio API.');
+        waVoiceAudioContext ||= new AudioContextConstructor();
+        if (waVoiceAudioContext.state === 'suspended') await waVoiceAudioContext.resume();
+        const audioBuffer = await waVoiceAudioContext.decodeAudioData(buffer.slice(0));
+        if (requestId !== waAudioRequestId) return;
+        waVoiceAudioBuffer = audioBuffer;
+        waVoiceAudioOffset = 0;
+        await iniciarFuenteFallbackVozWA(0);
+    }
+
+    function obtenerBotonVozActivoWA() {
+        const state = window._waAudioState;
+        if (state.btn?.isConnected) return state.btn;
+        if (!state.mediaId) return null;
+        const list = document.getElementById('wa-chat-mensajes')
+            || document.getElementById('whatsapp-message-list');
+        const buttons = list?.querySelectorAll('.wa-voice-btn') || [];
+        state.btn = Array.from(buttons).find(button => button.dataset.mediaId === state.mediaId) || null;
+        return state.btn;
+    }
+
+    function actualizarControlesVozWA() {
+        const state = window._waAudioState;
+        const button = obtenerBotonVozActivoWA();
+        if (!button) return;
+        const player = button.closest('.wa-voice-player');
+        const audio = state.audio;
+        const currentSeconds = tiempoActualVozWA();
+        const duration = duracionActualVozWA();
+        const progress = duration > 0 ? Math.min(100, (currentSeconds / duration) * 100) : 0;
+        const fill = player?.querySelector('.wa-voice-fill');
+        const currentTime = player?.querySelector('.wa-voice-current');
+        const durationTime = player?.querySelector('.wa-voice-duration');
+        if (fill) fill.style.width = `${progress}%`;
+        if (currentTime) currentTime.textContent = formatearTiempoVozWA(currentSeconds);
+        if (durationTime) durationTime.textContent = formatearTiempoVozWA(duration);
+        const track = player?.querySelector('.wa-voice-track');
+        if (track) track.setAttribute('aria-valuenow', String(Math.round(progress)));
+        const paused = waVoiceAudioBuffer ? !waVoiceAudioPlaying : audio.paused;
+        button.textContent = paused ? '▶' : '❚❚';
+        button.setAttribute('aria-label', paused ? 'Reproducir nota de voz' : 'Pausar nota de voz');
+    }
+
+    function inicializarAudioVozWA() {
+        if (waAudioEventsConfigured) return;
+        const audio = window._waAudioState.audio;
+        audio.ontimeupdate = actualizarControlesVozWA;
+        audio.onloadedmetadata = actualizarControlesVozWA;
+        audio.onplay = actualizarControlesVozWA;
+        audio.onpause = actualizarControlesVozWA;
+        audio.onended = () => {
+            audio.currentTime = 0;
+            actualizarControlesVozWA();
+        };
+        waAudioEventsConfigured = true;
+    }
+
+    function sincronizarReproductorVozWhatsApp(list) {
+        const state = window._waAudioState;
+        if (!state.mediaId) return;
+        state.btn = Array.from(list.querySelectorAll('.wa-voice-btn'))
+            .find(button => button.dataset.mediaId === state.mediaId) || null;
+        actualizarControlesVozWA();
+    }
+
+    function mostrarErrorReproduccionVozWA(error) {
+        const message = String(error?.message || error || 'Error desconocido al reproducir el archivo.');
+        if (window.Swal?.fire) {
+            window.Swal.fire({
+                icon: 'error',
+                title: 'No se pudo reproducir el audio',
+                text: message
+            });
+        } else {
+            window.alert(`No se pudo reproducir el audio: ${message}`);
+        }
+    }
+
+    async function alternarReproduccionVozWA(button) {
+        inicializarAudioVozWA();
+        const state = window._waAudioState;
+        const audio = state.audio;
+        const mediaId = String(button.dataset.mediaId || '');
+        if (!/^[a-f\d]{24}$/i.test(mediaId)) {
+            mostrarErrorReproduccionVozWA(new Error('El identificador del audio no es válido.'));
+            return;
+        }
+        state.btn = button;
+
+        if (state.mediaId === mediaId && audio.src) {
+            if (waVoiceAudioLoading) return;
+            if (waVoiceAudioBuffer) {
+                if (waVoiceAudioPlaying) {
+                    limpiarFuenteFallbackVozWA(false);
+                    actualizarControlesVozWA();
+                } else {
+                    iniciarFuenteFallbackVozWA(waVoiceAudioOffset)
+                        .catch(mostrarErrorReproduccionVozWA);
+                }
+                return;
+            }
+            try {
+                if (audio.paused) {
+                    if (audio.ended) audio.currentTime = 0;
+                    await audio.play();
+                } else {
+                    audio.pause();
+                }
+                actualizarControlesVozWA();
+            } catch (error) {
+                actualizarControlesVozWA();
+                mostrarErrorReproduccionVozWA(error);
+            }
+            return;
+        }
+
+        const requestId = ++waAudioRequestId;
+        state.mediaId = null;
+        limpiarFuenteFallbackVozWA(true);
+        audio.pause();
+        if (waAudioObjectUrl) {
+            URL.revokeObjectURL(waAudioObjectUrl);
+            whatsappMediaObjectUrls.delete(waAudioObjectUrl);
+            waAudioObjectUrl = null;
+        }
+        audio.removeAttribute('src');
+        audio.load();
+        button.disabled = true;
+        try {
+            const baseUrl = String(window.API_URL || '').replace(/\/$/, '');
+            const response = await fetch(
+                `${baseUrl}/api/whatsapp/media/${encodeURIComponent(mediaId)}`,
+                { headers: getHeadersAuth() }
+            );
+            const responseMime = response.headers.get('content-type') || '';
+            if (!response.ok || responseMime.toLowerCase().includes('application/json')) {
+                const errData = await response.json().catch(() => ({})) || {};
+                const message = [errData.error, errData.message]
+                    .find(value => typeof value === 'string' && value.trim());
+                throw new Error(message || (response.ok
+                    ? 'El servidor devolvió una respuesta JSON en lugar del archivo de audio.'
+                    : `Error HTTP ${response.status}`));
+            }
+            const buf = await response.arrayBuffer();
+            if (buf.byteLength === 0) throw new Error('El archivo de audio está vacío.');
+            if (requestId !== waAudioRequestId) return;
+
+            const bytes = new Uint8Array(buf);
+            let mime = responseMime || 'application/octet-stream';
+            if (bytes[0] === 0x4F && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) {
+                mime = 'audio/ogg; codecs=opus';
+            } else if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+                mime = 'audio/mp4';
+            }
+            const blob = new Blob([buf], { type: mime });
+            if (waAudioObjectUrl) {
+                URL.revokeObjectURL(waAudioObjectUrl);
+                whatsappMediaObjectUrls.delete(waAudioObjectUrl);
+            }
+            waAudioObjectUrl = URL.createObjectURL(blob);
+            whatsappMediaObjectUrls.add(waAudioObjectUrl);
+            state.mediaId = mediaId;
+            audio.src = waAudioObjectUrl;
+            audio.load();
+            try {
+                await audio.play();
+            } catch (error) {
+                if (error?.name !== 'NotSupportedError') throw error;
+                audio.pause();
+                waVoiceAudioLoading = true;
+                try {
+                    await reproducirFallbackWebAudioWA(buf, requestId);
+                } catch (fallbackError) {
+                    throw new Error(
+                        `${error.message || 'El navegador no admite este formato.'} ` +
+                        `El respaldo Web Audio también falló: ${fallbackError.message || fallbackError}`
+                    );
+                } finally {
+                    waVoiceAudioLoading = false;
+                }
+            }
+            actualizarControlesVozWA();
+        } catch (error) {
+            if (requestId === waAudioRequestId) {
+                actualizarControlesVozWA();
+                mostrarErrorReproduccionVozWA(error);
+            }
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    function establecerPosicionVozWA(seconds) {
+        const audio = window._waAudioState.audio;
+        const duration = duracionActualVozWA();
+        if (!Number.isFinite(duration) || duration <= 0) return;
+        const seekTo = Math.max(0, Math.min(duration, seconds));
+        if (waVoiceAudioBuffer) {
+            const wasPlaying = waVoiceAudioPlaying;
+            if (wasPlaying) limpiarFuenteFallbackVozWA(false);
+            waVoiceAudioOffset = seekTo;
+            if (wasPlaying) {
+                iniciarFuenteFallbackVozWA(seekTo).catch(mostrarErrorReproduccionVozWA);
+            }
+        } else if (audio.src) {
+            audio.currentTime = seekTo;
+        }
+        actualizarControlesVozWA();
+    }
+
+    function buscarPosicionVozWA(track, event) {
+        const state = window._waAudioState;
+        if (track.dataset.mediaId !== state.mediaId) return;
+        const bounds = track.getBoundingClientRect();
+        if (!bounds.width) return;
+        const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
+        establecerPosicionVozWA(ratio * duracionActualVozWA());
+    }
+
+    function cargarMiniaturasVisiblesWhatsApp(list, preservarScroll = false) {
+        whatsappMediaObserver?.disconnect();
+        whatsappMediaObserver = null;
+        const images = list.querySelectorAll(
+            '[data-wa-media-kind="imagen"], [data-wa-media-kind="sticker"]'
+        );
+        if (!images.length) return;
+        if (typeof IntersectionObserver !== 'function') {
+            Array.from(images).slice(0, 3).forEach(container =>
+                cargarMiniaturaWhatsApp(container, preservarScroll)
+            );
+            return;
+        }
+        whatsappMediaObserver = new IntersectionObserver(entries => {
+            for (const entry of entries) {
+                if (!entry.isIntersecting) continue;
+                whatsappMediaObserver.unobserve(entry.target);
+                cargarMiniaturaWhatsApp(entry.target, preservarScroll);
+            }
+        }, { root: list, rootMargin: '160px' });
+        images.forEach(container => whatsappMediaObserver.observe(container));
+    }
+
+    async function abrirMediaWhatsApp(mediaId, fileName, descargar) {
+        let popup = null;
+        if (!descargar) {
+            popup = window.open('about:blank', '_blank');
+            if (!popup) {
+                showToast('Permite ventanas emergentes para ver este archivo.', 'warning');
+                return;
+            }
+            popup.opener = null;
+        }
+        try {
+            const url = await obtenerBlobUrlMediaWA(mediaId, fileName);
+            if (descargar) {
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = fileName || 'archivo';
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+            } else if (popup) {
+                popup.location.href = url;
+            }
+        } catch (error) {
+            popup?.close();
+            showToast(error.message || 'No se pudo abrir el archivo.', 'error');
+        }
+    }
+
+    function desplazarAlFinalWhatsApp(box) {
+        if (!box) return;
+        requestAnimationFrame(() => {
+            box.scrollTop = box.scrollHeight;
+        });
+    }
+
+    function renderizarMediaMensajeWhatsApp(mensaje) {
+        if (mensaje.eliminado || !mensaje.mediaTipo) return '';
+        const mediaId = String(mensaje.mediaId || '');
+        const nombre = escaparHtmlWhatsApp(mensaje.mediaNombre || 'Archivo');
+        if (!/^[a-f\d]{24}$/i.test(mediaId)) {
+            return `<button type="button" class="wa-pending-media" data-wa-load-media="${escaparHtmlWhatsApp(mensaje._id || mensaje.messageId)}">Descargar / Cargar archivo</button>`;
+        }
+        const mediaKey = escaparHtmlWhatsApp(mediaId);
+        if (mensaje.mediaTipo === 'audio') {
+            return `<div class="wa-voice-player">
+                <button type="button" class="wa-voice-btn" data-media-id="${mediaKey}" aria-label="Reproducir nota de voz">▶</button>
+                <div class="wa-voice-track" data-media-id="${mediaKey}" role="slider" tabindex="0" aria-label="Posición de la nota de voz" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                    <div class="wa-voice-fill"></div>
+                </div>
+                <span class="wa-voice-time"><span class="wa-voice-current">0:00</span> / <span class="wa-voice-duration">0:00</span></span>
+                <button type="button" class="wa-voice-download" data-wa-media-action="download" data-media-id="${mediaKey}" data-file-name="${nombre}" title="Descargar audio" aria-label="Descargar audio">⬇</button>
+            </div>`;
+        }
+        if (mensaje.mediaTipo === 'sticker') {
+            return `<div class="wa-message-media wa-sticker-container" data-wa-media-kind="sticker" data-wa-media-id="${mediaKey}" data-wa-media-name="${nombre}"></div>`;
+        }
+        if (mensaje.mediaTipo === 'imagen') {
+            return `<div class="wa-message-media wa-media-loading" data-wa-media-kind="imagen" data-wa-media-id="${mediaKey}" data-wa-media-name="${nombre}"><span class="wa-media-loading">Cargando vista previa...</span></div>`;
+        }
+        const icon = mensaje.mediaTipo === 'video' ? 'bi-camera-video-fill' : 'bi-file-earmark-pdf-fill';
+        return `<div class="wa-message-media wa-media-document-card">
+            <i class="bi ${icon} wa-media-document-icon" aria-hidden="true"></i>
+            <div class="min-w-0"><div class="wa-media-document-name">${nombre}</div>
+              <div class="wa-media-actions">
+                <button type="button" data-wa-media-action="view" data-media-id="${mediaKey}" data-file-name="${nombre}">Ver</button>
+                <button type="button" data-wa-media-action="download" data-media-id="${mediaKey}" data-file-name="${nombre}">Descargar</button>
+              </div>
+            </div>
+          </div>`;
+    }
+
+    function renderizarFilaMensajeWhatsApp(mensaje) {
+        const fecha = mensaje.fecha ? new Date(mensaje.fecha) : null;
+        const hora = fecha && !Number.isNaN(fecha.getTime())
+            ? fecha.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })
+            : '';
+        const outgoing = mensaje.direccion === 'saliente';
+        const idMongo = escaparHtmlWhatsApp(mensaje._id || '');
+        const messageKey = escaparHtmlWhatsApp(mensaje.messageId || '');
+        const citado = mensaje.citado?.texto || mensaje.citado?.messageId
+            ? `<div class="wa-quoted-message" data-wa-quoted-key="${escaparHtmlWhatsApp(mensaje.citado.messageId || '')}" role="button" tabindex="0">
+                <strong>${escaparHtmlWhatsApp(mensaje.citado.remitente || 'Mensaje citado')}</strong>
+                <span>${escaparHtmlWhatsApp(mensaje.citado.texto || 'Archivo multimedia')}</span>
+              </div>`
+            : '';
+        let texto = mensaje.eliminado
+            ? String(mensaje.eliminadoTexto || '🚫 Este mensaje fue eliminado')
+            : String(mensaje.texto || '');
+        if (!mensaje.eliminado && mensaje.mediaTipo
+            && /^\[(?:Imagen recibida|Audio recibido|Video recibido|Documento recibido|Sticker)\]$/.test(texto.trim())) {
+            texto = '';
+        }
+        if (!mensaje.eliminado) texto = texto.replace(/^📎 [^\n]+(?:\n|$)/, '');
+        const textMarkup = texto.trim()
+            ? `<div class="wa-message-text${mensaje.eliminado ? ' wa-message-deleted' : ''}">${escaparHtmlWhatsApp(texto.trim())}</div>`
+            : '';
+        const mediaMarkup = renderizarMediaMensajeWhatsApp(mensaje);
+        const reactions = Array.isArray(mensaje.reacciones) && mensaje.reacciones.length
+            ? `<div class="wa-message-reactions">${mensaje.reacciones.map(reaction =>
+                `<span class="wa-reaction-pill" title="${escaparHtmlWhatsApp(reaction.de || '')}">${escaparHtmlWhatsApp(reaction.emoji || '')}</span>`
+            ).join('')}</div>`
+            : '';
+        const ack = Number(mensaje.ack) || 1;
+        const ackMarkup = outgoing
+            ? `<span class="wa-message-checks ${ack >= 3 ? 'is-read' : ack === 2 ? 'is-delivered' : 'is-pending'}" aria-label="${ack >= 3 ? 'Leído' : ack === 2 ? 'Entregado' : 'Enviado'}">${ack >= 2 ? '✓✓' : '✓'}</span>`
+            : '';
+        const mongoKey = idMongo || messageKey;
+        return `<div class="wa-message-row${outgoing ? ' is-outgoing' : ''}" data-wa-message-id="${mongoKey}" data-wa-message-key="${messageKey}">
+            <div class="whatsapp-message-bubble${outgoing ? ' is-outgoing' : ''}${mensaje.mediaTipo === 'audio' ? ' wa-audio-bubble' : ''}">
+                <div class="wa-message-tools">
+                    <button type="button" data-wa-reaction-toggle aria-label="Reaccionar" title="Reaccionar">😊</button>
+                    <button type="button" data-wa-menu-toggle aria-label="Más opciones" title="Más opciones">⌄</button>
+                </div>
+                <div class="wa-reaction-tray">
+                    ${['👍', '❤️', '😂', '😮', '😢', '🙏'].map(emoji =>
+                        `<button type="button" data-wa-emoji="${emoji}" aria-label="Reaccionar ${emoji}">${emoji}</button>`
+                    ).join('')}
+                </div>
+                <div class="wa-message-menu" hidden>
+                    <button type="button" data-wa-message-action="reply">Responder</button>
+                    <button type="button" data-wa-message-action="react">Reaccionar</button>
+                    <button type="button" data-wa-message-action="copy">Copiar</button>
+                    <button type="button" data-wa-message-action="forward">Reenviar</button>
+                    <button type="button" data-wa-message-action="delete">Eliminar</button>
+                </div>
+                ${citado}${textMarkup}${mediaMarkup}${reactions}
+                <span class="wa-message-meta">
+                    ${mensaje.editado ? '<span class="wa-message-edited">editado</span>' : ''}
+                    <span class="whatsapp-message-time">${escaparHtmlWhatsApp(hora)}</span>
+                    ${outgoing ? `<span class="wa-message-origin">${mensaje.origen === 'celular' ? 'Celular' : 'App'}</span>${ackMarkup}` : ''}
+                </span>
+            </div>
+        </div>`;
+    }
+
+    function actualizarFilaMensajeWhatsApp(mensaje) {
         const list = document.getElementById('whatsapp-message-list');
+        if (!list || !mensaje) return false;
+        const id = String(mensaje._id || '');
+        const key = String(mensaje.messageId || '');
+        const fila = Array.from(list.querySelectorAll('.wa-message-row')).find(item =>
+            (id && item.dataset.waMessageId === id)
+            || (key && item.dataset.waMessageKey === key)
+        );
+        if (!fila) return false;
+        const scrollTop = list.scrollTop;
+        const oldHeight = fila.offsetHeight;
+        const rowTop = fila.getBoundingClientRect().top - list.getBoundingClientRect().top + scrollTop;
+        const estabaArriba = rowTop < scrollTop;
+        const template = document.createElement('template');
+        template.innerHTML = renderizarFilaMensajeWhatsApp(mensaje).trim();
+        const newRow = template.content.firstElementChild;
+        if (!newRow) return false;
+        fila.replaceWith(newRow);
+        if (estabaArriba) {
+            requestAnimationFrame(() => {
+                list.scrollTop = scrollTop + newRow.offsetHeight - oldHeight;
+            });
+        }
+        cargarMiniaturasVisiblesWhatsApp(list, true);
+        sincronizarReproductorVozWhatsApp(list);
+        return true;
+    }
+
+    async function cargarMediaPendienteWhatsApp(button) {
+        const mensajeId = button.dataset.waLoadMedia;
+        if (!mensajeId) return;
+        button.disabled = true;
+        button.textContent = 'Cargando archivo...';
+        try {
+            const respuesta = await window.fetchAPI(
+                `/api/whatsapp/descargar-media/${encodeURIComponent(mensajeId)}`,
+                { method: 'POST', silent: true, skipOfflineQueue: true }
+            );
+            if (!respuesta?.success || !respuesta.mensaje) {
+                throw new Error(respuesta?.error || 'No se pudo recuperar el archivo.');
+            }
+            actualizarFilaMensajeWhatsApp(respuesta.mensaje);
+        } catch (error) {
+            button.disabled = false;
+            button.textContent = 'Descargar / Cargar archivo';
+            showToast(error.message || 'No se pudo recuperar el archivo.', 'error');
+        }
+    }
+
+    function cerrarMenuMensajeWhatsApp(row) {
+        row?.querySelector('.wa-message-menu')?.setAttribute('hidden', '');
+        row?.querySelector('.wa-reaction-tray')?.classList.remove('is-open');
+    }
+
+    function limpiarCitaWhatsApp() {
+        whatsappCitadoActivo = null;
+        const preview = document.getElementById('wa-reply-preview');
+        if (preview) preview.hidden = true;
+        const name = document.getElementById('wa-reply-name');
+        const text = document.getElementById('wa-reply-text');
+        if (name) name.textContent = '';
+        if (text) text.textContent = '';
+    }
+
+    function establecerCitaWhatsApp(row) {
+        if (!row) return;
+        whatsappCitadoActivo = row.dataset.waMessageKey || row.dataset.waMessageId || null;
+        if (!whatsappCitadoActivo) return;
+        const nombre = row.classList.contains('is-outgoing')
+            ? 'Tú'
+            : document.getElementById('whatsapp-chat-name')?.textContent || 'Contacto';
+        const texto = row.querySelector('.wa-message-text')?.textContent
+            || (row.querySelector('.wa-voice-player') ? 'Nota de voz'
+                : row.querySelector('.wa-message-media') ? 'Archivo multimedia'
+                    : 'Mensaje');
+        document.getElementById('wa-reply-name').textContent = nombre;
+        document.getElementById('wa-reply-text').textContent = texto;
+        document.getElementById('wa-reply-preview').hidden = false;
+        cerrarMenuMensajeWhatsApp(row);
+        document.getElementById('whatsapp-message-input')?.focus();
+    }
+
+    async function enviarReaccionWhatsApp(row, emoji) {
+        const mensajeId = row?.dataset.waMessageKey || row?.dataset.waMessageId;
+        if (!mensajeId) return;
+        try {
+            const respuesta = await window.fetchAPI('/api/whatsapp/reaccionar', {
+                method: 'POST',
+                body: JSON.stringify({ mensajeId, emoji }),
+                skipOfflineQueue: true,
+                silent: true
+            });
+            if (!respuesta?.success) throw new Error(respuesta?.error || 'No se pudo enviar la reacción.');
+            if (respuesta.mensaje) actualizarFilaMensajeWhatsApp(respuesta.mensaje);
+        } catch (error) {
+            showToast(error.message || 'No se pudo enviar la reacción.', 'error');
+        } finally {
+            cerrarMenuMensajeWhatsApp(row);
+        }
+    }
+
+    async function copiarMensajeWhatsApp(row) {
+        const texto = row?.querySelector('.wa-message-text')?.textContent || '';
+        if (!texto) {
+            showToast('Este mensaje no contiene texto para copiar.', 'info');
+            return;
+        }
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(texto);
+            } else {
+                const temporary = document.createElement('textarea');
+                temporary.value = texto;
+                temporary.style.position = 'fixed';
+                temporary.style.opacity = '0';
+                document.body.appendChild(temporary);
+                temporary.select();
+                const copied = document.execCommand('copy');
+                temporary.remove();
+                if (!copied) throw new Error('El navegador no permitió copiar el mensaje.');
+            }
+            showToast('Mensaje copiado.', 'success');
+        } catch (error) {
+            showToast(error.message || 'No se pudo copiar el mensaje.', 'error');
+        }
+        cerrarMenuMensajeWhatsApp(row);
+    }
+
+    async function reenviarMensajeWhatsApp(row) {
+        const result = await window.Swal.fire({
+            title: 'Reenviar mensaje',
+            text: 'Ingresa un teléfono de 10 dígitos.',
+            input: 'tel',
+            inputLabel: 'Teléfono de destino',
+            inputPlaceholder: 'Ej. 5512345678',
+            inputAttributes: { maxlength: '10', inputmode: 'numeric', autocomplete: 'tel' },
+            inputValidator: value => /^\d{10}$/.test(String(value || '').replace(/\D/g, ''))
+                ? undefined
+                : 'Ingresa un teléfono válido de 10 dígitos.',
+            showCancelButton: true,
+            confirmButtonText: 'Reenviar',
+            cancelButtonText: 'Cancelar'
+        });
+        if (!result.isConfirmed) return;
+        const mensajeId = row?.dataset.waMessageKey || row?.dataset.waMessageId;
+        try {
+            const respuesta = await window.fetchAPI('/api/whatsapp/reenviar', {
+                method: 'POST',
+                body: JSON.stringify({
+                    mensajeId,
+                    telefono: String(result.value || '').replace(/\D/g, '')
+                }),
+                skipOfflineQueue: true,
+                silent: true
+            });
+            if (!respuesta?.success) throw new Error(respuesta?.error || 'No se pudo reenviar el mensaje.');
+            showToast('Mensaje reenviado.', 'success');
+        } catch (error) {
+            showToast(error.message || 'No se pudo reenviar el mensaje.', 'error');
+        }
+        cerrarMenuMensajeWhatsApp(row);
+    }
+
+    async function eliminarMensajeWhatsAppDesdeUI(row) {
+        const saliente = row?.classList.contains('is-outgoing');
+        let paraTodos = false;
+        if (saliente) {
+            const result = await window.Swal.fire({
+                title: 'Eliminar mensaje',
+                input: 'radio',
+                inputOptions: {
+                    todos: 'Eliminar para todos',
+                    mi: 'Eliminar para mí'
+                },
+                inputValidator: value => value ? undefined : 'Elige cómo eliminar el mensaje.',
+                showCancelButton: true,
+                confirmButtonText: 'Eliminar',
+                cancelButtonText: 'Cancelar'
+            });
+            if (!result.isConfirmed) return;
+            paraTodos = result.value === 'todos';
+        } else {
+            const result = await window.Swal.fire({
+                title: '¿Eliminar este mensaje?',
+                text: 'El mensaje se eliminará de esta conversación.',
+                icon: 'warning',
+                showCancelButton: true,
+                confirmButtonText: 'Eliminar para mí',
+                cancelButtonText: 'Cancelar'
+            });
+            if (!result.isConfirmed) return;
+        }
+        const mensajeId = row?.dataset.waMessageKey || row?.dataset.waMessageId;
+        try {
+            const respuesta = await window.fetchAPI('/api/whatsapp/eliminar-mensaje', {
+                method: 'POST',
+                body: JSON.stringify({ mensajeId, paraTodos }),
+                skipOfflineQueue: true,
+                silent: true
+            });
+            if (!respuesta?.success) throw new Error(respuesta?.error || 'No se pudo eliminar el mensaje.');
+            if (respuesta.mensaje) actualizarFilaMensajeWhatsApp(respuesta.mensaje);
+        } catch (error) {
+            showToast(error.message || 'No se pudo eliminar el mensaje.', 'error');
+        }
+        cerrarMenuMensajeWhatsApp(row);
+    }
+
+    async function cargarMensajesWhatsApp(telefono, preservarScroll = false) {
+        if (!telefono || !localStorage.getItem('token') || typeof window.fetchAPI !== 'function') return;
+        const list = document.getElementById('whatsapp-message-list');
+        const scrollTopAnterior = list?.scrollTop || 0;
+        const scrollHeightAnterior = list?.scrollHeight || 0;
+        const respuesta = await window.fetchAPI(`/api/whatsapp/mensajes/${encodeURIComponent(telefono)}`, { silent: true });
         if (!list) return;
         const mensajes = respuesta.mensajes || [];
+        let ultimoDiaMensaje = '';
         list.innerHTML = mensajes.length ? mensajes.map(mensaje => {
-            const hora = mensaje.createdAt
-                ? new Date(mensaje.createdAt).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' })
+            const fechaMensaje = mensaje.fecha ? new Date(mensaje.fecha) : null;
+            const fechaValida = fechaMensaje && !Number.isNaN(fechaMensaje.getTime());
+            const diaMensaje = fechaValida ? fechaMensaje.toDateString() : '';
+            const separadorFecha = fechaValida && diaMensaje !== ultimoDiaMensaje
+                ? `<div class="wa-date-separator text-center small text-muted my-2" role="separator">${escaparHtmlWhatsApp(etiquetaFechaChatWhatsApp(fechaMensaje))}</div>`
                 : '';
-            return `<div class="whatsapp-message-bubble${mensaje.direccion === 'saliente' ? ' is-outgoing' : ''}">
-                ${escaparHtmlWhatsApp(mensaje.texto)}
-                <span class="whatsapp-message-time">${escaparHtmlWhatsApp(hora)}</span>
-            </div>`;
+            if (fechaValida) ultimoDiaMensaje = diaMensaje;
+            return `${separadorFecha}${renderizarFilaMensajeWhatsApp(mensaje)}`;
         }).join('') : '<div class="small text-muted text-center">Aún no hay mensajes. Escribe el primero.</div>';
-        list.scrollTop = list.scrollHeight;
+        sincronizarReproductorVozWhatsApp(list);
+        cargarMiniaturasVisiblesWhatsApp(list, preservarScroll);
+        if (preservarScroll) {
+            requestAnimationFrame(() => {
+                list.scrollTop = scrollTopAnterior + list.scrollHeight - scrollHeightAnterior;
+            });
+        } else {
+            desplazarAlFinalWhatsApp(list);
+        }
         await cargarConversacionesWhatsApp();
     }
 
     async function seleccionarConversacionWhatsApp(telefono) {
         const conversacion = whatsappConversaciones.find(item => String(item.telefono) === String(telefono));
+        if (String(whatsappTelefonoActivo) !== String(telefono)) liberarMediaWhatsApp();
+        if (String(whatsappTelefonoActivo) !== String(telefono)) limpiarCitaWhatsApp();
         whatsappTelefonoActivo = telefono;
         const container = document.getElementById('whatsapp-inbox-panel');
         const empty = document.getElementById('whatsapp-chat-empty');
         const content = document.getElementById('whatsapp-chat-content');
-        document.getElementById('whatsapp-chat-name').textContent = conversacion?.nombreContacto || telefono;
-        document.getElementById('whatsapp-chat-phone').textContent = telefono;
+        const nombre = conversacion?.nombreMostrar || conversacion?.nombreWhatsapp
+            || conversacion?.pushName || conversacion?.nombreContacto || telefono;
+        document.getElementById('whatsapp-chat-name').textContent = nombre;
+        document.getElementById('whatsapp-chat-phone').textContent = String(telefono).startsWith('lid_')
+            ? 'Contacto nuevo (WhatsApp)'
+            : telefono;
+        actualizarAvatarWhatsApp(
+            document.getElementById('whatsapp-chat-avatar'),
+            nombre,
+            telefono,
+            conversacion?.fotoUrl
+        );
         empty?.classList.add('d-none');
         content?.classList.remove('d-none');
         container?.classList.add('whatsapp-mobile-chat-active');
-        document.getElementById('whatsapp-message-list').innerHTML = '';
+        const messageBox = document.getElementById('whatsapp-message-list');
+        if (messageBox) messageBox.innerHTML = '';
+        desplazarAlFinalWhatsApp(messageBox);
         renderizarConversacionesWhatsApp();
         try {
             await cargarMensajesWhatsApp(telefono);
@@ -19722,6 +20755,101 @@ Fecha de firma: {{FECHA}}`;
         }
     }
 
+    function actualizarConversacionLocalWhatsApp(mensaje) {
+        const telefono = String(mensaje.telefono || '');
+        if (!telefono) return;
+        const activa = document.getElementById('modalCentroWhatsapp')?.classList.contains('is-open')
+            && String(whatsappTelefonoActivo) === telefono;
+        const actual = whatsappConversaciones.find(item => String(item.telefono) === telefono);
+        const nombre = mensaje.nombreMostrar || mensaje.nombreWhatsapp || mensaje.pushName
+            || mensaje.nombreContacto || actual?.nombreMostrar || actual?.nombreContacto || telefono;
+        const siguiente = {
+            ...actual,
+            telefono,
+            nombreMostrar: nombre,
+            nombreContacto: mensaje.nombreContacto || actual?.nombreContacto || nombre,
+            nombreWhatsapp: mensaje.nombreWhatsapp || actual?.nombreWhatsapp || '',
+            pushName: mensaje.pushName || actual?.pushName || '',
+            fotoUrl: mensaje.fotoUrl || actual?.fotoUrl || '',
+            ultimoMensaje: mensaje.texto || actual?.ultimoMensaje || '',
+            fecha: mensaje.fecha || new Date().toISOString(),
+            noLeidos: activa
+                ? 0
+                : (Number(actual?.noLeidos) || 0)
+                    + (mensaje.direccion === 'entrante'
+                        && !mensaje.actualizacionMedia
+                        && !mensaje.actualizacionHistorial ? 1 : 0)
+        };
+        whatsappConversaciones = [
+            siguiente,
+            ...whatsappConversaciones.filter(item => String(item.telefono) !== telefono)
+        ];
+        actualizarBadgeWhatsApp(whatsappConversaciones.reduce(
+            (total, item) => total + (Number(item.noLeidos) || 0),
+            0
+        ));
+        renderizarConversacionesWhatsApp();
+    }
+
+    function reproducirTonoWhatsApp() {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContext) return;
+        try {
+            whatsappAudioContext ||= new AudioContext();
+            if (whatsappAudioContext.state === 'suspended') whatsappAudioContext.resume().catch(() => {});
+            const oscillator = whatsappAudioContext.createOscillator();
+            const gain = whatsappAudioContext.createGain();
+            oscillator.type = 'sine';
+            oscillator.frequency.value = 880;
+            gain.gain.setValueAtTime(0.0001, whatsappAudioContext.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.055, whatsappAudioContext.currentTime + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.0001, whatsappAudioContext.currentTime + 0.16);
+            oscillator.connect(gain);
+            gain.connect(whatsappAudioContext.destination);
+            oscillator.start();
+            oscillator.stop(whatsappAudioContext.currentTime + 0.17);
+        } catch (error) {
+            console.warn('[WhatsApp] No se pudo reproducir la notificación de audio:', error.message);
+        }
+    }
+
+    function mostrarNotificacionWhatsApp(mensaje) {
+        let container = document.getElementById('wa-notification-container');
+        if (!container) {
+            container = document.createElement('div');
+            container.id = 'wa-notification-container';
+            container.setAttribute('aria-live', 'polite');
+            document.body.appendChild(container);
+        }
+        const telefono = String(mensaje.telefono || '');
+        const nombre = mensaje.nombreMostrar || mensaje.nombreWhatsapp || mensaje.pushName
+            || mensaje.nombreContacto || telefono;
+        const toast = document.createElement('button');
+        toast.type = 'button';
+        toast.className = 'wa-notification-toast';
+        toast.dataset.whatsappConversation = telefono;
+        const avatar = document.createElement('span');
+        avatar.className = 'wa-avatar';
+        actualizarAvatarWhatsApp(avatar, nombre, telefono, mensaje.fotoUrl);
+        const copy = document.createElement('span');
+        copy.className = 'wa-notification-copy';
+        const name = document.createElement('span');
+        name.className = 'wa-notification-name';
+        name.textContent = nombre;
+        const preview = document.createElement('span');
+        preview.className = 'wa-notification-preview';
+        preview.textContent = mensaje.texto || 'Nuevo mensaje';
+        copy.append(name, preview);
+        toast.append(avatar, copy);
+        container.appendChild(toast);
+        while (container.children.length > 4) {
+            const oldest = container.firstElementChild;
+            clearTimeout(Number(oldest.dataset.dismissTimer));
+            oldest.remove();
+        }
+        toast.dataset.dismissTimer = String(window.setTimeout(() => toast.remove(), 7000));
+    }
+
     function inicializarSocketWhatsapp() {
         const token = localStorage.getItem('token');
         if (!token || typeof window.io !== 'function') return;
@@ -19735,15 +20863,112 @@ Fecha de firma: {{FECHA}}`;
         });
         window.whatsappSocket = socket;
         socket.on('whatsapp:status', aplicarEstadoWhatsApp);
-        socket.on('whatsapp:qr', payload => mostrarQrWhatsApp(payload?.qr));
+        socket.on('whatsapp:qr', payload => {
+            if (!payload?.qr) return;
+            aplicarEstadoWhatsApp({
+                status: 'qr',
+                connected: false,
+                qr: payload.qr,
+                qrAvailable: true
+            });
+        });
         socket.on('whatsapp:mensaje', mensaje => {
             const telefono = String(mensaje.telefono || '');
-            if (telefono === String(whatsappTelefonoActivo)) {
+            if (!telefono) return;
+            programarCargaConversacionesWhatsApp();
+            if (!mensaje.actualizacionHistorial) actualizarConversacionLocalWhatsApp(mensaje);
+            if (mensaje.direccion === 'entrante'
+                && !mensaje.actualizacionMedia
+                && !mensaje.actualizacionHistorial) {
+                reproducirTonoWhatsApp();
+                mostrarNotificacionWhatsApp(mensaje);
+            }
+            if (telefono === String(whatsappTelefonoActivo)
+                && !mensaje.actualizacionHistorial
+                && document.getElementById('modalCentroWhatsapp')?.classList.contains('is-open')) {
                 cargarMensajesWhatsApp(telefono).catch(error => console.error('[WhatsApp] Error actualizando chat:', error));
-            } else if (document.getElementById('modalCentroWhatsapp')?.classList.contains('is-open')) {
-                cargarConversacionesWhatsApp();
-            } else if (mensaje.direccion === 'entrante') {
-                actualizarBadgeWhatsApp(whatsappUnreadTotal + 1);
+            }
+        });
+        socket.on('whatsapp:mensaje_actualizado', mensaje => {
+            const telefono = String(mensaje?.telefono || '');
+            if (!telefono) return;
+            programarCargaConversacionesWhatsApp();
+            if (telefono !== String(whatsappTelefonoActivo)
+                || !document.getElementById('modalCentroWhatsapp')?.classList.contains('is-open')) return;
+            if (!actualizarFilaMensajeWhatsApp(mensaje)) {
+                cargarMensajesWhatsApp(telefono, true).catch(error =>
+                    console.error('[WhatsApp] Error aplicando actualización del mensaje:', error)
+                );
+            }
+        });
+        socket.on('whatsapp:historial_actualizado', payload => {
+            programarCargaConversacionesWhatsApp();
+            const telefono = String(whatsappTelefonoActivo || '');
+            const telefonos = Array.isArray(payload?.telefonos) ? payload.telefonos.map(String) : [];
+            if (telefono
+                && (!telefonos.length || telefonos.includes(telefono))
+                && document.getElementById('modalCentroWhatsapp')?.classList.contains('is-open')) {
+                cargarMensajesWhatsApp(telefono, true).catch(error =>
+                    console.error('[WhatsApp] Error actualizando el historial del chat:', error)
+                );
+            }
+        });
+        socket.on('whatsapp:contacto', contacto => {
+            const telefonoAnterior = String(contacto.telefonoAnterior || '');
+            if (telefonoAnterior) {
+                whatsappConversaciones = whatsappConversaciones.filter(
+                    item => String(item.telefono) !== telefonoAnterior
+                );
+                if (String(whatsappTelefonoActivo) === telefonoAnterior) {
+                    whatsappTelefonoActivo = String(contacto.telefono);
+                    cargarConversacionesWhatsApp().then(() =>
+                        seleccionarConversacionWhatsApp(String(contacto.telefono))
+                    );
+                } else if (document.getElementById('modalCentroWhatsapp')?.classList.contains('is-open')) {
+                    cargarConversacionesWhatsApp();
+                }
+            }
+            document.querySelectorAll('.wa-notification-toast').forEach(toast => {
+                if (String(toast.dataset.whatsappConversation) !== String(contacto.telefono)) return;
+                const nombre = contacto.nombreWhatsapp || contacto.pushName
+                    || toast.querySelector('.wa-notification-name')?.textContent
+                    || contacto.telefono;
+                const label = toast.querySelector('.wa-notification-name');
+                if (label) label.textContent = nombre;
+                actualizarAvatarWhatsApp(
+                    toast.querySelector('.wa-avatar'),
+                    nombre,
+                    contacto.telefono,
+                    contacto.fotoUrl
+                );
+            });
+            const index = whatsappConversaciones.findIndex(
+                item => String(item.telefono) === String(contacto.telefono)
+            );
+            if (index >= 0) {
+                whatsappConversaciones[index] = {
+                    ...whatsappConversaciones[index],
+                    nombreWhatsapp: contacto.nombreWhatsapp || whatsappConversaciones[index].nombreWhatsapp,
+                    pushName: contacto.pushName || whatsappConversaciones[index].pushName,
+                    nombreMostrar: contacto.nombreWhatsapp || contacto.pushName
+                        || whatsappConversaciones[index].nombreMostrar,
+                    fotoUrl: contacto.fotoUrl || whatsappConversaciones[index].fotoUrl
+                };
+                renderizarConversacionesWhatsApp();
+                if (String(whatsappTelefonoActivo) === String(contacto.telefono)) {
+                    const actualizada = whatsappConversaciones[index];
+                    document.getElementById('whatsapp-chat-name').textContent = actualizada.nombreMostrar;
+                    document.getElementById('whatsapp-chat-phone').textContent =
+                        String(actualizada.telefono).startsWith('lid_')
+                            ? 'Contacto nuevo (WhatsApp)'
+                            : actualizada.telefono;
+                    actualizarAvatarWhatsApp(
+                        document.getElementById('whatsapp-chat-avatar'),
+                        actualizada.nombreMostrar,
+                        actualizada.telefono,
+                        actualizada.fotoUrl
+                    );
+                }
             }
         });
         socket.on('connect_error', error => {
@@ -19752,15 +20977,6 @@ Fecha de firma: {{FECHA}}`;
     }
 
     window.enviarRecordatorioWhatsAppDirecto = async function({ telefono, texto, nombreContacto, polizaId } = {}) {
-        const digits = String(telefono || '').replace(/\D/g, '');
-        const waTelefono = digits.length === 10 ? `52${digits}` : digits;
-        const waUrl = `https://wa.me/${waTelefono}?text=${encodeURIComponent(String(texto || ''))}`;
-        if (!window.whatsappEstado?.connected) {
-            window.open(waUrl, '_blank', 'noopener,noreferrer');
-            return { sent: false, fallback: true };
-        }
-
-        const fallbackWindow = window.open('about:blank', '_blank');
         try {
             const respuesta = await window.fetchAPI('/api/whatsapp/enviar', {
                 method: 'POST',
@@ -19769,19 +20985,12 @@ Fecha de firma: {{FECHA}}`;
                 silent: true
             });
             if (!respuesta?.success) throw new Error(respuesta?.error || 'No se pudo enviar el mensaje directo.');
-            fallbackWindow?.close();
             return { sent: true, mensaje: respuesta.mensaje };
         } catch (error) {
             if (/WhatsApp no está conectado/i.test(error.message || '')) {
                 aplicarEstadoWhatsApp({ status: 'disconnected', connected: false, qr: null });
             }
-            if (fallbackWindow) {
-                fallbackWindow.opener = null;
-                fallbackWindow.location.href = waUrl;
-            } else {
-                window.open(waUrl, '_blank', 'noopener,noreferrer');
-            }
-            return { sent: false, fallback: true, error };
+            return { sent: false, error };
         }
     };
 
@@ -19794,6 +21003,33 @@ Fecha de firma: {{FECHA}}`;
         function cerrarCentroWhatsapp() {
             modalEl.classList.remove('is-open');
             modalEl.setAttribute('aria-hidden', 'true');
+            detenerPollingQrWhatsApp();
+        }
+
+        async function solicitarQrWhatsApp(endpoint, button, textoPlaceholder) {
+            button.disabled = true;
+            const image = document.getElementById('whatsapp-qr-image');
+            const placeholder = document.getElementById('whatsapp-qr-placeholder');
+            image?.classList.add('d-none');
+            placeholder?.classList.remove('d-none');
+            if (placeholder) placeholder.textContent = textoPlaceholder;
+            aplicarEstadoWhatsApp({ status: 'connecting', connected: false, qr: null });
+            try {
+                const respuesta = await window.fetchAPI(endpoint, {
+                    method: 'POST',
+                    body: '{}',
+                    skipOfflineQueue: true,
+                    silent: true
+                });
+                aplicarEstadoWhatsApp(respuesta);
+                if (respuesta.qr) mostrarQrWhatsApp(respuesta.qr);
+                sincronizarPollingQrWhatsApp();
+            } catch (error) {
+                aplicarEstadoWhatsApp({ status: 'disconnected', connected: false, qr: null });
+                showToast(error.message || 'No se pudo iniciar WhatsApp.', 'error');
+            } finally {
+                button.disabled = false;
+            }
         }
 
         document.addEventListener('click', event => {
@@ -19802,6 +21038,7 @@ Fecha de firma: {{FECHA}}`;
                 event.preventDefault();
                 modalEl.classList.add('is-open');
                 modalEl.setAttribute('aria-hidden', 'false');
+                sincronizarPollingQrWhatsApp();
                 inicializarSocketWhatsapp();
                 cargarEstadoWhatsApp();
                 cargarConversacionesWhatsApp();
@@ -19823,6 +21060,19 @@ Fecha de firma: {{FECHA}}`;
                 event.preventDefault();
                 cerrarCentroWhatsapp();
             }
+        });
+        document.addEventListener('click', event => {
+            const toast = event.target.closest('.wa-notification-toast');
+            if (!toast || !toast.dataset.whatsappConversation) return;
+            clearTimeout(Number(toast.dataset.dismissTimer));
+            toast.remove();
+            const telefono = toast.dataset.whatsappConversation;
+            modalEl.classList.add('is-open');
+            modalEl.setAttribute('aria-hidden', 'false');
+            sincronizarPollingQrWhatsApp();
+            inicializarSocketWhatsapp();
+            cargarEstadoWhatsApp();
+            cargarConversacionesWhatsApp().then(() => seleccionarConversacionWhatsApp(telefono));
         });
         document.getElementById('whatsapp-conversation-search')?.addEventListener('input', renderizarConversacionesWhatsApp);
         document.getElementById('whatsapp-new-chat-button')?.addEventListener('click', async () => {
@@ -19859,6 +21109,130 @@ Fecha de firma: {{FECHA}}`;
             document.getElementById('whatsapp-inbox-panel')?.classList.remove('whatsapp-mobile-chat-active');
         });
         const formularioEnviar = document.getElementById('wa-form-enviar');
+        const messageInput = document.getElementById('whatsapp-message-input');
+        document.getElementById('wa-reply-cancel')?.addEventListener('click', limpiarCitaWhatsApp);
+        const ajustarAlturaMensaje = () => {
+            if (!messageInput) return;
+            messageInput.style.height = 'auto';
+            messageInput.style.height = `${Math.min(messageInput.scrollHeight, 120)}px`;
+        };
+        messageInput?.addEventListener('input', ajustarAlturaMensaje);
+        messageInput?.addEventListener('keydown', event => {
+            if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+            event.preventDefault();
+            if (formularioEnviar?.requestSubmit) formularioEnviar.requestSubmit();
+            else formularioEnviar?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        });
+        const messageList = document.getElementById('whatsapp-message-list');
+        messageList?.addEventListener('click', async event => {
+            const row = event.target.closest('.wa-message-row');
+            if (!event.target.closest('.wa-message-menu, .wa-message-tools, .wa-reaction-tray')) {
+                messageList.querySelectorAll('.wa-message-row').forEach(item => cerrarMenuMensajeWhatsApp(item));
+            }
+            const pendingMedia = event.target.closest('[data-wa-load-media]');
+            if (pendingMedia) {
+                event.preventDefault();
+                event.stopPropagation();
+                await cargarMediaPendienteWhatsApp(pendingMedia);
+                return;
+            }
+            const emojiButton = event.target.closest('[data-wa-emoji]');
+            if (emojiButton && row) {
+                event.preventDefault();
+                event.stopPropagation();
+                await enviarReaccionWhatsApp(row, emojiButton.dataset.waEmoji);
+                return;
+            }
+            const reactionToggle = event.target.closest('[data-wa-reaction-toggle]');
+            if (reactionToggle && row) {
+                event.preventDefault();
+                event.stopPropagation();
+                row.querySelector('.wa-reaction-tray')?.classList.toggle('is-open');
+                return;
+            }
+            const menuToggle = event.target.closest('[data-wa-menu-toggle]');
+            if (menuToggle && row) {
+                event.preventDefault();
+                event.stopPropagation();
+                const menu = row.querySelector('.wa-message-menu');
+                if (menu) menu.hidden = !menu.hidden;
+                return;
+            }
+            const menuAction = event.target.closest('[data-wa-message-action]');
+            if (menuAction && row) {
+                event.preventDefault();
+                event.stopPropagation();
+                const action = menuAction.dataset.waMessageAction;
+                if (action === 'reply') establecerCitaWhatsApp(row);
+                else if (action === 'react') {
+                    row.querySelector('.wa-message-menu').hidden = true;
+                    row.querySelector('.wa-reaction-tray')?.classList.add('is-open');
+                } else if (action === 'copy') await copiarMensajeWhatsApp(row);
+                else if (action === 'forward') await reenviarMensajeWhatsApp(row);
+                else if (action === 'delete') await eliminarMensajeWhatsAppDesdeUI(row);
+                return;
+            }
+            const quoted = event.target.closest('.wa-quoted-message');
+            if (quoted) {
+                event.preventDefault();
+                event.stopPropagation();
+                const messageKey = quoted.dataset.waQuotedKey;
+                const targetRow = Array.from(messageList.querySelectorAll('.wa-message-row'))
+                    .find(item => item.dataset.waMessageKey === messageKey);
+                targetRow?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                if (targetRow) {
+                    targetRow.classList.add('wa-message-highlight');
+                    window.setTimeout(() => targetRow.classList.remove('wa-message-highlight'), 1200);
+                }
+                return;
+            }
+            const voiceButton = event.target.closest('.wa-voice-btn');
+            if (voiceButton) {
+                event.preventDefault();
+                event.stopPropagation();
+                alternarReproduccionVozWA(voiceButton);
+                return;
+            }
+            const voiceTrack = event.target.closest('.wa-voice-track');
+            if (voiceTrack) {
+                event.preventDefault();
+                event.stopPropagation();
+                buscarPosicionVozWA(voiceTrack, event);
+                return;
+            }
+            const button = event.target.closest('[data-wa-media-action]');
+            if (!button) return;
+            event.stopPropagation();
+            abrirMediaWhatsApp(
+                button.dataset.mediaId,
+                button.dataset.fileName,
+                button.dataset.waMediaAction === 'download'
+            );
+        });
+        messageList?.addEventListener('keydown', event => {
+            const quoted = event.target.closest('.wa-quoted-message');
+            if (!quoted || !['Enter', ' '].includes(event.key)) return;
+            event.preventDefault();
+            quoted.click();
+        });
+        document.addEventListener('click', event => {
+            if (event.target.closest('.wa-message-row')) return;
+            messageList?.querySelectorAll('.wa-message-row').forEach(row => cerrarMenuMensajeWhatsApp(row));
+        });
+        document.getElementById('whatsapp-message-list')?.addEventListener('keydown', event => {
+            const track = event.target.closest('.wa-voice-track');
+            if (!track || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (track.dataset.mediaId !== window._waAudioState.mediaId) return;
+            const duration = duracionActualVozWA();
+            if (!duration) return;
+            if (event.key === 'Home') establecerPosicionVozWA(0);
+            else if (event.key === 'End') establecerPosicionVozWA(duration);
+            else establecerPosicionVozWA(
+                tiempoActualVozWA() + (event.key === 'ArrowRight' ? 5 : -5)
+            );
+        });
         const botonAdjuntar = document.getElementById('wa-btn-adjuntar');
         const inputArchivo = document.getElementById('wa-input-archivo');
         botonAdjuntar?.addEventListener('click', () => inputArchivo?.click());
@@ -19883,6 +21257,7 @@ Fecha de firma: {{FECHA}}`;
                 formData.append('telefono', telefono);
                 formData.append('caption', caption);
                 formData.append('nombreContacto', document.getElementById('whatsapp-chat-name')?.textContent || '');
+                if (whatsappCitadoActivo) formData.append('citadoMessageId', whatsappCitadoActivo);
                 const respuesta = await window.fetchAPI('/api/whatsapp/enviar-archivo', {
                     method: 'POST',
                     body: formData,
@@ -19895,7 +21270,9 @@ Fecha de firma: {{FECHA}}`;
                 }
                 if (String(whatsappTelefonoActivo) === telefono && input) {
                     input.value = '';
-                    await cargarMensajesWhatsApp(telefono);
+                    limpiarCitaWhatsApp();
+                    ajustarAlturaMensaje();
+                    await cargarMensajesWhatsApp(telefono, true);
                 } else {
                     await cargarConversacionesWhatsApp();
                 }
@@ -19920,12 +21297,15 @@ Fecha de firma: {{FECHA}}`;
                     body: JSON.stringify({
                         telefono: whatsappTelefonoActivo,
                         texto,
-                        nombreContacto: document.getElementById('whatsapp-chat-name').textContent
+                        nombreContacto: document.getElementById('whatsapp-chat-name').textContent,
+                        citadoMessageId: whatsappCitadoActivo
                     }),
                     skipOfflineQueue: true,
                     silent: true
                 });
                 input.value = '';
+                limpiarCitaWhatsApp();
+                ajustarAlturaMensaje();
                 await cargarMensajesWhatsApp(whatsappTelefonoActivo);
             } catch (error) {
                 showToast(error.message || 'No se pudo enviar el mensaje.', 'error');
@@ -19934,34 +21314,14 @@ Fecha de firma: {{FECHA}}`;
                 input.focus();
             }
         });
-        document.getElementById('whatsapp-reconnect-button')?.addEventListener('click', async () => {
-            try {
-                await window.fetchAPI('/api/whatsapp/reconectar', {
-                    method: 'POST',
-                    body: '{}',
-                    skipOfflineQueue: true,
-                    silent: true
-                });
-                aplicarEstadoWhatsApp({ status: 'connecting', connected: false });
-            } catch (error) {
-                showToast(error.message || 'No se pudo iniciar WhatsApp.', 'error');
-            }
-        });
-        document.getElementById('whatsapp-regenerate-qr')?.addEventListener('click', async () => {
-            try {
-                await window.fetchAPI('/api/whatsapp/reconectar', {
-                    method: 'POST',
-                    body: JSON.stringify({ regenerar: true }),
-                    skipOfflineQueue: true,
-                    silent: true
-                });
-                document.getElementById('whatsapp-qr-image')?.classList.add('d-none');
-                document.getElementById('whatsapp-qr-placeholder')?.classList.remove('d-none');
-                document.getElementById('whatsapp-qr-placeholder').textContent = 'Generando un nuevo código QR...';
-            } catch (error) {
-                showToast(error.message || 'No se pudo regenerar el QR.', 'error');
-            }
-        });
+        document.querySelectorAll('#btn-wa-conectar, #whatsapp-reconnect-button')
+            .forEach(button => button.addEventListener('click', () =>
+                solicitarQrWhatsApp('/api/whatsapp/conectar', button, 'Conectando...')
+            ));
+        document.querySelectorAll('#btn-wa-regenerar-qr, #whatsapp-regenerate-qr')
+            .forEach(button => button.addEventListener('click', () =>
+                solicitarQrWhatsApp('/api/whatsapp/regenerar-qr', button, 'Generando un nuevo código QR...')
+            ));
         document.getElementById('whatsapp-unlink-button')?.addEventListener('click', async () => {
             const confirmado = await Swal.fire({
                 title: '¿Desvincular WhatsApp?',

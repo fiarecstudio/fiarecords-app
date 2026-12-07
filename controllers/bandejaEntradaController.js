@@ -525,6 +525,7 @@ async function aplicarPoliticasEntrantes(connection, mailbox, emails, empresaId)
         .find(({ name, attributes }) => getMailboxRole(name, attributes) === 'spam')?.name;
     const bodyRules = rules.some(rule => rule.condicion.campo === 'cuerpo');
     const visibleEmails = [];
+    let avisoCarpetaInexistenteEmitido = false;
 
     for (const email of emails) {
         const uid = Number(email.id);
@@ -566,7 +567,14 @@ async function aplicarPoliticasEntrantes(connection, mailbox, emails, empresaId)
             email.flagged ||= flagged;
             visibleEmails.push(email);
         } catch (error) {
-            console.error(`[BandejaEntrada] No fue posible aplicar políticas al correo ${email.id}:`, error);
+            if (String(error.message || '').includes('La carpeta solicitada no existe en el servidor IMAP')) {
+                if (!avisoCarpetaInexistenteEmitido) {
+                    console.warn('[BandejaEntrada] Carpeta IMAP omitida:', error.message);
+                    avisoCarpetaInexistenteEmitido = true;
+                }
+            } else {
+                console.error(`[BandejaEntrada] No fue posible aplicar políticas al correo ${email.id}:`, error);
+            }
             visibleEmails.push(email);
         }
     }

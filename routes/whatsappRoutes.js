@@ -2,7 +2,8 @@ const express = require('express');
 const mongoose = require('mongoose');
 const multer = require('multer');
 const Poliza = require('../models/Poliza');
-const Cliente = require('../models/Cliente');
+const WhatsappContacto = require('../models/WhatsappContacto');
+const WhatsappMedia = require('../models/WhatsappMedia');
 const WhatsappMensaje = require('../models/WhatsappMensaje');
 const whatsappService = require('../services/whatsappService');
 const { applyTenantFilter } = require('../middleware/tenantFilter');
@@ -14,14 +15,23 @@ const uploadArchivoWhatsApp = multer({
 });
 
 function variantesTelefono(telefono) {
+    if (!/^\d{10}$/.test(telefono)) return [telefono];
     return [telefono, `52${telefono}`, `521${telefono}`];
 }
 
 function normalizarTelefonoConsulta(value) {
-    const digits = String(value || '').replace(/\D/g, '');
+    const raw = String(value || '').trim();
+    if (/^lid_[A-Za-z0-9._:-]+$/.test(raw)) return raw;
+    const digits = raw.replace(/\D/g, '');
     if (/^521\d{10}$/.test(digits)) return digits.slice(3);
     if (/^52\d{10}$/.test(digits)) return digits.slice(2);
-    return /^\d{10}$/.test(digits) ? digits : '';
+    return /^\d{10,15}$/.test(digits) ? digits : '';
+}
+
+function decodificarNombreWA(nombre) {
+    const texto = String(nombre || '').trim();
+    if (!/^(?:[0-9A-Fa-f]{2}\s+)+[0-9A-Fa-f]{2}$/.test(texto)) return texto;
+    return Buffer.from(texto.replace(/\s+/g, ''), 'hex').toString('utf8');
 }
 
 function cargarArchivoWhatsApp(req, res, next) {
@@ -34,8 +44,72 @@ function cargarArchivoWhatsApp(req, res, next) {
     });
 }
 
+async function iniciarWhatsAppYEsperarQr(regenerar) {
+    let inicioError = null;
+    let respuestaEnviada = false;
+    const inicio = whatsappService.reconectarWhatsApp(regenerar);
+    inicio.catch(error => {
+        inicioError = error;
+        if (respuestaEnviada) {
+            console.error('[WhatsApp] No se pudo iniciar la conexión:', error.message);
+        }
+    });
+
+    const limite = Date.now() + 3000;
+    let estadoActual = whatsappService.obtenerEstado();
+    while (!estadoActual.qr && !estadoActual.conectado && Date.now() < limite) {
+        if (inicioError) throw inicioError;
+        await new Promise(resolve => setTimeout(resolve, 100));
+        estadoActual = whatsappService.obtenerEstado();
+    }
+    if (inicioError) throw inicioError;
+    respuestaEnviada = true;
+    return estadoActual;
+}
+
 router.get('/estado', (req, res) => {
-    res.json({ success: true, ...whatsappService.obtenerEstado() });
+    const estado = whatsappService.obtenerEstado();
+    res.json({
+        success: true,
+        ...estado,
+        estado: estado.estado,
+        qr: estado.qr,
+        conectado: estado.conectado
+    });
+});
+
+router.post('/conectar', async (req, res, next) => {
+    try {
+        const estado = await iniciarWhatsAppYEsperarQr(false);
+        res.json({
+            success: true,
+            ok: true,
+            estado: estado.estado,
+            qr: estado.qr,
+            conectado: estado.conectado,
+            status: estado.status,
+            connected: estado.connected
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+router.post('/regenerar-qr', async (req, res, next) => {
+    try {
+        const estado = await iniciarWhatsAppYEsperarQr(true);
+        res.json({
+            success: true,
+            ok: true,
+            estado: estado.estado,
+            qr: estado.qr,
+            conectado: estado.conectado,
+            status: estado.status,
+            connected: estado.connected
+        });
+    } catch (error) {
+        next(error);
+    }
 });
 
 router.post('/reconectar', async (req, res, next) => {
@@ -59,7 +133,7 @@ router.post('/desvincular', async (req, res, next) => {
 router.get('/conversaciones', applyTenantFilter, async (req, res, next) => {
     try {
         const conversaciones = await WhatsappMensaje.aggregate([
-            { $sort: { createdAt: -1 } },
+            { $sort: { fecha: -1 } },
             {
                 $group: {
                     _id: '$telefono',
@@ -81,9 +155,15 @@ router.get('/conversaciones', applyTenantFilter, async (req, res, next) => {
                     telefono: '$_id',
                     jid: '$ultimoMensaje.jid',
                     nombreContacto: '$ultimoMensaje.nombreContacto',
-                    ultimoMensaje: '$ultimoMensaje.texto',
+                    ultimoMensaje: {
+                        $cond: [
+                            '$ultimoMensaje.eliminado',
+                            '$ultimoMensaje.eliminadoTexto',
+                            '$ultimoMensaje.texto'
+                        ]
+                    },
                     direccion: '$ultimoMensaje.direccion',
-                    fecha: '$ultimoMensaje.createdAt',
+                    fecha: '$ultimoMensaje.fecha',
                     noLeidos: 1
                 }
             },
@@ -91,13 +171,22 @@ router.get('/conversaciones', applyTenantFilter, async (req, res, next) => {
             { $limit: 300 }
         ]);
 
-        const telefonos = conversaciones
+        const telefonosConversacion = conversaciones
             .map(conversacion => normalizarTelefonoConsulta(conversacion.telefono))
-            .filter(Boolean);
-        if (telefonos.length) {
-            const telefonosSet = [...new Set(telefonos)];
-            const variantes = [...new Set(telefonosSet.flatMap(variantesTelefono))];
+            .filter(telefono => telefono && !telefono.startsWith('lid_'));
+        const telefonosSet = [...new Set(telefonosConversacion.map(telefono => telefono.slice(-10)))];
+        const contactosPorTelefono = new Map();
+        const nombresPorTelefono = new Map();
+        const contactos = conversaciones.map(conversacion => normalizarTelefonoConsulta(conversacion.telefono)).filter(Boolean);
+        const variantes = [...new Set(telefonosSet.flatMap(variantesTelefono))];
+        if (contactos.length) {
             const filtroTenant = req.tenantFilter || {};
+            const contactosWhatsapp = await WhatsappContacto.find({ telefono: { $in: contactos } })
+                .select('telefono jid nombreWhatsapp pushName fotoUrl')
+                .lean();
+            for (const contacto of contactosWhatsapp) {
+                contactosPorTelefono.set(contacto.telefono, contacto);
+            }
             const polizas = await Poliza.collection.find({
                 ...filtroTenant,
                 deletedAt: null,
@@ -109,45 +198,112 @@ router.get('/conversaciones', applyTenantFilter, async (req, res, next) => {
                 cliente: 1,
                 clienteTelefono: 1,
                 telefono: 1,
-                clienteId: 1,
                 updatedAt: 1
             }).sort({ updatedAt: -1 }).toArray();
-            const clienteIds = [...new Set(polizas
-                .map(poliza => poliza.clienteId)
-                .filter(Boolean)
-                .map(id => String(id)))];
-            const filtroClientes = {
-                ...filtroTenant,
-                deletedAt: null,
-                $or: [
-                    { telefono: { $in: variantes } },
-                    { _id: { $in: clienteIds.filter(id => mongoose.Types.ObjectId.isValid(id)).map(id => new mongoose.Types.ObjectId(id)) } }
-                ]
-            };
-            const clientes = await Cliente.find(filtroClientes).select('nombre telefono').lean();
-            const nombresPorClienteId = new Map(
-                clientes.map(cliente => [String(cliente._id), cliente.nombre])
-            );
-            const nombresPorTelefono = new Map();
-            for (const cliente of clientes) {
-                const telefono = normalizarTelefonoConsulta(cliente.telefono);
-                if (telefono && cliente.nombre) nombresPorTelefono.set(telefono, cliente.nombre);
-            }
             for (const poliza of polizas) {
-                const telefono = normalizarTelefonoConsulta(poliza.clienteTelefono || poliza.telefono);
-                const nombre = nombresPorClienteId.get(String(poliza.clienteId || '')) || poliza.cliente;
+                const telefonoNormalizado = normalizarTelefonoConsulta(poliza.clienteTelefono || poliza.telefono);
+                const telefono = telefonoNormalizado && !telefonoNormalizado.startsWith('lid_')
+                    ? telefonoNormalizado.slice(-10)
+                    : '';
+                const nombre = decodificarNombreWA(poliza.cliente);
                 if (telefono && nombre && !nombresPorTelefono.has(telefono)) {
                     nombresPorTelefono.set(telefono, nombre);
                 }
             }
             for (const conversacion of conversaciones) {
                 const telefono = normalizarTelefonoConsulta(conversacion.telefono);
-                conversacion.nombreContacto = nombresPorTelefono.get(telefono)
+                const contacto = contactosPorTelefono.get(telefono);
+                const telefonoContrato = telefono && !telefono.startsWith('lid_') ? telefono.slice(-10) : '';
+                conversacion.nombreContacto = decodificarNombreWA(conversacion.nombreContacto);
+                conversacion.nombreWhatsapp = decodificarNombreWA(contacto?.nombreWhatsapp);
+                conversacion.pushName = decodificarNombreWA(contacto?.pushName);
+                conversacion.fotoUrl = contacto?.fotoUrl || '';
+                conversacion.nombreMostrar = [
+                    conversacion.nombreWhatsapp,
+                    conversacion.pushName,
+                    nombresPorTelefono.get(telefonoContrato),
+                    conversacion.nombreContacto,
+                    telefono
+                ].map(decodificarNombreWA).find(Boolean) || '';
+            }
+        }
+        for (const conversacion of conversaciones) {
+            if (!conversacion.nombreMostrar) {
+                const contacto = contactosPorTelefono.get(conversacion.telefono);
+                conversacion.nombreContacto = decodificarNombreWA(conversacion.nombreContacto);
+                conversacion.nombreWhatsapp = decodificarNombreWA(contacto?.nombreWhatsapp);
+                conversacion.pushName = decodificarNombreWA(contacto?.pushName);
+                conversacion.nombreMostrar = conversacion.nombreWhatsapp
+                    || conversacion.pushName
                     || conversacion.nombreContacto
-                    || telefono;
+                    || conversacion.telefono;
+                conversacion.fotoUrl = contacto?.fotoUrl || '';
             }
         }
         res.json({ success: true, conversaciones });
+    } catch (error) {
+        next(error);
+    }
+});
+
+router.get('/media/:mediaId', async (req, res, next) => {
+    try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.mediaId)) {
+            return res.status(400).json({ success: false, error: 'El identificador del archivo no es válido.' });
+        }
+        const media = await WhatsappMedia.findById(req.params.mediaId)
+            .select('fileName mimetype data');
+        if (!media) return res.status(404).json({ success: false, error: 'No se encontró el archivo.' });
+        let bin = null;
+        if (Buffer.isBuffer(media.data)) {
+            bin = media.data;
+        } else if (media.data?.buffer) {
+            bin = Buffer.from(media.data.buffer);
+        } else if (media.data) {
+            bin = Buffer.from(media.data);
+        }
+        const esAudio = String(media.mimetype || '').startsWith('audio/');
+        const errorAudioAntiguo = 'Este audio anterior no se guardó correctamente; pide que te lo reenvíen.';
+        if (!bin || bin.length === 0) {
+            if (esAudio) return res.status(422).json({ error: errorAudioAntiguo });
+            return res.status(404).json({ error: 'El archivo multimedia está vacío o no existe.' });
+        }
+        const header = bin.subarray(0, 4).toString('ascii');
+        const firmaAudioValida = header === 'OggS'
+            || bin.subarray(4, 8).toString('ascii') === 'ftyp'
+            || header === 'ID3'
+            || header === 'RIFF';
+        if (esAudio && (bin.length <= 100 || !firmaAudioValida)) {
+            return res.status(422).json({ error: errorAudioAntiguo });
+        }
+        const safeName = String(media.fileName || 'archivo')
+            .replace(/[\r\n"]/g, '_')
+            .slice(0, 255);
+        const asciiName = safeName.replace(/[^\x20-\x7E]/g, '_');
+        const encodedName = encodeURIComponent(safeName).replace(/['()*]/g, character =>
+            `%${character.charCodeAt(0).toString(16).toUpperCase()}`
+        );
+        let mimetype = String(media.mimetype || 'application/octet-stream');
+        if (bin.subarray(0, 4).toString('ascii') === 'OggS') {
+            mimetype = 'audio/ogg; codecs=opus';
+        } else if (bin.subarray(4, 8).toString('ascii') === 'ftyp') {
+            mimetype = 'audio/mp4';
+        } else if (bin.subarray(0, 3).toString('ascii') === 'ID3') {
+            mimetype = 'audio/mpeg';
+        }
+        const isPreviewable = mimetype.startsWith('image/')
+            || mimetype.startsWith('audio/')
+            || mimetype === 'application/pdf';
+        const disposition = req.query.download === '1' || !isPreviewable ? 'attachment' : 'inline';
+        res.setHeader('Content-Type', mimetype);
+        res.setHeader('Content-Length', bin.length);
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader(
+            'Content-Disposition',
+            `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodedName}`
+        );
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        return res.end(bin);
     } catch (error) {
         next(error);
     }
@@ -160,7 +316,15 @@ router.get('/mensajes/:telefono', async (req, res, next) => {
             { telefono, direccion: 'entrante', leido: false },
             { $set: { leido: true } }
         );
-        const mensajes = await WhatsappMensaje.find({ telefono }).sort({ createdAt: 1 }).lean();
+        const mensajes = await WhatsappMensaje.find({ telefono })
+            .select('-rawKey -rawMediaMessage')
+            .sort({ fecha: 1 })
+            .lean();
+        if (mensajes.length < 10) {
+            whatsappService.solicitarHistorialPrevioChat(telefono).catch(error => {
+                console.error('[WhatsApp] No se pudo cargar el historial previo del chat:', error.message);
+            });
+        }
         res.json({ success: true, mensajes });
     } catch (error) {
         if (/teléfono/.test(error.message)) {
@@ -170,13 +334,70 @@ router.get('/mensajes/:telefono', async (req, res, next) => {
     }
 });
 
+router.post('/reaccionar', async (req, res) => {
+    try {
+        const mensaje = await whatsappService.reaccionarMensajeWA({
+            mensajeId: req.body?.mensajeId,
+            emoji: req.body?.emoji
+        });
+        res.json({ success: true, mensaje });
+    } catch (error) {
+        const status = /WhatsApp no está conectado|mensaje|reacción|conversación/i.test(error.message) ? 400 : 500;
+        res.status(status).json({ success: false, error: error.message });
+    }
+});
+
+router.post('/eliminar-mensaje', async (req, res) => {
+    try {
+        const mensaje = await whatsappService.eliminarMensajeWA({
+            mensajeId: req.body?.mensajeId,
+            paraTodos: req.body?.paraTodos === true
+        });
+        res.json({ success: true, mensaje });
+    } catch (error) {
+        const status = /WhatsApp no está conectado|mensaje|conversación/i.test(error.message) ? 400 : 500;
+        res.status(status).json({ success: false, error: error.message });
+    }
+});
+
+router.post('/descargar-media/:mensajeId', async (req, res) => {
+    try {
+        const mensaje = await whatsappService.descargarMediaPendienteWA(req.params.mensajeId);
+        res.json({ success: true, mensaje });
+    } catch (error) {
+        const status = /mensaje|archivo|WhatsApp no está conectado/i.test(error.message) ? 400 : 500;
+        res.status(status).json({ success: false, error: error.message });
+    }
+});
+
+router.post('/reenviar', async (req, res) => {
+    try {
+        const mensaje = await whatsappService.reenviarMensajeWA({
+            mensajeId: req.body?.mensajeId,
+            telefono: req.body?.telefono
+        });
+        res.status(201).json({ success: true, mensaje });
+    } catch (error) {
+        const status = /WhatsApp no está conectado|mensaje|archivo|teléfono|registrado en WhatsApp/i.test(error.message)
+            ? 400
+            : 500;
+        res.status(status).json({ success: false, error: error.message });
+    }
+});
+
 router.post('/enviar', async (req, res) => {
     try {
-        const { telefono, texto, nombreContacto, polizaId } = req.body || {};
+        const { telefono, texto, nombreContacto, polizaId, citadoMessageId } = req.body || {};
         if (polizaId && !mongoose.Types.ObjectId.isValid(polizaId)) {
             return res.status(400).json({ success: false, error: 'El identificador de póliza no es válido.' });
         }
-        const mensaje = await whatsappService.enviarMensaje({ telefono, texto, nombreContacto, polizaId });
+        const mensaje = await whatsappService.enviarMensaje({
+            telefono,
+            texto,
+            nombreContacto,
+            polizaId,
+            citadoMessageId
+        });
         res.status(201).json({ success: true, mensaje });
     } catch (error) {
         const status = /WhatsApp no está conectado|teléfono|mensaje|registrado en WhatsApp/i.test(error.message) ? 400 : 500;
@@ -199,7 +420,8 @@ router.post('/enviar-archivo', cargarArchivoWhatsApp, async (req, res) => {
             mimetype,
             fileName: req.file.originalname,
             caption: req.body?.caption,
-            nombreContacto: req.body?.nombreContacto
+            nombreContacto: req.body?.nombreContacto,
+            citadoMessageId: req.body?.citadoMessageId
         });
         res.status(201).json({ success: true, mensaje });
     } catch (error) {
