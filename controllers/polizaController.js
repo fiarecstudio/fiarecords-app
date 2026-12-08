@@ -2668,11 +2668,27 @@ const enviarRecordatorioManual = async (req, res) => {
     try {
         const { id } = req.params;
         const { canal, tipo } = req.body;
+        const registrarSolo = canal === 'whatsapp' && req.body.registrarSolo === true;
         const empresaId = req.user.empresaId;
 
         const poliza = await Poliza.findOne({ _id: id, empresaId, deletedAt: null }).lean();
         if (!poliza) return res.status(404).json({ error: 'Póliza no encontrada' });
         if (bloquearRecordatorioCargoAutomatico(res, poliza)) return;
+        if (registrarSolo) {
+            const messageId = String(req.body.messageIdEnviado || '');
+            if (!messageId) {
+                return res.status(400).json({ error: 'Falta el identificador del mensaje enviado.' });
+            }
+            const WhatsappMensaje = require('../models/WhatsappMensaje');
+            const mensajeEnviado = await WhatsappMensaje.exists({
+                messageId,
+                polizaId: poliza._id,
+                direccion: 'saliente'
+            });
+            if (!mensajeEnviado) {
+                return res.status(409).json({ error: 'No se encontró el mensaje de WhatsApp enviado para esta póliza.' });
+            }
+        }
 
         // PRIORIDAD: Usar datos del modelo Cliente si existe clienteId, fallback a campos de póliza
         let destinatario;
@@ -2719,7 +2735,20 @@ const enviarRecordatorioManual = async (req, res) => {
         const { enviarEmail, enviarWhatsApp } = require('../services/notificationService');
         const Notificacion = require('../models/Notificacion');
 
-        const logNotificacion = new Notificacion({ empresaId, polizaId: poliza._id, tipo, canal, destinatario, mensaje });
+        const mensajeRegistrado = registrarSolo && typeof req.body.mensajeEnviado === 'string'
+            ? req.body.mensajeEnviado.slice(0, 10000)
+            : mensaje;
+        const destinatarioRegistrado = registrarSolo && typeof req.body.destinatarioEnviado === 'string'
+            ? req.body.destinatarioEnviado.slice(0, 255)
+            : destinatario;
+        const logNotificacion = new Notificacion({
+            empresaId,
+            polizaId: poliza._id,
+            tipo,
+            canal,
+            destinatario: destinatarioRegistrado,
+            mensaje: mensajeRegistrado
+        });
 
         if (canal === 'email') {
             const cuerpo = construirCorreoCobranza({
@@ -2731,13 +2760,42 @@ const enviarRecordatorioManual = async (req, res) => {
                 enlacePago: poliza.enlacePago
             });
             await enviarEmail({ empresaId, destinatario, asunto: 'Recordatorio de Seguro', cuerpo });
-        } else if (canal === 'whatsapp') {
+        } else if (canal === 'whatsapp' && !registrarSolo) {
             await enviarWhatsApp({ empresaId, destinatario, mensaje });
         }
 
         logNotificacion.estado = 'enviada';
         logNotificacion.fechaEnvio = new Date();
+        if (registrarSolo) logNotificacion.enviadoManualmente = true;
         await logNotificacion.save();
+
+        if (registrarSolo) {
+            const diasRestantes = poliza.fechas?.vencimiento
+                ? Math.ceil((new Date(poliza.fechas.vencimiento) - new Date()) / (1000 * 60 * 60 * 24))
+                : 0;
+            const actualizacion = await Poliza.updateOne(
+                { _id: poliza._id, empresaId },
+                {
+                    $push: {
+                        historialNotificaciones: {
+                            $each: [{
+                                fecha: logNotificacion.fechaEnvio,
+                                tipo: tipo === 'pago_pendiente' ? 'pago_pendiente' : 'recordatorio_manual',
+                                canal: 'whatsapp',
+                                mensaje: mensajeRegistrado,
+                                estado: 'enviada',
+                                diasRestantes,
+                                enviadoManualmente: true
+                            }],
+                            $slice: -50
+                        }
+                    }
+                }
+            );
+            if (!actualizacion.matchedCount) {
+                throw new Error('No se pudo actualizar el historial de la póliza.');
+            }
+        }
 
         res.json({ success: true, message: `Enviado por ${canal}` });
     } catch (e) {
@@ -4068,7 +4126,7 @@ const enviarRecordatorioCorreo = async (req, res) => {
 };
 
 // ENDPOINT: Cobranza Diaria - Pólizas que requieren gestión hoy
-const COBRANZA_TZ = 'America/Mexico_City';
+const COBRANZA_TZ = 'America/Monterrey';
 
 const obtenerCobranzaDiaria = async (req, res) => {
     try {
@@ -4100,8 +4158,41 @@ const obtenerCobranzaDiaria = async (req, res) => {
         }
         const skipCount = (page - 1) * limit;
 
-        const hoyString = new Intl.DateTimeFormat('en-CA', { timeZone: COBRANZA_TZ }).format(new Date());
+        const hoyMX = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Monterrey' });
+        const hoyString = hoyMX;
         const hoyInicio = { $dateFromString: { dateString: hoyString, timezone: COBRANZA_TZ } };
+        const [anioMX, mesMX, diaMX] = hoyMX.split('-').map(Number);
+        const medianocheMXComoUTC = Date.UTC(anioMX, mesMX - 1, diaMX);
+        const formatoFechaZonaMX = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'America/Monterrey',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hourCycle: 'h23'
+        });
+        let inicioDiaMXTimestamp = medianocheMXComoUTC;
+        for (let intento = 0; intento < 3; intento += 1) {
+            const partesFecha = {};
+            formatoFechaZonaMX.formatToParts(new Date(inicioDiaMXTimestamp)).forEach(parte => {
+                partesFecha[parte.type] = parte.value;
+            });
+            const fechaLocalComoUTC = Date.UTC(
+                Number(partesFecha.year),
+                Number(partesFecha.month) - 1,
+                Number(partesFecha.day),
+                Number(partesFecha.hour),
+                Number(partesFecha.minute),
+                Number(partesFecha.second)
+            );
+            const desfaseZona = fechaLocalComoUTC - inicioDiaMXTimestamp;
+            const nuevoInicioDia = medianocheMXComoUTC - desfaseZona;
+            if (nuevoInicioDia === inicioDiaMXTimestamp) break;
+            inicioDiaMXTimestamp = nuevoInicioDia;
+        }
+        const inicioDiaMX = new Date(inicioDiaMXTimestamp);
         const estadoPendienteRenovacionRegex =
             /^(?:pendiente(?:[\s_-]*de)?[\s_-]*renovaci[oó]n|en[\s_-]*renovaci[oó]n|renovaci[oó]n)$/i;
         const estadosReciboCobranza = filtroEstadoPoliza === 'vigentes'
@@ -4872,6 +4963,79 @@ const obtenerCobranzaDiaria = async (req, res) => {
         });
         const datos = resultado[0] || { vencidas: [], cobrosHoy: [], porVencer: [] };
 
+        const filasCobranza = [
+            ...(datos.registros || []),
+            ...(datos.vencidas || []),
+            ...(datos.cobrosHoy || []),
+            ...(datos.porVencer || [])
+        ];
+        const normalizarTelefonoCobranza = telefono => {
+            const digitos = String(telefono || '').replace(/\D/g, '');
+            if (/^521\d{10}$/.test(digitos)) return digitos.slice(3);
+            if (/^52\d{10}$/.test(digitos)) return digitos.slice(2);
+            return /^\d{10}$/.test(digitos) ? digitos : '';
+        };
+        const telefonosCobranza = Array.from(new Set(
+            filasCobranza.map(poliza => normalizarTelefonoCobranza(poliza.clienteTelefono)).filter(Boolean)
+        ));
+        const mensajesPorTelefono = new Map();
+        if (telefonosCobranza.length) {
+            const variantesTelefono = Array.from(new Set(telefonosCobranza.flatMap(telefono => [
+                telefono,
+                `52${telefono}`,
+                `521${telefono}`
+            ])));
+            const WhatsappMensaje = require('../models/WhatsappMensaje');
+            const mensajesSalientesHoy = await WhatsappMensaje.aggregate([
+                {
+                    $match: {
+                        telefono: { $in: variantesTelefono },
+                        direccion: 'saliente',
+                        fecha: { $gte: inicioDiaMX }
+                    }
+                },
+                { $group: { _id: '$telefono', fecha: { $max: '$fecha' } } }
+            ]);
+            mensajesSalientesHoy.forEach(mensaje => {
+                const telefono = normalizarTelefonoCobranza(mensaje._id);
+                const fecha = new Date(mensaje.fecha);
+                if (!telefono || Number.isNaN(fecha.getTime())) return;
+                const actual = mensajesPorTelefono.get(telefono);
+                if (!actual || fecha > actual) mensajesPorTelefono.set(telefono, fecha);
+            });
+        }
+
+        const fechaEsHoyMX = fechaValor => {
+            const fecha = new Date(fechaValor);
+            return !Number.isNaN(fecha.getTime())
+                && fecha.toLocaleDateString('en-CA', { timeZone: 'America/Monterrey' }) === hoyMX;
+        };
+        const obtenerFechaUltimoRecordatorioHoy = poliza => {
+            const eventos = [
+                ...(Array.isArray(poliza.historialNotificaciones) ? poliza.historialNotificaciones : []),
+                ...(Array.isArray(poliza.historialComentarios) ? poliza.historialComentarios : []),
+                ...(Array.isArray(poliza.reciboPendiente?.historialComentarios)
+                    ? poliza.reciboPendiente.historialComentarios
+                    : []),
+                ...(Array.isArray(poliza.reciboPendiente?.gestiones) ? poliza.reciboPendiente.gestiones : [])
+            ];
+            let fechaUltimo = null;
+            eventos.forEach(evento => {
+                const texto = [
+                    evento.texto,
+                    evento.mensaje,
+                    evento.canal,
+                    evento.tipo
+                ].filter(Boolean).join(' ');
+                if (!/whats\s*app/i.test(texto) || !/recordatorio|recordar|recordamos|recordarte/i.test(texto)) return;
+                if (evento.estado && evento.estado !== 'enviada') return;
+                const fecha = new Date(evento.fecha || evento.createdAt);
+                if (!fechaEsHoyMX(fecha)) return;
+                if (!fechaUltimo || fecha > fechaUltimo) fechaUltimo = fecha;
+            });
+            return fechaUltimo;
+        };
+
         const mapPolizaRespuesta = (poliza) => {
             const reciboPendiente = poliza.reciboPendiente || null;
             const montoRecibo = obtenerMontoRecibo(reciboPendiente, {
@@ -4894,6 +5058,15 @@ const obtenerCobranzaDiaria = async (req, res) => {
                     const fechaEvento = new Date(evento.fecha || 0).getTime();
                     return Math.max(fecha, Number.isFinite(fechaEvento) ? fechaEvento : 0);
                 }, 0);
+            const fechaDesdeHistorial = obtenerFechaUltimoRecordatorioHoy(poliza);
+            const fechaDesdeMensaje = mensajesPorTelefono.get(
+                normalizarTelefonoCobranza(poliza.clienteTelefono)
+            ) || null;
+            const fechasRecordatorio = [fechaDesdeHistorial, fechaDesdeMensaje]
+                .filter(fecha => fecha && fechaEsHoyMX(fecha));
+            const fechaRecordatorioHoy = fechasRecordatorio.length
+                ? new Date(Math.max(...fechasRecordatorio.map(fecha => fecha.getTime())))
+                : null;
             return {
                 polizaId: poliza._id,
                 asesorId: poliza.asesorId,
@@ -4942,7 +5115,16 @@ const obtenerCobranzaDiaria = async (req, res) => {
                 diasRestantes: poliza.diasRestantes,
                 aseguradora: poliza.aseguradora,
                 enlacePago: poliza.enlacePago || null,
-                historialNotificaciones: poliza.historialNotificaciones || []
+                historialNotificaciones: poliza.historialNotificaciones || [],
+                recordatorioEnviadoHoy: Boolean(fechaRecordatorioHoy),
+                horaRecordatorioHoy: fechaRecordatorioHoy
+                    ? fechaRecordatorioHoy.toLocaleTimeString('es-MX', {
+                        timeZone: 'America/Monterrey',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: true
+                    })
+                    : null
             };
         };
 
@@ -6480,6 +6662,7 @@ const registrarEventoWhatsAppCobranza = async (req, res) => {
         const { id, reciboIndex } = req.params;
         const indiceRecibo = Number(reciboIndex);
         const accion = String(req.body?.accion || '');
+        const messageId = String(req.body?.messageIdEnviado || '');
         const tipoCobranza = String(req.body?.tipoCobranza || 'recibo');
 
         if (!empresaId || !userId) {
@@ -6491,7 +6674,7 @@ const registrarEventoWhatsAppCobranza = async (req, res) => {
         if (!/^\d+$/.test(reciboIndex) || !Number.isSafeInteger(indiceRecibo)) {
             return res.status(400).json({ success: false, error: 'El número de recibo no es válido.' });
         }
-        if (!['abierta', 'confirmada'].includes(accion) || !['recibo', 'endoso', 'endosoLegacy'].includes(tipoCobranza)) {
+        if (!['abierta', 'confirmada', 'enviada'].includes(accion) || !['recibo', 'endoso', 'endosoLegacy'].includes(tipoCobranza)) {
             return res.status(400).json({ success: false, error: 'La acción o el tipo de recibo no es válido.' });
         }
 
@@ -6509,6 +6692,20 @@ const registrarEventoWhatsAppCobranza = async (req, res) => {
         const recibo = recibos?.[indiceRecibo];
         if (!recibo) {
             return res.status(404).json({ success: false, error: 'Recibo no encontrado.' });
+        }
+        if (accion === 'enviada') {
+            if (!messageId) {
+                return res.status(400).json({ success: false, error: 'Falta el identificador del mensaje enviado.' });
+            }
+            const WhatsappMensaje = require('../models/WhatsappMensaje');
+            const mensajeEnviado = await WhatsappMensaje.exists({
+                messageId,
+                polizaId: poliza._id,
+                direccion: 'saliente'
+            });
+            if (!mensajeEnviado) {
+                return res.status(409).json({ success: false, error: 'No se encontró el mensaje enviado asociado a esta póliza.' });
+            }
         }
 
         const textoAbierto = 'Plantilla de WhatsApp abierta';

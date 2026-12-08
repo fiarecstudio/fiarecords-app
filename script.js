@@ -11350,7 +11350,13 @@ Fecha de firma: {{FECHA}}`;
                             abrirCorreoLibrePolizaDesdeTabla(polizaId);
                             break;
                         case 'reminder':
-                            enviarNotificacionManual(polizaId);
+                            if (action.disabled) break;
+                            action.disabled = true;
+                            enviarNotificacionManual(polizaId)
+                                .catch(error => console.error('[Pólizas] No se pudo preparar el recordatorio:', error))
+                                .finally(() => {
+                                    if (action.isConnected) action.disabled = false;
+                                });
                             break;
                         case 'payments':
                             abrirPagosPolizaDesdeTabla(polizaId);
@@ -12132,39 +12138,30 @@ Fecha de firma: {{FECHA}}`;
             const whatsappDirectBtn = e.target.closest('[data-whatsapp-direct]');
             if (whatsappDirectBtn) {
                 e.preventDefault();
+                if (whatsappDirectBtn.disabled) return;
+                whatsappDirectBtn.disabled = true;
                 const polizaId = whatsappDirectBtn.dataset.polizaId;
                 const reciboIndex = Number(whatsappDirectBtn.dataset.reciboIndex);
                 const tipoCobranza = whatsappDirectBtn.dataset.reciboTipo || 'recibo';
                 try {
                     const texto = decodeURIComponent(whatsappDirectBtn.dataset.whatsappTexto || '');
                     const nombreContacto = decodeURIComponent(whatsappDirectBtn.dataset.whatsappNombre || '');
-                    const resultado = await window.enviarRecordatorioWhatsAppDirecto({
+                    await prepararRecordatorioWhatsApp({
                         telefono: whatsappDirectBtn.dataset.whatsappTelefono,
-                        texto,
-                        nombreContacto,
-                        polizaId
+                        mensaje: texto,
+                        nombre: nombreContacto,
+                        polizaId,
+                        clienteId: whatsappDirectBtn.dataset.clienteId,
+                        reciboId: whatsappDirectBtn.dataset.reciboId,
+                        reciboIndex,
+                        reciboTipo: tipoCobranza,
+                        origen: 'Cobranza Diaria'
                     });
-                    if (!resultado.sent) {
-                        throw resultado.error || new Error('No se pudo enviar el recordatorio.');
-                    }
-                    if (Number.isSafeInteger(reciboIndex) && reciboIndex >= 0) {
-                        try {
-                            await guardarEventoWhatsAppCobranza(
-                                polizaId,
-                                reciboIndex,
-                                'enviada',
-                                tipoCobranza,
-                                resultado.mensaje?.messageId
-                            );
-                        } catch (error) {
-                            console.error('[Cobranza] El mensaje se envió, pero no se actualizó su historial:', error);
-                            showToast('El mensaje se envió, pero no se pudo actualizar el historial de cobranza.', 'warning');
-                        }
-                    }
-                    showToast('Recordatorio enviado desde el Centro WhatsApp.', 'success');
                 } catch (error) {
-                    console.error('[Cobranza] No se pudo enviar el recordatorio directo:', error);
-                    showToast(error.message || 'No se pudo enviar el recordatorio.', 'error');
+                    console.error('[Cobranza] No se pudo preparar el recordatorio:', error);
+                    await Swal.fire('Error', error.message || 'No se pudo preparar el recordatorio.', 'error');
+                } finally {
+                    if (whatsappDirectBtn.isConnected) whatsappDirectBtn.disabled = false;
                 }
                 return;
             }
@@ -12811,7 +12808,17 @@ Fecha de firma: {{FECHA}}`;
                 const badgeCargoAutomatico = esCargoAutomatico
                     ? '<span class="badge bg-warning text-dark ms-2">💳 CARGO AUTOMÁTICO</span>'
                     : '';
-                const nombreClienteConAlerta = `${alertaEnlace}${escapeHTML(p.cliente || '')}${badgeCargoAutomatico}`;
+                const horaRecordatorioHoy = p.recordatorioEnviadoHoy && p.horaRecordatorioHoy
+                    ? String(p.horaRecordatorioHoy)
+                    : '';
+                const badgeRecordatorioEnviadoHoy = p.recordatorioEnviadoHoy
+                    ? '<span class="badge bg-success bg-opacity-10 text-success border border-success-subtle ms-2" title="Recordatorio enviado hoy'
+                        + (horaRecordatorioHoy ? ' a las ' + escapeHTML(horaRecordatorioHoy) : '')
+                        + '"><i class="fas fa-check-double me-1"></i>Enviado hoy'
+                        + (horaRecordatorioHoy ? ' · ' + escapeHTML(horaRecordatorioHoy) : '')
+                        + '</span>'
+                    : '';
+                const nombreClienteConAlerta = `${alertaEnlace}${escapeHTML(p.cliente || '')}${badgeCargoAutomatico}${badgeRecordatorioEnviadoHoy}`;
 
                 const telefonoLimpio = p.telefono ? p.telefono.replace(/[^0-9]/g, '') : '';
                 const telefonoValido = telefonoLimpio.length >= 10 && /^\d+$/.test(telefonoLimpio);
@@ -12842,16 +12849,22 @@ Fecha de firma: {{FECHA}}`;
                     && Number.isSafeInteger(reciboIndex) && reciboIndex >= 0
                     ? reciboIndex
                     : '';
-                const atributosEnvioDirecto = ' data-whatsapp-direct data-whatsapp-telefono="' + escapeHTML(telefonoLimpio) + '" data-whatsapp-texto="' + escapeHTML(mensajeWhatsApp) + '" data-whatsapp-nombre="' + escapeHTML(encodeURIComponent(p.cliente || 'Asegurado')) + '" data-poliza-id="' + polizaIdAttr + '"'
+                const tituloWhatsApp = p.recordatorioEnviadoHoy
+                    ? 'Recordatorio ya enviado hoy (clic para preparar otro)'
+                    : 'Enviar recordatorio por WhatsApp';
+                const clienteId = typeof p.clienteId === 'object'
+                    ? p.clienteId?._id
+                    : p.clienteId;
+                const atributosEnvioDirecto = ' data-whatsapp-direct data-whatsapp-telefono="' + escapeHTML(telefonoLimpio) + '" data-whatsapp-texto="' + escapeHTML(mensajeWhatsApp) + '" data-whatsapp-nombre="' + escapeHTML(encodeURIComponent(p.cliente || 'Asegurado')) + '" data-poliza-id="' + polizaIdAttr + '" data-cliente-id="' + escapeHTML(clienteId || '') + '"'
                     + (reciboIndexWhatsApp !== ''
-                        ? ' data-recibo-index="' + reciboIndexWhatsApp + '" data-recibo-tipo="' + escapeHTML(reciboTipo) + '"'
+                        ? ' data-recibo-index="' + reciboIndexWhatsApp + '" data-recibo-tipo="' + escapeHTML(reciboTipo) + '" data-recibo-id="' + reciboId + '"'
                         : '');
                 const whatsappButton = esCargoAutomatico
                     ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Cargo automático: no se envían recordatorios" aria-label="Recordatorio no disponible para cargo automático"><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>'
                     : polizaNoCobrable
                         ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Póliza cancelada o renovada" aria-label="Recordatorio no disponible para esta póliza"><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>'
                     : telefonoValido
-                        ? '<button type="button" class="btn btn-sm btn-success cobranza-icon-button" title="Enviar recordatorio por WhatsApp" aria-label="Enviar recordatorio por WhatsApp"' + atributosEnvioDirecto + '><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>'
+                        ? '<button type="button" class="btn btn-sm btn-success cobranza-icon-button" title="' + escapeHTML(tituloWhatsApp) + '" aria-label="Enviar recordatorio por WhatsApp"' + atributosEnvioDirecto + '><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>'
                         : '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="' + escapeHTML(telefonoLimpio ? 'WhatsApp: formato de teléfono inválido (requiere 10 dígitos)' : 'WhatsApp: sin teléfono registrado') + '" aria-label="WhatsApp no disponible"><i class="bi bi-whatsapp" aria-hidden="true"></i><span class="cobranza-mobile-action-label">WhatsApp</span></button>';
                 const whatsappPendiente = reciboPendiente?.whatsappPendienteConfirmacion === true;
                 const botonConfirmarWhatsApp = whatsappPendiente && !polizaNoCobrable
@@ -16862,35 +16875,19 @@ Fecha de firma: {{FECHA}}`;
                 enlacePago: poliza.enlacePago,
                 moneda: poliza.moneda || 'MXN'
             });
-            const resultado = await window.enviarRecordatorioWhatsAppDirecto({
+            await prepararRecordatorioWhatsApp({
                 telefono,
-                texto: mensaje,
-                nombreContacto: cliente,
-                polizaId
+                nombre: cliente,
+                mensaje,
+                polizaId,
+                clienteId: typeof poliza.clienteId === 'object' ? poliza.clienteId?._id : poliza.clienteId,
+                reciboId: reciboPendiente?._id,
+                tipo: 'pago_pendiente',
+                origen: 'Pólizas'
             });
-            if (!resultado.sent) throw resultado.error || new Error('No se pudo enviar el recordatorio.');
-
-            try {
-                await fetchAPI(`/api/polizas/${encodeURIComponent(polizaId)}/notificar-manual`, {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        canal: 'whatsapp',
-                        tipo: 'pago_pendiente',
-                        registrarSolo: true,
-                        mensajeEnviado: mensaje,
-                        destinatarioEnviado: telefono,
-                        messageIdEnviado: resultado.mensaje?.messageId
-                    })
-                });
-                await cargarPolizas();
-                showToast('Recordatorio enviado y guardado en el historial.', 'success');
-            } catch (error) {
-                console.error('[enviarRecordatorioWhatsApp] El mensaje se envió, pero no se registró el historial:', error);
-                showToast('El recordatorio se envió, pero no se pudo actualizar su historial.', 'warning');
-            }
         } catch (error) {
-            console.error('[enviarRecordatorioWhatsApp] Error:', error);
-            Swal.fire('Error', error.message || 'No se pudo enviar el recordatorio', 'error');
+            console.error('[enviarRecordatorioWhatsApp] Error al preparar:', error);
+            await Swal.fire('Error', error.message || 'No se pudo preparar el recordatorio', 'error');
         }
     }
 
@@ -16973,10 +16970,9 @@ Fecha de firma: {{FECHA}}`;
         
         const tipoSeleccionado = esVencimiento ? 'vencimiento_poliza' : 'pago_pendiente';
         
-        // Si es WhatsApp, abrir directamente en el frontend
+        // WhatsApp se prepara en el Centro para que el usuario revise el borrador.
         if (canalSeleccionado === 'whatsapp') {
             try {
-                // Obtenemos los datos frescos de la póliza con populate del cliente
                 const poliza = await fetchAPI(`/api/polizas/${polizaId}`);
                 if (!poliza) return Swal.fire('Error', 'No se pudo obtener la póliza.', 'error');
 
@@ -17006,36 +17002,19 @@ Fecha de firma: {{FECHA}}`;
                 if (!/^\d{10,15}$/.test(telefonoClean)) {
                     throw new Error('La póliza no tiene un número de teléfono válido.');
                 }
-                const resultado = await window.enviarRecordatorioWhatsAppDirecto({
+                await prepararRecordatorioWhatsApp({
                     telefono: telefonoClean,
-                    texto,
-                    nombreContacto: clienteNombre,
-                    polizaId
+                    nombre: clienteNombre,
+                    mensaje: texto,
+                    polizaId,
+                    clienteId: typeof poliza.clienteId === 'object' ? poliza.clienteId?._id : poliza.clienteId,
+                    reciboId: reciboPendiente?._id,
+                    tipo: tipoSeleccionado,
+                    origen: 'Pólizas'
                 });
-                if (!resultado.sent) throw resultado.error || new Error('No se pudo enviar el recordatorio.');
-
-                try {
-                    await fetchAPI(`/api/polizas/${encodeURIComponent(polizaId)}/notificar-manual`, {
-                        method: 'POST',
-                        body: JSON.stringify({
-                            canal: 'whatsapp',
-                            tipo: tipoSeleccionado,
-                            registrarSolo: true,
-                            mensajeEnviado: texto,
-                            destinatarioEnviado: telefonoClean,
-                            messageIdEnviado: resultado.mensaje?.messageId
-                        })
-                    });
-                    await cargarPolizas();
-                    await Swal.fire('Éxito', 'Recordatorio enviado y guardado en el historial.', 'success');
-                } catch (error) {
-                    console.error('El recordatorio se envió, pero no se pudo registrar:', error);
-                    showToast('El recordatorio se envió, pero no se pudo actualizar su historial.', 'warning');
-                }
-
             } catch (error) {
-                console.error('Error al enviar recordatorio por WhatsApp:', error);
-                Swal.fire('Error', error.message || 'No se pudo enviar el recordatorio por WhatsApp.', 'error');
+                console.error('Error al preparar el recordatorio por WhatsApp:', error);
+                await Swal.fire('Error', error.message || 'No se pudo preparar el recordatorio por WhatsApp.', 'error');
             }
         } else {
             // Si es correo, usar el backend
@@ -19532,7 +19511,9 @@ Fecha de firma: {{FECHA}}`;
         if (!respuesta?.success) {
             throw new Error(respuesta?.error || 'No se pudo registrar el evento de WhatsApp.');
         }
-        await cargarCobranzaDiaria(true);
+        if (!document.getElementById('cobranza-diaria')?.classList.contains('d-none')) {
+            await cargarCobranzaDiaria(true);
+        }
         return respuesta;
     }
 
@@ -20976,23 +20957,126 @@ Fecha de firma: {{FECHA}}`;
         });
     }
 
-    window.enviarRecordatorioWhatsAppDirecto = async function({ telefono, texto, nombreContacto, polizaId } = {}) {
-        try {
-            const respuesta = await window.fetchAPI('/api/whatsapp/enviar', {
-                method: 'POST',
-                body: JSON.stringify({ telefono, texto, nombreContacto, polizaId }),
-                skipOfflineQueue: true,
-                silent: true
-            });
-            if (!respuesta?.success) throw new Error(respuesta?.error || 'No se pudo enviar el mensaje directo.');
-            return { sent: true, mensaje: respuesta.mensaje };
-        } catch (error) {
-            if (/WhatsApp no está conectado/i.test(error.message || '')) {
-                aplicarEstadoWhatsApp({ status: 'disconnected', connected: false, qr: null });
-            }
-            return { sent: false, error };
+    function normalizarTelefonoRecordatorioWA(telefono) {
+        const raw = String(telefono || '').trim();
+        if (/^lid_[A-Za-z0-9._:-]+$/.test(raw)) return raw;
+        const digits = raw.replace(/\D/g, '');
+        if (/^521\d{10}$/.test(digits)) return digits.slice(3);
+        if (/^52\d{10}$/.test(digits)) return digits.slice(2);
+        return digits;
+    }
+
+    async function abrirConversacionWhatsApp(telefono, nombre) {
+        const modalEl = document.getElementById('modalCentroWhatsapp');
+        if (!modalEl) throw new Error('No se encontró el Centro WhatsApp.');
+        modalEl.classList.add('is-open');
+        modalEl.setAttribute('aria-hidden', 'false');
+        sincronizarPollingQrWhatsApp();
+        inicializarSocketWhatsapp();
+        await cargarEstadoWhatsApp();
+        await cargarConversacionesWhatsApp();
+        await seleccionarConversacionWhatsApp(telefono);
+        if (nombre) {
+            const nameField = document.getElementById('whatsapp-chat-name');
+            if (nameField) nameField.textContent = nombre;
         }
-    };
+    }
+
+    async function prepararRecordatorioWhatsApp({
+        telefono,
+        nombre,
+        mensaje,
+        polizaId,
+        clienteId,
+        reciboId,
+        origen = 'Cobranza Diaria',
+        tipo = 'pago_pendiente',
+        reciboIndex,
+        reciboTipo
+    } = {}) {
+        const telefonoLimpio = normalizarTelefonoRecordatorioWA(telefono);
+        if (!/^\d{10,15}$/.test(telefonoLimpio)) {
+            throw new Error('El recordatorio requiere un número de teléfono válido.');
+        }
+        if (!String(mensaje || '').trim()) {
+            throw new Error('El recordatorio no contiene un mensaje.');
+        }
+
+        const [respuestaUltimoEnvio, respuestaNotificaciones] = await Promise.all([
+            fetchAPI(`/api/whatsapp/ultimo-enviado/${encodeURIComponent(telefonoLimpio)}`, { silent: true }),
+            polizaId
+                ? fetchAPI(`/api/polizas/${encodeURIComponent(polizaId)}/notificaciones`, { silent: true })
+                : Promise.resolve([])
+        ]);
+        if (respuestaUltimoEnvio?.success !== true) {
+            throw new Error(respuestaUltimoEnvio?.error || 'No se pudo consultar el historial de WhatsApp.');
+        }
+        const notificaciones = Array.isArray(respuestaNotificaciones)
+            ? respuestaNotificaciones
+            : respuestaNotificaciones?.notificaciones;
+        if (!Array.isArray(notificaciones)) {
+            throw new Error(respuestaNotificaciones?.error || 'No se pudo consultar el historial de notificaciones.');
+        }
+        const ahora = Date.now();
+        const fechaLimite = ahora - 24 * 60 * 60 * 1000;
+        const ultimosEnvios = [
+            ...(respuestaUltimoEnvio?.mensaje?.fecha
+                ? [{ fecha: respuestaUltimoEnvio.mensaje.fecha }]
+                : []),
+            ...notificaciones
+                .filter(item => item.canal === 'whatsapp' && item.estado === 'enviada')
+                .filter(item => !item.destinatario
+                    || normalizarTelefonoRecordatorioWA(item.destinatario) === telefonoLimpio)
+                .map(item => ({ fecha: item.fechaEnvio || item.createdAt || item.fecha }))
+        ].map(item => new Date(item.fecha))
+            .filter(fecha => !Number.isNaN(fecha.getTime()) && fecha.getTime() >= fechaLimite && fecha.getTime() <= ahora);
+        const ultimoEnvio = ultimosEnvios.sort((a, b) => b.getTime() - a.getTime())[0];
+        if (ultimoEnvio) {
+            const horaPrev = ultimoEnvio.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
+            const confirmacion = await Swal.fire({
+                title: 'Recordatorio ya enviado',
+                text: 'Ya se registró un recordatorio enviado a este cliente hoy'
+                    + (horaPrev ? ' a las ' + horaPrev : '')
+                    + '. ¿Deseas preparar el mensaje de nuevo?',
+                icon: 'warning',
+                showCancelButton: true,
+                confirmButtonText: 'Sí, preparar mensaje',
+                cancelButtonText: 'Cancelar',
+                reverseButtons: true
+            });
+            if (!confirmacion.isConfirmed) return false;
+        }
+
+        const pendiente = {
+            telefono: telefonoLimpio,
+            nombre,
+            polizaId,
+            clienteId,
+            reciboId,
+            origen,
+            mensajeBase: String(mensaje),
+            creadoEn: Date.now(),
+            tipo,
+            reciboIndex,
+            reciboTipo
+        };
+        window._waRecordatorioPendiente = pendiente;
+        try {
+            await abrirConversacionWhatsApp(telefonoLimpio, nombre);
+            await new Promise(resolve => window.requestAnimationFrame(resolve));
+            const modalEl = document.getElementById('modalCentroWhatsapp');
+            const input = modalEl?.querySelector('#whatsapp-message-input');
+            if (!input) throw new Error('No se encontró el campo de escritura del Centro WhatsApp.');
+            input.value = String(mensaje);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+            return true;
+        } catch (error) {
+            if (window._waRecordatorioPendiente === pendiente) window._waRecordatorioPendiente = null;
+            throw error;
+        }
+    }
 
     function inicializarCentroWhatsapp() {
         const modalEl = document.getElementById('modalCentroWhatsapp');
@@ -21110,6 +21194,7 @@ Fecha de firma: {{FECHA}}`;
         });
         const formularioEnviar = document.getElementById('wa-form-enviar');
         const messageInput = document.getElementById('whatsapp-message-input');
+        let enviandoMensajeWA = false;
         document.getElementById('wa-reply-cancel')?.addEventListener('click', limpiarCitaWhatsApp);
         const ajustarAlturaMensaje = () => {
             if (!messageInput) return;
@@ -21286,32 +21371,109 @@ Fecha de firma: {{FECHA}}`;
         });
         formularioEnviar?.addEventListener('submit', async event => {
             event.preventDefault();
+            if (enviandoMensajeWA) return;
             const input = document.getElementById('whatsapp-message-input');
-            const texto = input.value.trim();
+            const texto = input?.value.trim();
             if (!texto || !whatsappTelefonoActivo) return;
+            enviandoMensajeWA = true;
+            const telefono = String(whatsappTelefonoActivo);
+            const pendiente = window._waRecordatorioPendiente;
+            const recordatorioPendiente = pendiente
+                && normalizarTelefonoRecordatorioWA(pendiente.telefono) === normalizarTelefonoRecordatorioWA(telefono)
+                ? pendiente
+                : null;
             const button = event.currentTarget.querySelector('button[type="submit"]');
-            button.disabled = true;
+            if (button) button.disabled = true;
             try {
-                await window.fetchAPI('/api/whatsapp/enviar', {
+                const respuesta = await window.fetchAPI('/api/whatsapp/enviar', {
                     method: 'POST',
                     body: JSON.stringify({
-                        telefono: whatsappTelefonoActivo,
+                        telefono,
                         texto,
                         nombreContacto: document.getElementById('whatsapp-chat-name').textContent,
-                        citadoMessageId: whatsappCitadoActivo
+                        citadoMessageId: whatsappCitadoActivo,
+                        ...(recordatorioPendiente?.polizaId ? { polizaId: recordatorioPendiente.polizaId } : {})
                     }),
                     skipOfflineQueue: true,
                     silent: true
                 });
-                input.value = '';
-                limpiarCitaWhatsApp();
-                ajustarAlturaMensaje();
-                await cargarMensajesWhatsApp(whatsappTelefonoActivo);
+                if (!respuesta?.success) {
+                    throw new Error(respuesta?.error || 'No se pudo enviar el mensaje.');
+                }
+                if (String(whatsappTelefonoActivo) === telefono) {
+                    input.value = '';
+                    limpiarCitaWhatsApp();
+                    ajustarAlturaMensaje();
+                    try {
+                        await cargarMensajesWhatsApp(telefono);
+                    } catch (error) {
+                        console.error('[WhatsApp] El mensaje se envió, pero no se pudo actualizar el chat:', error);
+                    }
+                }
+
+                if (recordatorioPendiente) {
+                    const erroresRegistro = [];
+                    const messageId = respuesta.mensaje?.messageId;
+                    if (recordatorioPendiente.polizaId) {
+                        try {
+                            const registro = await window.fetchAPI(
+                                `/api/polizas/${encodeURIComponent(recordatorioPendiente.polizaId)}/notificar-manual`,
+                                {
+                                    method: 'POST',
+                                    body: JSON.stringify({
+                                        canal: 'whatsapp',
+                                        tipo: recordatorioPendiente.tipo || 'pago_pendiente',
+                                        registrarSolo: true,
+                                        mensajeEnviado: texto,
+                                        destinatarioEnviado: telefono,
+                                        messageIdEnviado: messageId
+                                    })
+                                }
+                            );
+                            if (!registro?.success) throw new Error(registro?.error || 'No se pudo registrar la notificación de póliza.');
+                        } catch (error) {
+                            erroresRegistro.push(error);
+                        }
+                    } else {
+                        erroresRegistro.push(new Error('El recordatorio no tiene una póliza asociada para registrar el historial.'));
+                    }
+
+                    if (recordatorioPendiente.polizaId
+                        && Number.isSafeInteger(Number(recordatorioPendiente.reciboIndex))
+                        && Number(recordatorioPendiente.reciboIndex) >= 0) {
+                        try {
+                            await guardarEventoWhatsAppCobranza(
+                                recordatorioPendiente.polizaId,
+                                Number(recordatorioPendiente.reciboIndex),
+                                'enviada',
+                                recordatorioPendiente.reciboTipo || 'recibo',
+                                messageId
+                            );
+                        } catch (error) {
+                            erroresRegistro.push(error);
+                        }
+                    }
+
+                    if (window._waRecordatorioPendiente === pendiente) {
+                        window._waRecordatorioPendiente = null;
+                    }
+                    if (erroresRegistro.length) {
+                        console.error('[WhatsApp] El mensaje se envió, pero no se completó el registro del historial:', erroresRegistro);
+                        showToast('El mensaje se envió, pero no se pudo completar el registro del historial.', 'warning');
+                    } else {
+                        showToast('Mensaje enviado y registrado en el historial', 'success');
+                    }
+                    await cargarCobranzaDiaria(true);
+                    if (!document.getElementById('polizas')?.classList.contains('d-none')) {
+                        await cargarPolizas(true);
+                    }
+                }
             } catch (error) {
                 showToast(error.message || 'No se pudo enviar el mensaje.', 'error');
             } finally {
-                button.disabled = false;
-                input.focus();
+                enviandoMensajeWA = false;
+                if (button) button.disabled = false;
+                if (input?.isConnected && String(whatsappTelefonoActivo) === telefono) input.focus();
             }
         });
         document.querySelectorAll('#btn-wa-conectar, #whatsapp-reconnect-button')

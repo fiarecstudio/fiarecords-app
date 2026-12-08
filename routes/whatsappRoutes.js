@@ -334,6 +334,27 @@ router.get('/mensajes/:telefono', async (req, res, next) => {
     }
 });
 
+router.get('/ultimo-enviado/:telefono', async (req, res, next) => {
+    try {
+        const telefono = whatsappService.normalizarTelefono(req.params.telefono);
+        const mensaje = await WhatsappMensaje.findOne({
+            telefono,
+            direccion: 'saliente',
+            estadoEnvio: 'enviado',
+            fecha: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) }
+        })
+            .select('fecha')
+            .sort({ fecha: -1 })
+            .lean();
+        res.json({ success: true, mensaje: mensaje ? { fecha: mensaje.fecha } : null });
+    } catch (error) {
+        if (/teléfono/.test(error.message)) {
+            return res.status(400).json({ success: false, error: error.message });
+        }
+        next(error);
+    }
+});
+
 router.post('/reaccionar', async (req, res) => {
     try {
         const mensaje = await whatsappService.reaccionarMensajeWA({
