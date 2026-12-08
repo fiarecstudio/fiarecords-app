@@ -19644,8 +19644,10 @@ Fecha de firma: {{FECHA}}`;
     }
 
     function urlFotoWhatsApp(value) {
+        const valor = String(value || '').trim();
+        if (!valor || ['null', 'undefined'].includes(valor.toLowerCase())) return '';
         try {
-            const url = new URL(String(value || ''), window.location.href);
+            const url = new URL(valor, window.location.href);
             return url.protocol === 'https:' ? url.href : '';
         } catch (error) {
             return '';
@@ -19663,6 +19665,26 @@ Fecha de firma: {{FECHA}}`;
         image.src = foto;
         image.alt = '';
         image.referrerPolicy = 'no-referrer';
+        image.dataset.telefono = String(telefono || '');
+        image.setAttribute('onerror', "this.style.display='none'");
+        image.onerror = async () => {
+            image.style.display = 'none';
+            const telefonoAvatar = image.dataset.telefono;
+            if (!telefonoAvatar || image.dataset.reintentoFoto === 'true') return;
+            image.dataset.reintentoFoto = 'true';
+            try {
+                const respuesta = await window.fetchAPI(
+                    `/api/whatsapp/foto/${encodeURIComponent(telefonoAvatar)}`,
+                    { silent: true }
+                );
+                const fotoActualizada = urlFotoWhatsApp(respuesta?.fotoUrl);
+                if (!fotoActualizada || !image.isConnected) return;
+                image.src = fotoActualizada;
+                image.style.display = '';
+            } catch (error) {
+                console.debug('[WhatsApp] No hay una foto de perfil disponible para este contacto.');
+            }
+        };
         element.appendChild(image);
     }
 
@@ -19802,7 +19824,7 @@ Fecha de firma: {{FECHA}}`;
             const foto = escaparHtmlWhatsApp(urlFotoWhatsApp(conversacion.fotoUrl));
             const hora = escaparHtmlWhatsApp(horaListaWhatsApp(conversacion.fecha));
             return `<button type="button" class="whatsapp-conversation-item${String(conversacion.telefono) === String(whatsappTelefonoActivo) ? ' is-active' : ''}" data-whatsapp-conversation="${telefono}">
-                <span class="wa-avatar" style="background-color:${avatarColor}">${iniciales}${foto ? `<img src="${foto}" alt="" referrerpolicy="no-referrer">` : ''}</span>
+                <span class="wa-avatar" style="background-color:${avatarColor}">${iniciales}${foto ? `<img src="${foto}" alt="" referrerpolicy="no-referrer" onerror="this.style.display='none'">` : ''}</span>
                 <span class="whatsapp-conversation-copy">
                   <span class="wa-conversation-top"><span class="wa-conversation-name">${nombre}</span><span class="wa-conversation-time">${hora}</span></span>
                   <span class="wa-conversation-bottom"><span class="whatsapp-conversation-preview">${preview}</span>
@@ -21195,6 +21217,10 @@ Fecha de firma: {{FECHA}}`;
         const formularioEnviar = document.getElementById('wa-form-enviar');
         const messageInput = document.getElementById('whatsapp-message-input');
         let enviandoMensajeWA = false;
+        let archivoPendienteWA = null;
+        let urlPreviewArchivoWA = null;
+        let profundidadDragWA = 0;
+        let enviandoArchivoWA = false;
         document.getElementById('wa-reply-cancel')?.addEventListener('click', limpiarCitaWhatsApp);
         const ajustarAlturaMensaje = () => {
             if (!messageInput) return;
@@ -21320,54 +21346,174 @@ Fecha de firma: {{FECHA}}`;
         });
         const botonAdjuntar = document.getElementById('wa-btn-adjuntar');
         const inputArchivo = document.getElementById('wa-input-archivo');
-        botonAdjuntar?.addEventListener('click', () => inputArchivo?.click());
-        inputArchivo?.addEventListener('change', async event => {
-            const archivo = event.target.files?.[0];
-            if (!archivo) return;
+        const vistaPreviaArchivo = document.getElementById('wa-file-preview');
+        const panelChat = document.getElementById('whatsapp-chat-panel');
+        const overlayDrop = document.getElementById('wa-drop-overlay');
+        const limpiarVistaPreviaArchivo = () => {
+            if (urlPreviewArchivoWA) URL.revokeObjectURL(urlPreviewArchivoWA);
+            urlPreviewArchivoWA = null;
+            archivoPendienteWA = null;
+            if (vistaPreviaArchivo) {
+                vistaPreviaArchivo.hidden = true;
+                vistaPreviaArchivo.replaceChildren();
+            }
+        };
+        const mostrarVistaPreviaArchivo = archivoOriginal => {
+            if (!archivoOriginal) return;
             if (!whatsappTelefonoActivo) {
-                showToast('Selecciona o crea un chat antes de adjuntar un archivo.', 'error');
-                event.target.value = '';
+                showToast('Selecciona una conversación antes de adjuntar un archivo.', 'error');
                 return;
             }
-
-            const telefono = String(whatsappTelefonoActivo);
-            const input = document.getElementById('whatsapp-message-input');
-            const caption = input?.value.trim() || '';
-            const botonEnviar = formularioEnviar?.querySelector('button[type="submit"]');
-            if (botonAdjuntar) botonAdjuntar.disabled = true;
-            if (botonEnviar) botonEnviar.disabled = true;
-            try {
-                const formData = new FormData();
-                formData.append('archivo', archivo);
-                formData.append('telefono', telefono);
-                formData.append('caption', caption);
-                formData.append('nombreContacto', document.getElementById('whatsapp-chat-name')?.textContent || '');
-                if (whatsappCitadoActivo) formData.append('citadoMessageId', whatsappCitadoActivo);
-                const respuesta = await window.fetchAPI('/api/whatsapp/enviar-archivo', {
-                    method: 'POST',
-                    body: formData,
-                    isFormData: true,
-                    skipOfflineQueue: true,
-                    silent: true
+            const archivo = archivoOriginal.name
+                ? archivoOriginal
+                : new File([archivoOriginal], `captura_${Date.now()}.png`, {
+                    type: archivoOriginal.type || 'image/png',
+                    lastModified: Date.now()
                 });
-                if (!respuesta?.success) {
-                    throw new Error(respuesta?.error || 'No se pudo enviar el archivo.');
-                }
-                if (String(whatsappTelefonoActivo) === telefono && input) {
-                    input.value = '';
-                    limpiarCitaWhatsApp();
-                    ajustarAlturaMensaje();
-                    await cargarMensajesWhatsApp(telefono, true);
-                } else {
-                    await cargarConversacionesWhatsApp();
-                }
-            } catch (error) {
-                showToast(error.message || 'No se pudo enviar el archivo.', 'error');
-            } finally {
-                event.target.value = '';
-                if (botonAdjuntar) botonAdjuntar.disabled = false;
-                if (botonEnviar) botonEnviar.disabled = false;
+            if (!archivo.type.startsWith('image/') && archivo.type !== 'application/pdf') {
+                showToast('Solo se permiten imágenes o documentos PDF.', 'error');
+                return;
             }
+            limpiarVistaPreviaArchivo();
+            archivoPendienteWA = archivo;
+            const tarjeta = document.createElement('div');
+            tarjeta.className = 'wa-file-preview-card';
+            if (archivo.type.startsWith('image/')) {
+                urlPreviewArchivoWA = URL.createObjectURL(archivo);
+                const thumbnail = document.createElement('img');
+                thumbnail.className = 'wa-file-preview-thumbnail';
+                thumbnail.src = urlPreviewArchivoWA;
+                thumbnail.alt = 'Vista previa del archivo';
+                tarjeta.appendChild(thumbnail);
+            } else {
+                const icon = document.createElement('i');
+                icon.className = 'bi bi-file-earmark-pdf wa-file-preview-icon';
+                icon.setAttribute('aria-hidden', 'true');
+                tarjeta.appendChild(icon);
+            }
+            const detalles = document.createElement('div');
+            detalles.className = 'wa-file-preview-details';
+            const nombre = document.createElement('strong');
+            nombre.textContent = archivo.name;
+            const tamaño = document.createElement('small');
+            tamaño.textContent = `${(archivo.size / (1024 * 1024)).toFixed(2)} MB`;
+            detalles.append(nombre, tamaño);
+            const caption = document.createElement('textarea');
+            caption.className = 'form-control wa-file-preview-caption';
+            caption.maxLength = 1000;
+            caption.rows = 1;
+            caption.placeholder = 'Añade un texto (opcional)';
+            caption.setAttribute('aria-label', 'Texto opcional del archivo');
+            caption.value = messageInput?.value.trim() || '';
+            const actions = document.createElement('div');
+            actions.className = 'wa-file-preview-actions';
+            const cancel = document.createElement('button');
+            cancel.type = 'button';
+            cancel.className = 'btn btn-sm btn-outline-secondary';
+            cancel.textContent = 'Cancelar';
+            cancel.addEventListener('click', () => limpiarVistaPreviaArchivo());
+            const send = document.createElement('button');
+            send.type = 'button';
+            send.className = 'btn btn-sm btn-success';
+            send.textContent = 'Enviar';
+            send.addEventListener('click', async () => {
+                if (enviandoArchivoWA || !archivoPendienteWA || !whatsappTelefonoActivo) return;
+                enviandoArchivoWA = true;
+                send.disabled = true;
+                cancel.disabled = true;
+                const telefono = String(whatsappTelefonoActivo);
+                try {
+                    const formData = new FormData();
+                    formData.append('archivo', archivoPendienteWA);
+                    formData.append('telefono', telefono);
+                    formData.append('caption', caption.value.trim());
+                    formData.append('nombreContacto', document.getElementById('whatsapp-chat-name')?.textContent || '');
+                    if (whatsappCitadoActivo) formData.append('citadoMessageId', whatsappCitadoActivo);
+                    const respuesta = await window.fetchAPI('/api/whatsapp/enviar-archivo', {
+                        method: 'POST',
+                        body: formData,
+                        isFormData: true,
+                        skipOfflineQueue: true,
+                        silent: true
+                    });
+                    if (!respuesta?.success) {
+                        throw new Error(respuesta?.error || 'No se pudo enviar el archivo.');
+                    }
+                    limpiarVistaPreviaArchivo();
+                    if (String(whatsappTelefonoActivo) === telefono) {
+                        limpiarCitaWhatsApp();
+                        if (messageInput) {
+                            messageInput.value = '';
+                            ajustarAlturaMensaje();
+                        }
+                        try {
+                            await cargarMensajesWhatsApp(telefono, true);
+                        } catch (error) {
+                            console.error('[WhatsApp] El archivo se envió, pero no se pudo actualizar el chat:', error);
+                        }
+                    } else {
+                        await cargarConversacionesWhatsApp();
+                    }
+                } catch (error) {
+                    showToast(error.message || 'No se pudo enviar el archivo.', 'error');
+                    send.disabled = false;
+                    cancel.disabled = false;
+                } finally {
+                    enviandoArchivoWA = false;
+                }
+            });
+            actions.append(cancel, send);
+            const captionRow = document.createElement('div');
+            captionRow.className = 'wa-file-preview-caption-row';
+            captionRow.append(caption, actions);
+            vistaPreviaArchivo?.append(tarjeta, captionRow);
+            if (vistaPreviaArchivo) vistaPreviaArchivo.hidden = false;
+        };
+        botonAdjuntar?.addEventListener('click', () => inputArchivo?.click());
+        messageInput?.addEventListener('paste', event => {
+            const items = event.clipboardData?.items;
+            if (!items) return;
+            const fileItem = Array.from(items).find(item => item.kind === 'file');
+            if (!fileItem) return;
+            const archivo = fileItem.getAsFile();
+            if (!archivo) return;
+            event.preventDefault();
+            mostrarVistaPreviaArchivo(archivo);
+        });
+        inputArchivo?.addEventListener('change', event => {
+            const archivo = event.target.files?.[0];
+            if (!archivo) return;
+            mostrarVistaPreviaArchivo(archivo);
+            event.target.value = '';
+        });
+        panelChat?.addEventListener('dragenter', event => {
+            if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+            event.preventDefault();
+            profundidadDragWA += 1;
+            overlayDrop?.classList.add('is-active');
+            overlayDrop?.setAttribute('aria-hidden', 'false');
+        });
+        panelChat?.addEventListener('dragover', event => {
+            if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+            event.preventDefault();
+            if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+        });
+        panelChat?.addEventListener('dragleave', event => {
+            if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+            event.preventDefault();
+            profundidadDragWA = Math.max(0, profundidadDragWA - 1);
+            if (profundidadDragWA === 0) {
+                overlayDrop?.classList.remove('is-active');
+                overlayDrop?.setAttribute('aria-hidden', 'true');
+            }
+        });
+        panelChat?.addEventListener('drop', event => {
+            if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+            event.preventDefault();
+            profundidadDragWA = 0;
+            overlayDrop?.classList.remove('is-active');
+            overlayDrop?.setAttribute('aria-hidden', 'true');
+            mostrarVistaPreviaArchivo(event.dataTransfer?.files?.[0]);
         });
         formularioEnviar?.addEventListener('submit', async event => {
             event.preventDefault();
@@ -21487,10 +21633,10 @@ Fecha de firma: {{FECHA}}`;
         document.getElementById('whatsapp-unlink-button')?.addEventListener('click', async () => {
             const confirmado = await Swal.fire({
                 title: '¿Desvincular WhatsApp?',
-                text: 'Será necesario escanear un nuevo código QR para volver a conectar.',
+                text: 'Tendrás que volver a escanear el código QR para reconectar.',
                 icon: 'warning',
                 showCancelButton: true,
-                confirmButtonText: 'Desvincular',
+                confirmButtonText: 'Sí, desvincular',
                 cancelButtonText: 'Cancelar'
             });
             if (!confirmado.isConfirmed) return;

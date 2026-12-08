@@ -78,6 +78,19 @@ router.get('/estado', (req, res) => {
     });
 });
 
+router.get('/foto/:telefono', async (req, res, next) => {
+    try {
+        const fotoUrl = await whatsappService.obtenerFotoPerfil(req.params.telefono);
+        if (!fotoUrl) return res.status(404).json({ ok: false });
+        return res.json({ ok: true, fotoUrl });
+    } catch (error) {
+        if (/teléfono/.test(error.message)) {
+            return res.status(400).json({ ok: false, error: error.message });
+        }
+        return next(error);
+    }
+});
+
 router.post('/conectar', async (req, res, next) => {
     try {
         const estado = await iniciarWhatsAppYEsperarQr(false);

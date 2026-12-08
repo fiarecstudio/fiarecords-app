@@ -2933,16 +2933,14 @@
   <div class="wa-custom-overlay" id="modalCentroWhatsapp" tabindex="-1" aria-labelledby="modalCentroWhatsappLabel" aria-hidden="true">
     <div class="wa-custom-dialog wa-modal-surface">
       <div class="modal-header">
-        <div class="d-flex align-items-center gap-2 min-w-0">
+        <div class="d-flex align-items-center gap-2 min-w-0 wa-modal-header-left">
           <h5 class="modal-title mb-0" id="modalCentroWhatsappLabel"><i class="bi bi-whatsapp me-2 text-success"></i>Centro WhatsApp</h5>
           <span id="whatsapp-modal-status" class="small text-muted">Desconectado</span>
-        </div>
-        <div class="d-flex align-items-center gap-2">
-          <button type="button" id="whatsapp-unlink-button" class="btn btn-sm btn-outline-danger d-none" title="Desvincular cuenta">
-            <i class="bi bi-box-arrow-right me-1"></i><span class="d-none d-sm-inline">Desvincular</span>
+          <button type="button" id="whatsapp-unlink-button" class="btn btn-sm btn-outline-danger d-none wa-unlink-button" title="Desvincular cuenta">
+            <i class="bi bi-box-arrow-right me-1"></i><span>Desvincular</span>
           </button>
-          <button type="button" id="btn-cerrar-centro-whatsapp" class="btn-close" aria-label="Cerrar"></button>
         </div>
+        <button type="button" id="btn-cerrar-centro-whatsapp" class="btn-close" aria-label="Cerrar"></button>
       </div>
       <div class="modal-body p-0">
         <section id="whatsapp-qr-panel" class="whatsapp-qr-panel d-none">
@@ -2971,7 +2969,7 @@
               <div class="wa-sidebar-search-row">
                 <label class="wa-search-field">
                   <i class="bi bi-search" aria-hidden="true"></i>
-                  <input id="whatsapp-conversation-search" type="search" placeholder="Buscar conversación" aria-label="Buscar conversación">
+                  <input id="whatsapp-conversation-search" type="search" placeholder="Buscar conversación" aria-label="Buscar conversación" autocomplete="off">
                 </label>
                 <button type="button" id="whatsapp-new-chat-button" class="wa-new-chat-button" title="Nuevo chat" aria-label="Nuevo chat">+ Nuevo chat</button>
               </div>
@@ -2979,6 +2977,7 @@
             <div id="whatsapp-conversation-list" class="whatsapp-conversation-list" aria-live="polite"></div>
           </aside>
           <section id="whatsapp-chat-panel" class="whatsapp-chat-panel">
+            <div id="wa-drop-overlay" class="wa-drop-overlay" aria-hidden="true">Suelta aquí la imagen o archivo para enviarlo</div>
             <div id="whatsapp-chat-empty" class="whatsapp-chat-empty">
               <i class="bi bi-chat-dots"></i>
               <span>Selecciona una conversación para ver los mensajes.</span>
@@ -2996,6 +2995,7 @@
               </header>
               <div id="whatsapp-message-list" class="whatsapp-message-list" aria-live="polite"></div>
               <form id="wa-form-enviar" class="whatsapp-send-form">
+                <div id="wa-file-preview" class="wa-file-preview" hidden aria-live="polite"></div>
                 <div id="wa-reply-preview" class="wa-reply-preview" hidden>
                   <span class="wa-reply-accent" aria-hidden="true"></span>
                   <div class="wa-reply-copy">

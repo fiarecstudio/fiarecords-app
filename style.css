@@ -4397,6 +4397,279 @@ body.dark-mode .fc-button-primary:active {
     border-color: #555555 !important;
 }
 
+#modalCentroWhatsapp {
+    --wa-header-bg: #f0f2f5;
+    --wa-sidebar-bg: #ffffff;
+    --wa-chat-bg: #efeae2;
+    --wa-input-bar-bg: #f0f2f5;
+    --wa-input-bg: #ffffff;
+    --wa-bubble-in: #ffffff;
+    --wa-bubble-out: #d9fdd3;
+    --wa-text: #111b21;
+    --wa-text-muted: #54656f;
+    --wa-border: #e9edef;
+    --wa-hover: #f5f6f6;
+    color: var(--wa-text);
+}
+
+body.dark-mode #modalCentroWhatsapp,
+html.dark-mode #modalCentroWhatsapp,
+[data-bs-theme="dark"] #modalCentroWhatsapp,
+[data-theme="dark"] #modalCentroWhatsapp,
+#modalCentroWhatsapp[data-bs-theme="dark"],
+#modalCentroWhatsapp[data-theme="dark"] {
+    --wa-header-bg: #202c33;
+    --wa-sidebar-bg: #111b21;
+    --wa-chat-bg: #0b141a;
+    --wa-input-bar-bg: #202c33;
+    --wa-input-bg: #2a3942;
+    --wa-bubble-in: #202c33;
+    --wa-bubble-out: #005c4b;
+    --wa-text: #e9edef;
+    --wa-text-muted: #8696a0;
+    --wa-border: #2a3942;
+    --wa-hover: #202c33;
+}
+
+#modalCentroWhatsapp .modal-header {
+    display: flex;
+    gap: 12px;
+    background: var(--wa-header-bg);
+    border-color: var(--wa-border);
+    color: var(--wa-text);
+}
+#modalCentroWhatsapp .wa-modal-header-left {
+    flex: 0 1 auto;
+}
+#modalCentroWhatsapp .wa-unlink-button {
+    margin-left: 16px;
+    white-space: nowrap;
+}
+#modalCentroWhatsapp #btn-cerrar-centro-whatsapp {
+    flex: 0 0 auto;
+    margin-left: auto;
+}
+#modalCentroWhatsapp .modal-title,
+#modalCentroWhatsapp .modal-header .small {
+    color: var(--wa-text) !important;
+}
+#modalCentroWhatsapp .modal-header .btn-close {
+    filter: none;
+}
+#modalCentroWhatsapp .wa-modal-surface,
+#modalCentroWhatsapp .modal-body,
+#modalCentroWhatsapp .whatsapp-conversations {
+    background: var(--wa-sidebar-bg);
+    color: var(--wa-text);
+    border-color: var(--wa-border);
+}
+#modalCentroWhatsapp .whatsapp-qr-panel,
+#modalCentroWhatsapp .whatsapp-chat-panel,
+#modalCentroWhatsapp .whatsapp-message-list {
+    background-color: var(--wa-chat-bg);
+    color: var(--wa-text);
+}
+#modalCentroWhatsapp .whatsapp-qr-panel .text-muted,
+#modalCentroWhatsapp .whatsapp-chat-empty,
+#modalCentroWhatsapp .whatsapp-chat-header #whatsapp-chat-phone {
+    color: var(--wa-text-muted) !important;
+}
+#modalCentroWhatsapp .wa-sidebar-toolbar,
+#modalCentroWhatsapp .whatsapp-chat-header {
+    background: var(--wa-header-bg);
+    border-color: var(--wa-border);
+}
+#modalCentroWhatsapp .whatsapp-send-form {
+    background: var(--wa-input-bar-bg);
+    border-color: var(--wa-border);
+}
+#modalCentroWhatsapp .wa-sidebar-brand,
+#modalCentroWhatsapp .wa-conversation-name,
+#modalCentroWhatsapp .whatsapp-chat-header #whatsapp-chat-name,
+#modalCentroWhatsapp .whatsapp-conversation-item {
+    color: var(--wa-text);
+}
+#modalCentroWhatsapp .wa-sidebar-status,
+#modalCentroWhatsapp .wa-conversation-time,
+#modalCentroWhatsapp .whatsapp-conversation-preview,
+#modalCentroWhatsapp .wa-search-field,
+#modalCentroWhatsapp .wa-search-field input::placeholder,
+#modalCentroWhatsapp .whatsapp-chat-back,
+#modalCentroWhatsapp .wa-reply-copy span,
+#modalCentroWhatsapp .wa-reply-preview button,
+#modalCentroWhatsapp .whatsapp-message-time,
+#modalCentroWhatsapp .wa-message-origin,
+#modalCentroWhatsapp .wa-message-deleted,
+#modalCentroWhatsapp .wa-message-edited,
+#modalCentroWhatsapp .wa-voice-download {
+    color: var(--wa-text-muted) !important;
+}
+#modalCentroWhatsapp .wa-search-field,
+#modalCentroWhatsapp .whatsapp-conversation-item {
+    background: var(--wa-sidebar-bg);
+}
+#modalCentroWhatsapp .wa-search-field input,
+#modalCentroWhatsapp .whatsapp-send-form .form-control {
+    color: var(--wa-text);
+    background: var(--wa-input-bg);
+}
+#modalCentroWhatsapp .whatsapp-conversation-item {
+    border-color: var(--wa-border);
+}
+#modalCentroWhatsapp .whatsapp-conversation-item:hover,
+#modalCentroWhatsapp .whatsapp-conversation-item.is-active {
+    background: var(--wa-hover);
+}
+#modalCentroWhatsapp .whatsapp-message-list {
+    background-image: radial-gradient(color-mix(in srgb, var(--wa-text-muted) 10%, transparent) 1px, transparent 1px);
+}
+#modalCentroWhatsapp .whatsapp-message-bubble {
+    background: var(--wa-bubble-in);
+    color: var(--wa-text);
+}
+#modalCentroWhatsapp .whatsapp-message-bubble.is-outgoing {
+    background: var(--wa-bubble-out);
+    color: var(--wa-text);
+}
+#modalCentroWhatsapp .whatsapp-send-form {
+    border-top-color: var(--wa-border);
+}
+#modalCentroWhatsapp .wa-reply-preview,
+#modalCentroWhatsapp .wa-message-menu,
+#modalCentroWhatsapp .wa-reaction-tray,
+#modalCentroWhatsapp .wa-voice-player {
+    color: var(--wa-text);
+    background: var(--wa-sidebar-bg);
+    border-color: var(--wa-border);
+}
+#modalCentroWhatsapp .wa-message-menu button {
+    color: var(--wa-text);
+}
+#modalCentroWhatsapp .wa-message-menu button:hover,
+#modalCentroWhatsapp .wa-reaction-tray button:hover {
+    background: var(--wa-hover);
+}
+#modalCentroWhatsapp .wa-quoted-message {
+    background: color-mix(in srgb, var(--wa-text) 10%, transparent);
+}
+#modalCentroWhatsapp .wa-media-document-card {
+    background: color-mix(in srgb, var(--wa-text) 8%, transparent);
+}
+#modalCentroWhatsapp .wa-quoted-message span,
+#modalCentroWhatsapp .wa-voice-time {
+    color: var(--wa-text);
+}
+#modalCentroWhatsapp .wa-date-separator {
+    color: var(--wa-text) !important;
+    background: var(--wa-header-bg);
+}
+#modalCentroWhatsapp .wa-file-preview {
+    padding: 8px;
+    border: 1px solid var(--wa-border);
+    border-radius: 10px;
+    background: var(--wa-sidebar-bg);
+    color: var(--wa-text);
+}
+#modalCentroWhatsapp .wa-file-preview[hidden] {
+    display: none !important;
+}
+#modalCentroWhatsapp .wa-file-preview-card,
+#modalCentroWhatsapp .wa-file-preview-caption-row,
+#modalCentroWhatsapp .wa-file-preview-details,
+#modalCentroWhatsapp .wa-file-preview-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+#modalCentroWhatsapp .wa-file-preview-card {
+    min-height: 48px;
+}
+#modalCentroWhatsapp .wa-file-preview-thumbnail {
+    width: 52px;
+    height: 52px;
+    flex: 0 0 52px;
+    border-radius: 6px;
+    object-fit: cover;
+}
+#modalCentroWhatsapp .wa-file-preview-icon {
+    flex: 0 0 52px;
+    color: #dc3545;
+    font-size: 2rem;
+    text-align: center;
+}
+#modalCentroWhatsapp .wa-file-preview-details {
+    flex: 1;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+}
+#modalCentroWhatsapp .wa-file-preview-details strong {
+    overflow: hidden;
+    max-width: 100%;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+#modalCentroWhatsapp .wa-file-preview-details small {
+    color: var(--wa-text-muted);
+}
+#modalCentroWhatsapp .wa-file-preview-caption-row {
+    margin-top: 8px;
+}
+#modalCentroWhatsapp .wa-file-preview-caption {
+    min-height: 38px;
+    max-height: 80px;
+    flex: 1;
+}
+#modalCentroWhatsapp .wa-file-preview-actions {
+    flex: 0 0 auto;
+}
+#modalCentroWhatsapp .whatsapp-chat-panel {
+    position: relative;
+}
+#modalCentroWhatsapp .wa-drop-overlay {
+    position: absolute;
+    inset: 12px;
+    z-index: 20;
+    display: none;
+    place-items: center;
+    border: 2px dashed #00a884;
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--wa-chat-bg) 85%, transparent);
+    color: var(--wa-text);
+    font-size: clamp(1rem, 2vw, 1.35rem);
+    font-weight: 700;
+    pointer-events: none;
+    text-align: center;
+}
+#modalCentroWhatsapp .wa-drop-overlay.is-active {
+    display: grid;
+}
+body.dark-mode .swal2-popup .swal2-radio,
+html.dark-mode .swal2-popup .swal2-radio,
+[data-bs-theme="dark"] .swal2-popup .swal2-radio,
+[data-theme="dark"] .swal2-popup .swal2-radio {
+    background: rgba(128, 128, 128, 0.12) !important;
+    color: inherit !important;
+    border-radius: 10px !important;
+    padding: 12px 16px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 10px !important;
+}
+body.dark-mode .swal2-popup .swal2-radio label,
+html.dark-mode .swal2-popup .swal2-radio label,
+[data-bs-theme="dark"] .swal2-popup .swal2-radio label,
+[data-theme="dark"] .swal2-popup .swal2-radio label {
+    color: inherit !important;
+    margin: 0 !important;
+    cursor: pointer !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+}
+
 @media (min-width: 1025px) {
     #app-wrapper.sidebar-collapsed .sidebar {
         width: 0;
@@ -6882,4 +7155,48 @@ body:not(.dark-mode) .form-check-input[type="checkbox"] {
 .poliza-preview-calendario-estado {
     display: inline-block;
     white-space: nowrap !important;
+}
+
+body.dark-mode #modalCentroWhatsapp .modal-header .btn-close,
+html.dark-mode #modalCentroWhatsapp .modal-header .btn-close,
+[data-bs-theme="dark"] #modalCentroWhatsapp .modal-header .btn-close,
+[data-theme="dark"] #modalCentroWhatsapp .modal-header .btn-close {
+    filter: invert(1) grayscale(1);
+}
+
+#modalCentroWhatsapp .wa-search-field input,
+#modalCentroWhatsapp .whatsapp-send-form .form-control {
+    color: var(--wa-text) !important;
+    background-color: var(--wa-input-bg) !important;
+}
+#modalCentroWhatsapp .whatsapp-send-form .form-control::placeholder,
+#modalCentroWhatsapp .wa-search-field input::placeholder {
+    color: var(--wa-text-muted) !important;
+}
+#modalCentroWhatsapp .wa-media-document-name,
+#modalCentroWhatsapp .wa-media-unavailable,
+#modalCentroWhatsapp .wa-media-loading {
+    color: var(--wa-text) !important;
+}
+#modalCentroWhatsapp #whatsapp-message-list .wa-voice-track::before {
+    background: var(--wa-text-muted) !important;
+}
+#modalCentroWhatsapp #whatsapp-message-list .wa-voice-time {
+    color: var(--wa-text-muted) !important;
+}
+
+@media (max-width: 575px) {
+    #modalCentroWhatsapp .wa-unlink-button {
+        margin-left: 8px;
+        padding: 0.25rem 0.4rem;
+    }
+
+    #modalCentroWhatsapp .wa-file-preview-caption-row {
+        align-items: stretch;
+        flex-direction: column;
+    }
+
+    #modalCentroWhatsapp .wa-file-preview-actions {
+        justify-content: flex-end;
+    }
 }
