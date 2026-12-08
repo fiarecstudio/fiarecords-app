@@ -26,6 +26,7 @@ const whatsappMensajeSchema = new mongoose.Schema({
     eliminado: { type: Boolean, default: false },
     eliminadoTexto: { type: String, default: '' },
     editado: { type: Boolean, default: false },
+    destacado: { type: Boolean, default: false },
     ack: { type: Number, default: 1 },
     polizaId: { type: mongoose.Schema.Types.ObjectId, ref: 'Poliza', default: null }
 }, { timestamps: true });

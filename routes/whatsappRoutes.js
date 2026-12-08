@@ -1,6 +1,7 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const multer = require('multer');
+const Cliente = require('../models/Cliente');
 const Poliza = require('../models/Poliza');
 const WhatsappContacto = require('../models/WhatsappContacto');
 const WhatsappMedia = require('../models/WhatsappMedia');
@@ -259,6 +260,148 @@ router.get('/conversaciones', applyTenantFilter, async (req, res, next) => {
     }
 });
 
+router.get('/contacto-info/:telefono', applyTenantFilter, async (req, res, next) => {
+    try {
+        const telefono = whatsappService.normalizarTelefono(req.params.telefono);
+        const telefonoBase = normalizarTelefonoConsulta(telefono);
+        const telefono10 = telefonoBase && !telefonoBase.startsWith('lid_')
+            ? telefonoBase.slice(-10)
+            : '';
+        const variantes = telefono10 ? variantesTelefono(telefono10) : [telefono];
+        const filtroTenant = req.tenantFilter || {};
+        const [contacto, clientePorTelefono, mensajes] = await Promise.all([
+            WhatsappContacto.findOne({ telefono: { $in: [telefono, ...variantes] } })
+                .select('telefono nombreWhatsapp pushName fotoUrl')
+                .lean(),
+            telefono10
+                ? Cliente.findOne({ ...filtroTenant, deletedAt: null, telefono: { $in: variantes } })
+                    .select('_id nombre telefono email')
+                    .lean()
+                : null,
+            WhatsappMensaje.find({ telefono })
+                .select('_id messageId texto fecha direccion mediaId mediaTipo mediaNombre mimetype destacado eliminado')
+                .sort({ fecha: -1 })
+                .lean()
+        ]);
+        let cliente = clientePorTelefono;
+        const polizaQuery = {
+            ...filtroTenant,
+            deletedAt: null,
+            estado: 'activa',
+            $or: [
+                ...(telefono10 ? [
+                    { clienteTelefono: { $in: variantes } },
+                    { telefono: { $in: variantes } }
+                ] : []),
+                ...(cliente ? [{ clienteId: cliente._id }] : [])
+            ]
+        };
+        const polizas = polizaQuery.$or.length
+            ? await Poliza.find(polizaQuery)
+                .select('_id clienteId cliente numeroPoliza aseguradora tipoSeguro estado fechas.vencimiento')
+                .sort({ updatedAt: -1 })
+                .limit(50)
+                .lean()
+            : [];
+        if (!cliente) {
+            const clientesPolizas = [...new Set(polizas.map(poliza => String(poliza.clienteId || '')).filter(Boolean))];
+            if (clientesPolizas.length) {
+                cliente = await Cliente.findOne({
+                    ...filtroTenant,
+                    deletedAt: null,
+                    _id: { $in: clientesPolizas }
+                }).select('_id nombre telefono email').lean();
+            }
+        }
+        const contactoNombre = decodificarNombreWA(
+            cliente?.nombre || contacto?.nombreWhatsapp || contacto?.pushName || polizas[0]?.cliente
+        );
+        const imagenes = mensajes.filter(mensaje =>
+            !mensaje.eliminado && mensaje.mediaTipo === 'imagen' && mensaje.mediaId
+        ).map(mensaje => ({
+            _id: mensaje._id,
+            mediaId: mensaje.mediaId,
+            mediaNombre: mensaje.mediaNombre,
+            mimetype: mensaje.mimetype,
+            fecha: mensaje.fecha,
+            remitente: mensaje.direccion === 'saliente' ? 'Tú' : contactoNombre || telefono
+        }));
+        const documentos = mensajes.filter(mensaje =>
+            !mensaje.eliminado && mensaje.mediaTipo === 'documento' && mensaje.mediaId
+        ).map(mensaje => ({
+            _id: mensaje._id,
+            mediaId: mensaje.mediaId,
+            mediaNombre: mensaje.mediaNombre,
+            mimetype: mensaje.mimetype,
+            fecha: mensaje.fecha,
+            remitente: mensaje.direccion === 'saliente' ? 'Tú' : contactoNombre || telefono
+        }));
+        const enlaces = [];
+        const patronUrl = /https?:\/\/[^\s<>"']+/gi;
+        for (const mensaje of mensajes) {
+            if (mensaje.eliminado || !mensaje.texto) continue;
+            const texto = String(mensaje.texto);
+            for (const match of texto.matchAll(patronUrl)) {
+                const url = match[0].replace(/[),.!?;:]+$/, '');
+                if (!url) continue;
+                enlaces.push({
+                    url,
+                    fragmento: texto.slice(Math.max(0, match.index - 55), match.index + url.length + 55),
+                    messageId: mensaje.messageId || String(mensaje._id),
+                    fecha: mensaje.fecha
+                });
+            }
+        }
+        const destacados = mensajes.filter(mensaje => mensaje.destacado).map(mensaje => ({
+            _id: mensaje._id,
+            messageId: mensaje.messageId,
+            texto: mensaje.texto,
+            fecha: mensaje.fecha,
+            mediaTipo: mensaje.mediaTipo
+        }));
+        res.json({
+            success: true,
+            contacto: {
+                clienteId: cliente?._id || null,
+                nombre: contactoNombre || telefono,
+                telefono: cliente?.telefono || telefono,
+                fotoUrl: contacto?.fotoUrl || '',
+                email: cliente?.email || ''
+            },
+            polizas,
+            imagenes,
+            documentos,
+            enlaces,
+            destacados
+        });
+    } catch (error) {
+        if (/teléfono/.test(error.message)) {
+            return res.status(400).json({ success: false, error: error.message });
+        }
+        next(error);
+    }
+});
+
+router.patch('/destacar/:mensajeId', async (req, res, next) => {
+    try {
+        const mensajeId = String(req.params.mensajeId || '').trim();
+        if (!mensajeId) {
+            return res.status(400).json({ success: false, error: 'El identificador del mensaje es obligatorio.' });
+        }
+        const criterios = [{ messageId: mensajeId }];
+        if (mongoose.Types.ObjectId.isValid(mensajeId)) {
+            criterios.unshift({ _id: new mongoose.Types.ObjectId(mensajeId) });
+        }
+        const mensaje = await WhatsappMensaje.findOne({ $or: criterios });
+        if (!mensaje) return res.status(404).json({ success: false, error: 'No se encontró el mensaje.' });
+        mensaje.destacado = !mensaje.destacado;
+        await mensaje.save();
+        res.json({ success: true, mensaje: mensaje.toObject() });
+    } catch (error) {
+        next(error);
+    }
+});
+
 router.get('/media/:mediaId', async (req, res, next) => {
     try {
         if (!mongoose.Types.ObjectId.isValid(req.params.mediaId)) {
@@ -304,9 +447,14 @@ router.get('/media/:mediaId', async (req, res, next) => {
         } else if (bin.subarray(0, 3).toString('ascii') === 'ID3') {
             mimetype = 'audio/mpeg';
         }
+        if (/\.pdf$/i.test(safeName) && !mimetype.toLowerCase().includes('pdf')) {
+            mimetype = 'application/pdf';
+        }
+        const esPdf = mimetype.split(';')[0].trim().toLowerCase() === 'application/pdf'
+            || /\.pdf$/i.test(safeName);
         const isPreviewable = mimetype.startsWith('image/')
             || mimetype.startsWith('audio/')
-            || mimetype === 'application/pdf';
+            || esPdf;
         const disposition = req.query.download === '1' || !isPreviewable ? 'attachment' : 'inline';
         res.setHeader('Content-Type', mimetype);
         res.setHeader('Content-Length', bin.length);
@@ -325,15 +473,23 @@ router.get('/media/:mediaId', async (req, res, next) => {
 router.get('/mensajes/:telefono', async (req, res, next) => {
     try {
         const telefono = whatsappService.normalizarTelefono(req.params.telefono);
-        await WhatsappMensaje.updateMany(
-            { telefono, direccion: 'entrante', leido: false },
-            { $set: { leido: true } }
-        );
-        const mensajes = await WhatsappMensaje.find({ telefono })
+        const query = String(req.query.q || '').trim();
+        if (!query) {
+            await WhatsappMensaje.updateMany(
+                { telefono, direccion: 'entrante', leido: false },
+                { $set: { leido: true } }
+            );
+        }
+        const filtro = { telefono };
+        if (query) {
+            const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            filtro.texto = { $regex: escapedQuery, $options: 'i' };
+        }
+        const mensajes = await WhatsappMensaje.find(filtro)
             .select('-rawKey -rawMediaMessage')
             .sort({ fecha: 1 })
             .lean();
-        if (mensajes.length < 10) {
+        if (!query && mensajes.length < 10) {
             whatsappService.solicitarHistorialPrevioChat(telefono).catch(error => {
                 console.error('[WhatsApp] No se pudo cargar el historial previo del chat:', error.message);
             });

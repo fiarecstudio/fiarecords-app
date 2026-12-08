@@ -2973,6 +2973,10 @@
                 </label>
                 <button type="button" id="whatsapp-new-chat-button" class="wa-new-chat-button" title="Nuevo chat" aria-label="Nuevo chat">+ Nuevo chat</button>
               </div>
+              <div class="wa-conversation-filters" role="group" aria-label="Filtrar conversaciones">
+                <button type="button" class="is-active" data-wa-chat-filter="all">Todos <span id="wa-filter-all-count">0</span></button>
+                <button type="button" data-wa-chat-filter="unread">No leídos <span id="wa-filter-unread-count">0</span></button>
+              </div>
             </div>
             <div id="whatsapp-conversation-list" class="whatsapp-conversation-list" aria-live="polite"></div>
           </aside>
@@ -2987,12 +2991,25 @@
                 <button type="button" id="whatsapp-chat-back" class="btn btn-sm btn-outline-secondary whatsapp-chat-back" aria-label="Volver a conversaciones">
                   <i class="bi bi-arrow-left"></i>
                 </button>
-                <span id="whatsapp-chat-avatar" class="wa-avatar wa-chat-avatar" aria-hidden="true"></span>
-                <div class="min-w-0">
-                  <div id="whatsapp-chat-name" class="fw-semibold text-truncate"></div>
-                  <small id="whatsapp-chat-phone" class="text-muted"></small>
-                </div>
+                <button type="button" id="wa-contact-info-toggle" class="wa-chat-contact-trigger" aria-label="Abrir información del contacto" aria-expanded="false">
+                  <span id="whatsapp-chat-avatar" class="wa-avatar wa-chat-avatar" aria-hidden="true"></span>
+                  <span class="min-w-0">
+                    <span id="whatsapp-chat-name" class="fw-semibold text-truncate"></span>
+                    <small id="whatsapp-chat-phone" class="text-muted"></small>
+                  </span>
+                </button>
+                <button type="button" id="wa-chat-search-toggle" class="wa-chat-icon-button" aria-label="Buscar en la conversación" title="Buscar en la conversación"><i class="bi bi-search"></i></button>
               </header>
+              <div id="wa-chat-search-bar" class="wa-chat-search-bar" hidden>
+                <label class="wa-chat-search-field">
+                  <i class="bi bi-search" aria-hidden="true"></i>
+                  <input id="wa-chat-search-input" type="search" placeholder="Buscar en esta conversación" aria-label="Buscar en esta conversación" autocomplete="off">
+                </label>
+                <span id="wa-chat-search-count" aria-live="polite">0 de 0</span>
+                <button type="button" data-wa-search-nav="previous" aria-label="Coincidencia anterior" title="Anterior"><i class="bi bi-chevron-up"></i></button>
+                <button type="button" data-wa-search-nav="next" aria-label="Siguiente coincidencia" title="Siguiente"><i class="bi bi-chevron-down"></i></button>
+                <button type="button" id="wa-chat-search-close" aria-label="Cerrar búsqueda" title="Cerrar"><i class="bi bi-x-lg"></i></button>
+              </div>
               <div id="whatsapp-message-list" class="whatsapp-message-list" aria-live="polite"></div>
               <form id="wa-form-enviar" class="whatsapp-send-form">
                 <div id="wa-file-preview" class="wa-file-preview" hidden aria-live="polite"></div>
@@ -3013,9 +3030,32 @@
               </form>
             </div>
           </section>
+          <aside id="wa-contact-drawer" class="wa-contact-drawer" aria-label="Información del contacto" hidden>
+            <header class="wa-contact-drawer-header">
+              <button type="button" id="wa-contact-drawer-close" aria-label="Cerrar información">×</button>
+              <h2>Info. del contacto</h2>
+            </header>
+            <div id="wa-contact-drawer-content" class="wa-contact-drawer-content"></div>
+          </aside>
         </section>
       </div>
     </div>
+    <section id="wa-media-lightbox" class="wa-media-lightbox" role="dialog" aria-modal="true" aria-label="Vista previa del archivo" hidden>
+      <header class="wa-lightbox-header">
+        <div class="min-w-0">
+          <strong id="wa-lightbox-title" class="d-block text-truncate"></strong>
+          <small id="wa-lightbox-meta"></small>
+        </div>
+        <div class="wa-lightbox-actions">
+          <button type="button" id="wa-lightbox-zoom-out" aria-label="Alejar" title="Alejar">−</button>
+          <button type="button" id="wa-lightbox-zoom-reset" aria-label="Zoom al 100%" title="Zoom al 100%">100%</button>
+          <button type="button" id="wa-lightbox-zoom-in" aria-label="Acercar" title="Acercar">+</button>
+          <button type="button" id="wa-lightbox-download" class="wa-lightbox-download"><i class="bi bi-download me-1"></i>Descargar</button>
+          <button type="button" id="wa-lightbox-close" class="wa-lightbox-close" aria-label="Cerrar visor">×</button>
+        </div>
+      </header>
+      <div id="wa-lightbox-stage" class="wa-lightbox-stage"></div>
+    </section>
   </div>
 
 </body>

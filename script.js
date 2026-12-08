@@ -19575,6 +19575,14 @@ Fecha de firma: {{FECHA}}`;
     let whatsappConversaciones = [];
     let whatsappTelefonoActivo = null;
     let whatsappCitadoActivo = null;
+    let whatsappFiltroConversacion = 'all';
+    let waBusquedaResultados = [];
+    let waBusquedaIndice = -1;
+    let waBusquedaTimer = null;
+    let waBusquedaRequestId = 0;
+    let waLightboxMedia = null;
+    let waLightboxZoom = 1;
+    let waLightboxReturnFocus = null;
     let whatsappUnreadTotal = 0;
     let whatsappTituloBase = document.title;
     let whatsappAudioContext = null;
@@ -19805,10 +19813,15 @@ Fecha de firma: {{FECHA}}`;
         const search = document.getElementById('whatsapp-conversation-search');
         if (!list) return;
         const query = String(search?.value || '').trim().toLowerCase();
+        const noLeidos = whatsappConversaciones.filter(conversacion => Number(conversacion.noLeidos) > 0);
+        const countAll = document.getElementById('wa-filter-all-count');
+        const countUnread = document.getElementById('wa-filter-unread-count');
+        if (countAll) countAll.textContent = String(whatsappConversaciones.length);
+        if (countUnread) countUnread.textContent = String(noLeidos.length);
         const filtradas = whatsappConversaciones.filter(conversacion =>
             `${conversacion.nombreMostrar || conversacion.nombreContacto || ''} ${conversacion.telefono || ''} ${conversacion.ultimoMensaje || ''}`
                 .toLowerCase().includes(query)
-        );
+        ).filter(conversacion => whatsappFiltroConversacion !== 'unread' || Number(conversacion.noLeidos) > 0);
         if (!filtradas.length) {
             list.innerHTML = '<div class="p-3 small text-muted">No hay conversaciones para mostrar.</div>';
             return;
@@ -19996,6 +20009,9 @@ Fecha de firma: {{FECHA}}`;
             preview.dataset.waMediaAction = 'view';
             preview.dataset.mediaId = mediaId;
             preview.dataset.fileName = fileName;
+            preview.dataset.mimetype = container.dataset.waMimetype || '';
+            preview.dataset.remitente = container.dataset.waSender || '';
+            preview.dataset.fecha = container.dataset.waDate || '';
             const image = document.createElement('img');
             image.alt = fileName;
             image.onerror = mostrarFalloPreview;
@@ -20336,16 +20352,7 @@ Fecha de firma: {{FECHA}}`;
         images.forEach(container => whatsappMediaObserver.observe(container));
     }
 
-    async function abrirMediaWhatsApp(mediaId, fileName, descargar) {
-        let popup = null;
-        if (!descargar) {
-            popup = window.open('about:blank', '_blank');
-            if (!popup) {
-                showToast('Permite ventanas emergentes para ver este archivo.', 'warning');
-                return;
-            }
-            popup.opener = null;
-        }
+    async function abrirMediaWhatsApp(mediaId, fileName, descargar, metadata = {}) {
         try {
             const url = await obtenerBlobUrlMediaWA(mediaId, fileName);
             if (descargar) {
@@ -20355,13 +20362,86 @@ Fecha de firma: {{FECHA}}`;
                 document.body.appendChild(link);
                 link.click();
                 link.remove();
-            } else if (popup) {
-                popup.location.href = url;
+            } else {
+                waLightboxMedia = {
+                    mediaId,
+                    fileName: fileName || 'Archivo',
+                    mimetype: metadata.mimetype || '',
+                    remitente: metadata.remitente || '',
+                    fecha: metadata.fecha || '',
+                    url
+                };
+                waLightboxZoom = 1;
+                const lightbox = document.getElementById('wa-media-lightbox');
+                const title = document.getElementById('wa-lightbox-title');
+                const meta = document.getElementById('wa-lightbox-meta');
+                const stage = document.getElementById('wa-lightbox-stage');
+                if (!lightbox || !stage) return;
+                if (lightbox.hidden) waLightboxReturnFocus = document.activeElement;
+                title.textContent = waLightboxMedia.fileName;
+                const fecha = metadata.fecha ? new Date(metadata.fecha) : null;
+                const fechaTexto = fecha && !Number.isNaN(fecha.getTime())
+                    ? fecha.toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short' })
+                    : '';
+                meta.textContent = [metadata.remitente, fechaTexto].filter(Boolean).join(' · ');
+                stage.replaceChildren();
+                const mimetype = String(metadata.mimetype || '').toLowerCase();
+                const esPdf = mimetype === 'application/pdf' || /\.pdf$/i.test(fileName || '');
+                const esImagen = mimetype.startsWith('image/')
+                    || /\.(?:png|jpe?g|gif|webp|bmp|svg)$/i.test(fileName || '');
+                if (esPdf) {
+                    const frame = document.createElement('iframe');
+                    frame.className = 'wa-lightbox-pdf';
+                    frame.title = `Vista previa de ${fileName || 'PDF'}`;
+                    frame.src = `${url}#toolbar=1`;
+                    stage.appendChild(frame);
+                } else if (esImagen) {
+                    const image = document.createElement('img');
+                    image.className = 'wa-lightbox-image';
+                    image.alt = fileName || 'Imagen compartida';
+                    image.src = url;
+                    stage.appendChild(image);
+                } else if (mimetype.startsWith('video/')) {
+                    const video = document.createElement('video');
+                    video.className = 'wa-lightbox-video';
+                    video.controls = true;
+                    video.src = url;
+                    stage.appendChild(video);
+                } else {
+                    const notice = document.createElement('p');
+                    notice.className = 'text-center text-muted';
+                    notice.textContent = 'Este formato no tiene vista previa. Descarga el archivo para abrirlo.';
+                    stage.appendChild(notice);
+                }
+                lightbox.hidden = false;
+                document.getElementById('wa-lightbox-zoom-reset').textContent = '100%';
+                document.getElementById('wa-lightbox-close')?.focus();
             }
         } catch (error) {
-            popup?.close();
             showToast(error.message || 'No se pudo abrir el archivo.', 'error');
         }
+    }
+
+    function cerrarVisorMediaWhatsApp() {
+        const lightbox = document.getElementById('wa-media-lightbox');
+        if (!lightbox || lightbox.hidden) return;
+        lightbox.hidden = true;
+        document.getElementById('wa-lightbox-stage')?.replaceChildren();
+        waLightboxMedia = null;
+        waLightboxZoom = 1;
+        if (waLightboxReturnFocus?.isConnected) waLightboxReturnFocus.focus();
+        waLightboxReturnFocus = null;
+    }
+
+    function actualizarZoomVisorWhatsApp(incremento) {
+        const image = document.querySelector('#wa-lightbox-stage .wa-lightbox-image');
+        if (!image) return;
+        waLightboxZoom = incremento === 0
+            ? 1
+            : Math.min(3, Math.max(0.5, waLightboxZoom + incremento));
+        image.style.transform = `scale(${waLightboxZoom})`;
+        const reset = document.getElementById('wa-lightbox-zoom-reset');
+        if (reset) reset.textContent = `${Math.round(waLightboxZoom * 100)}%`;
     }
 
     function desplazarAlFinalWhatsApp(box) {
@@ -20379,6 +20459,11 @@ Fecha de firma: {{FECHA}}`;
             return `<button type="button" class="wa-pending-media" data-wa-load-media="${escaparHtmlWhatsApp(mensaje._id || mensaje.messageId)}">Descargar / Cargar archivo</button>`;
         }
         const mediaKey = escaparHtmlWhatsApp(mediaId);
+        const remitente = escaparHtmlWhatsApp(mensaje.direccion === 'saliente'
+            ? 'Tú'
+            : mensaje.nombreContacto || document.getElementById('whatsapp-chat-name')?.textContent || 'Contacto');
+        const fechaMedia = escaparHtmlWhatsApp(mensaje.fecha || '');
+        const mimetype = escaparHtmlWhatsApp(mensaje.mimetype || '');
         if (mensaje.mediaTipo === 'audio') {
             return `<div class="wa-voice-player">
                 <button type="button" class="wa-voice-btn" data-media-id="${mediaKey}" aria-label="Reproducir nota de voz">▶</button>
@@ -20393,14 +20478,14 @@ Fecha de firma: {{FECHA}}`;
             return `<div class="wa-message-media wa-sticker-container" data-wa-media-kind="sticker" data-wa-media-id="${mediaKey}" data-wa-media-name="${nombre}"></div>`;
         }
         if (mensaje.mediaTipo === 'imagen') {
-            return `<div class="wa-message-media wa-media-loading" data-wa-media-kind="imagen" data-wa-media-id="${mediaKey}" data-wa-media-name="${nombre}"><span class="wa-media-loading">Cargando vista previa...</span></div>`;
+            return `<div class="wa-message-media wa-media-loading" data-wa-media-kind="imagen" data-wa-media-id="${mediaKey}" data-wa-media-name="${nombre}" data-wa-mimetype="${mimetype}" data-wa-sender="${remitente}" data-wa-date="${fechaMedia}"><span class="wa-media-loading">Cargando vista previa...</span></div>`;
         }
         const icon = mensaje.mediaTipo === 'video' ? 'bi-camera-video-fill' : 'bi-file-earmark-pdf-fill';
-        return `<div class="wa-message-media wa-media-document-card">
+        return `<div class="wa-message-media wa-media-document-card" data-wa-media-action="view" data-media-id="${mediaKey}" data-file-name="${nombre}" data-mimetype="${mimetype}" data-remitente="${remitente}" data-fecha="${fechaMedia}">
             <i class="bi ${icon} wa-media-document-icon" aria-hidden="true"></i>
             <div class="min-w-0"><div class="wa-media-document-name">${nombre}</div>
               <div class="wa-media-actions">
-                <button type="button" data-wa-media-action="view" data-media-id="${mediaKey}" data-file-name="${nombre}">Ver</button>
+                <button type="button" data-wa-media-action="view" data-media-id="${mediaKey}" data-file-name="${nombre}" data-mimetype="${mimetype}" data-remitente="${remitente}" data-fecha="${fechaMedia}">Ver</button>
                 <button type="button" data-wa-media-action="download" data-media-id="${mediaKey}" data-file-name="${nombre}">Descargar</button>
               </div>
             </div>
@@ -20415,6 +20500,7 @@ Fecha de firma: {{FECHA}}`;
         const outgoing = mensaje.direccion === 'saliente';
         const idMongo = escaparHtmlWhatsApp(mensaje._id || '');
         const messageKey = escaparHtmlWhatsApp(mensaje.messageId || '');
+        const destacado = Boolean(mensaje.destacado);
         const citado = mensaje.citado?.texto || mensaje.citado?.messageId
             ? `<div class="wa-quoted-message" data-wa-quoted-key="${escaparHtmlWhatsApp(mensaje.citado.messageId || '')}" role="button" tabindex="0">
                 <strong>${escaparHtmlWhatsApp(mensaje.citado.remitente || 'Mensaje citado')}</strong>
@@ -20459,8 +20545,10 @@ Fecha de firma: {{FECHA}}`;
                     <button type="button" data-wa-message-action="react">Reaccionar</button>
                     <button type="button" data-wa-message-action="copy">Copiar</button>
                     <button type="button" data-wa-message-action="forward">Reenviar</button>
+                    <button type="button" data-wa-message-action="star">${destacado ? 'Quitar estrella' : 'Destacar'}</button>
                     <button type="button" data-wa-message-action="delete">Eliminar</button>
                 </div>
+                ${destacado ? '<span class="wa-message-star" title="Mensaje destacado" aria-label="Mensaje destacado">★</span>' : ''}
                 ${citado}${textMarkup}${mediaMarkup}${reactions}
                 <span class="wa-message-meta">
                     ${mensaje.editado ? '<span class="wa-message-edited">editado</span>' : ''}
@@ -20573,6 +20661,28 @@ Fecha de firma: {{FECHA}}`;
         }
     }
 
+    async function alternarDestacadoWhatsApp(row) {
+        const mensajeId = row?.dataset.waMessageKey || row?.dataset.waMessageId;
+        if (!mensajeId) return;
+        try {
+            const respuesta = await window.fetchAPI(
+                `/api/whatsapp/destacar/${encodeURIComponent(mensajeId)}`,
+                { method: 'PATCH', skipOfflineQueue: true, silent: true }
+            );
+            if (!respuesta?.success || !respuesta.mensaje) {
+                throw new Error(respuesta?.error || 'No se pudo actualizar el mensaje destacado.');
+            }
+            actualizarFilaMensajeWhatsApp(respuesta.mensaje);
+            if (document.getElementById('wa-contact-drawer')?.classList.contains('is-open')) {
+                await cargarInfoContactoWhatsApp(whatsappTelefonoActivo);
+            }
+        } catch (error) {
+            showToast(error.message || 'No se pudo actualizar el mensaje destacado.', 'error');
+        } finally {
+            cerrarMenuMensajeWhatsApp(row);
+        }
+    }
+
     async function copiarMensajeWhatsApp(row) {
         const texto = row?.querySelector('.wa-message-text')?.textContent || '';
         if (!texto) {
@@ -20680,6 +20790,226 @@ Fecha de firma: {{FECHA}}`;
         cerrarMenuMensajeWhatsApp(row);
     }
 
+    function encontrarFilaMensajeWhatsApp(messageId) {
+        const key = String(messageId || '');
+        return Array.from(document.querySelectorAll('#whatsapp-message-list .wa-message-row')).find(row =>
+            row.dataset.waMessageId === key || row.dataset.waMessageKey === key
+        );
+    }
+
+    async function irAMensajeWhatsApp(messageId) {
+        let row = encontrarFilaMensajeWhatsApp(messageId);
+        if (!row && whatsappTelefonoActivo) {
+            await cargarMensajesWhatsApp(whatsappTelefonoActivo, true);
+            row = encontrarFilaMensajeWhatsApp(messageId);
+        }
+        if (!row) {
+            showToast('No se encontró el mensaje en esta conversación.', 'info');
+            return;
+        }
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        row.classList.add('wa-message-highlight');
+        window.setTimeout(() => row.classList.remove('wa-message-highlight'), 1400);
+    }
+
+    async function cargarInfoContactoWhatsApp(telefono) {
+        const content = document.getElementById('wa-contact-drawer-content');
+        const drawer = document.getElementById('wa-contact-drawer');
+        if (!telefono || !content || !drawer) return;
+        content.innerHTML = '<div class="p-3 small text-muted">Cargando información del contacto...</div>';
+        try {
+            const respuesta = await window.fetchAPI(
+                `/api/whatsapp/contacto-info/${encodeURIComponent(telefono)}`,
+                { silent: true }
+            );
+            if (!respuesta?.success) throw new Error(respuesta?.error || 'No se pudo cargar el contacto.');
+            const contacto = respuesta.contacto || {};
+            const polizas = Array.isArray(respuesta.polizas) ? respuesta.polizas : [];
+            const imagenes = Array.isArray(respuesta.imagenes) ? respuesta.imagenes : [];
+            const documentos = Array.isArray(respuesta.documentos) ? respuesta.documentos : [];
+            const enlaces = Array.isArray(respuesta.enlaces) ? respuesta.enlaces : [];
+            const destacados = Array.isArray(respuesta.destacados) ? respuesta.destacados : [];
+            const clienteId = escaparHtmlWhatsApp(contacto.clienteId || '');
+            const nombre = escaparHtmlWhatsApp(contacto.nombre || telefono);
+            const fechaArchivo = fecha => {
+                const valor = fecha ? new Date(fecha) : null;
+                return valor && !Number.isNaN(valor.getTime())
+                    ? valor.toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' })
+                    : '';
+            };
+            const imageTiles = imagenes.map(image => `<button type="button" class="wa-contact-media-tile" data-wa-info-media="${escaparHtmlWhatsApp(image.mediaId)}" data-file-name="${escaparHtmlWhatsApp(image.mediaNombre || 'Imagen')}" data-mimetype="${escaparHtmlWhatsApp(image.mimetype || '')}" data-remitente="${escaparHtmlWhatsApp(image.remitente || '')}" data-fecha="${escaparHtmlWhatsApp(image.fecha || '')}" aria-label="Abrir imagen">
+                <span class="wa-contact-media-placeholder"><i class="bi bi-image"></i></span>
+                <img alt="${escaparHtmlWhatsApp(image.mediaNombre || 'Imagen')}" loading="lazy">
+              </button>`).join('');
+            const documentItems = documentos.map(documento => `<button type="button" class="wa-contact-document" data-wa-info-media="${escaparHtmlWhatsApp(documento.mediaId)}" data-file-name="${escaparHtmlWhatsApp(documento.mediaNombre || 'Documento')}" data-mimetype="${escaparHtmlWhatsApp(documento.mimetype || '')}" data-remitente="${escaparHtmlWhatsApp(documento.remitente || '')}" data-fecha="${escaparHtmlWhatsApp(documento.fecha || '')}">
+                <i class="bi bi-file-earmark-pdf-fill" aria-hidden="true"></i>
+                <span><strong>${escaparHtmlWhatsApp(documento.mediaNombre || 'Documento')}</strong><small>${escaparHtmlWhatsApp(fechaArchivo(documento.fecha))}</small></span>
+              </button>`).join('');
+            const linkItems = enlaces.map(enlace => {
+                let url = '';
+                try {
+                    const parsed = new URL(enlace.url);
+                    if (['http:', 'https:'].includes(parsed.protocol)) url = parsed.href;
+                } catch (error) {
+                    url = '';
+                }
+                return `<article class="wa-contact-link">
+                    ${url ? `<a href="${escaparHtmlWhatsApp(url)}" target="_blank" rel="noopener noreferrer">${escaparHtmlWhatsApp(enlace.url)}</a>` : ''}
+                    <small>${escaparHtmlWhatsApp(enlace.fragmento || '')}</small>
+                    <button type="button" data-wa-jump-message="${escaparHtmlWhatsApp(enlace.messageId)}">Ir al mensaje</button>
+                  </article>`;
+            }).join('');
+            const starItems = destacados.map(mensaje => `<button type="button" class="wa-contact-starred" data-wa-jump-message="${escaparHtmlWhatsApp(mensaje.messageId || mensaje._id)}">
+                <span>★</span><span>${escaparHtmlWhatsApp(mensaje.texto || (mensaje.mediaTipo ? 'Archivo multimedia' : 'Mensaje destacado'))}</span>
+                <small>${escaparHtmlWhatsApp(fechaArchivo(mensaje.fecha))}</small>
+              </button>`).join('');
+            const policiesMarkup = polizas.length
+                ? `<div class="wa-contact-policies">${polizas.map(poliza => `<div>
+                    <span><strong>${escaparHtmlWhatsApp(poliza.numeroPoliza || 'Póliza')}</strong><small>${escaparHtmlWhatsApp(poliza.aseguradora || poliza.tipoSeguro || 'Activa')}</small></span>
+                    <button type="button" data-wa-policy-id="${escaparHtmlWhatsApp(poliza._id)}" aria-label="Abrir póliza ${escaparHtmlWhatsApp(poliza.numeroPoliza || '')}"><i class="bi bi-box-arrow-up-right"></i></button>
+                  </div>`).join('')}</div>`
+                : '<p class="small text-muted mb-0">No hay pólizas activas vinculadas.</p>';
+            content.innerHTML = `<section class="wa-contact-profile">
+                <div id="wa-contact-drawer-avatar" class="wa-avatar wa-contact-avatar"></div>
+                <strong>${nombre}</strong>
+                <span>${escaparHtmlWhatsApp(contacto.telefono || telefono)}</span>
+                ${contacto.email ? `<small>${escaparHtmlWhatsApp(contacto.email)}</small>` : ''}
+                ${clienteId ? `<button type="button" class="btn btn-sm btn-outline-success mt-2" data-wa-client-id="${clienteId}">Ver ficha CRM</button>` : ''}
+              </section>
+              ${policiesMarkup}
+              <section class="wa-contact-files">
+                <h3>Archivos, enlaces y documentos <span>${imagenes.length + documentos.length + enlaces.length}</span></h3>
+                <nav class="wa-contact-tabs" aria-label="Archivos compartidos">
+                  <button type="button" class="is-active" data-wa-info-tab="media">Multimedia</button>
+                  <button type="button" data-wa-info-tab="documents">Documentos</button>
+                  <button type="button" data-wa-info-tab="links">Enlaces</button>
+                </nav>
+                <div data-wa-info-panel="media" class="wa-contact-tab-panel"><div class="wa-contact-media-grid">${imageTiles || '<small class="text-muted">Sin imágenes compartidas.</small>'}</div></div>
+                <div data-wa-info-panel="documents" class="wa-contact-tab-panel" hidden>${documentItems || '<small class="text-muted">Sin documentos compartidos.</small>'}</div>
+                <div data-wa-info-panel="links" class="wa-contact-tab-panel" hidden>${linkItems || '<small class="text-muted">Sin enlaces compartidos.</small>'}</div>
+              </section>
+              <section class="wa-contact-files">
+                <h3>Mensajes destacados</h3>
+                <div class="wa-contact-starred-list">${starItems || '<small class="text-muted">No hay mensajes destacados.</small>'}</div>
+              </section>`;
+            actualizarAvatarWhatsApp(
+                document.getElementById('wa-contact-drawer-avatar'),
+                contacto.nombre || telefono,
+                telefono,
+                contacto.fotoUrl
+            );
+            content.querySelectorAll('.wa-contact-media-tile[data-wa-info-media]').forEach(async button => {
+                try {
+                    const url = await obtenerBlobUrlMediaWA(button.dataset.waInfoMedia, button.dataset.fileName);
+                    const image = button.querySelector('img');
+                    if (image && button.isConnected) image.src = url;
+                } catch (error) {
+                    button.classList.add('is-unavailable');
+                }
+            });
+        } catch (error) {
+            content.innerHTML = `<div class="p-3 small text-danger">${escaparHtmlWhatsApp(error.message || 'No se pudo cargar el contacto.')}</div>`;
+        }
+    }
+
+    function resaltarTextoBusquedaWhatsApp(termino) {
+        const list = document.getElementById('whatsapp-message-list');
+        if (!list) return [];
+        list.querySelectorAll('mark.wa-search-match').forEach(mark =>
+            mark.replaceWith(document.createTextNode(mark.textContent || ''))
+        );
+        list.querySelectorAll('.wa-message-row').forEach(row =>
+            row.classList.remove('is-search-match', 'is-search-current')
+        );
+        if (!termino) return [];
+        const escaped = termino.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const expression = new RegExp(escaped, 'gi');
+        const rows = [];
+        list.querySelectorAll('.wa-message-row').forEach(row => {
+            const text = `${row.querySelector('.wa-message-text')?.textContent || ''} ${row.querySelector('.wa-media-document-name')?.textContent || ''}`;
+            if (!text.toLowerCase().includes(termino.toLowerCase())) return;
+            rows.push(row);
+            row.classList.add('is-search-match');
+            row.querySelectorAll('.wa-message-text, .wa-media-document-name').forEach(container => {
+                const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+                const nodes = [];
+                while (walker.nextNode()) nodes.push(walker.currentNode);
+                nodes.forEach(node => {
+                    if (!expression.test(node.nodeValue || '')) {
+                        expression.lastIndex = 0;
+                        return;
+                    }
+                    expression.lastIndex = 0;
+                    const value = node.nodeValue || '';
+                    const fragment = document.createDocumentFragment();
+                    let cursor = 0;
+                    value.replace(expression, (match, offset) => {
+                        fragment.appendChild(document.createTextNode(value.slice(cursor, offset)));
+                        const mark = document.createElement('mark');
+                        mark.className = 'wa-search-match';
+                        mark.textContent = match;
+                        fragment.appendChild(mark);
+                        cursor = offset + match.length;
+                        return match;
+                    });
+                    fragment.appendChild(document.createTextNode(value.slice(cursor)));
+                    node.replaceWith(fragment);
+                });
+            });
+        });
+        return rows;
+    }
+
+    function mostrarCoincidenciaBusquedaWhatsApp(indice) {
+        const count = document.getElementById('wa-chat-search-count');
+        if (!waBusquedaResultados.length) {
+            waBusquedaIndice = -1;
+            if (count) count.textContent = '0 de 0';
+            return;
+        }
+        waBusquedaIndice = (indice + waBusquedaResultados.length) % waBusquedaResultados.length;
+        const row = waBusquedaResultados[waBusquedaIndice];
+        document.querySelectorAll('#whatsapp-message-list .wa-message-row').forEach(item =>
+            item.classList.remove('is-search-current')
+        );
+        row.classList.add('is-search-current');
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (count) count.textContent = `${waBusquedaIndice + 1} de ${waBusquedaResultados.length}`;
+    }
+
+    function buscarEnConversacionWhatsApp(termino) {
+        const query = String(termino || '').trim();
+        waBusquedaResultados = resaltarTextoBusquedaWhatsApp(query);
+        mostrarCoincidenciaBusquedaWhatsApp(0);
+        window.clearTimeout(waBusquedaTimer);
+        const requestId = ++waBusquedaRequestId;
+        if (query.length < 2 || !whatsappTelefonoActivo) return;
+        waBusquedaTimer = window.setTimeout(async () => {
+            try {
+                const respuesta = await window.fetchAPI(
+                    `/api/whatsapp/mensajes/${encodeURIComponent(whatsappTelefonoActivo)}?q=${encodeURIComponent(query)}`,
+                    { silent: true }
+                );
+                if (requestId !== waBusquedaRequestId || query !== document.getElementById('wa-chat-search-input')?.value.trim()) return;
+                const currentMessages = new Set(Array.from(
+                    document.querySelectorAll('#whatsapp-message-list .wa-message-row')
+                ).flatMap(row => [row.dataset.waMessageId, row.dataset.waMessageKey]));
+                const faltanMensajes = (respuesta.mensajes || []).some(mensaje =>
+                    !currentMessages.has(String(mensaje._id || ''))
+                    && !currentMessages.has(String(mensaje.messageId || ''))
+                );
+                if (faltanMensajes) {
+                    await cargarMensajesWhatsApp(whatsappTelefonoActivo, true);
+                    if (requestId !== waBusquedaRequestId) return;
+                    waBusquedaResultados = resaltarTextoBusquedaWhatsApp(query);
+                    mostrarCoincidenciaBusquedaWhatsApp(0);
+                }
+            } catch (error) {
+                console.error('[WhatsApp] No se pudo consultar la búsqueda del chat:', error);
+            }
+        }, 250);
+    }
+
     async function cargarMensajesWhatsApp(telefono, preservarScroll = false) {
         if (!telefono || !localStorage.getItem('token') || typeof window.fetchAPI !== 'function') return;
         const list = document.getElementById('whatsapp-message-list');
@@ -20713,9 +21043,17 @@ Fecha de firma: {{FECHA}}`;
 
     async function seleccionarConversacionWhatsApp(telefono) {
         const conversacion = whatsappConversaciones.find(item => String(item.telefono) === String(telefono));
-        if (String(whatsappTelefonoActivo) !== String(telefono)) liberarMediaWhatsApp();
+        if (String(whatsappTelefonoActivo) !== String(telefono)) {
+            cerrarVisorMediaWhatsApp();
+            liberarMediaWhatsApp();
+        }
         if (String(whatsappTelefonoActivo) !== String(telefono)) limpiarCitaWhatsApp();
         whatsappTelefonoActivo = telefono;
+        const searchBar = document.getElementById('wa-chat-search-bar');
+        const searchInput = document.getElementById('wa-chat-search-input');
+        if (searchBar) searchBar.hidden = true;
+        if (searchInput) searchInput.value = '';
+        buscarEnConversacionWhatsApp('');
         const container = document.getElementById('whatsapp-inbox-panel');
         const empty = document.getElementById('whatsapp-chat-empty');
         const content = document.getElementById('whatsapp-chat-content');
@@ -20740,6 +21078,9 @@ Fecha de firma: {{FECHA}}`;
         renderizarConversacionesWhatsApp();
         try {
             await cargarMensajesWhatsApp(telefono);
+            if (document.getElementById('wa-contact-drawer')?.classList.contains('is-open')) {
+                await cargarInfoContactoWhatsApp(telefono);
+            }
         } catch (error) {
             console.error('[WhatsApp] No se pudo cargar el historial:', error);
             document.getElementById('whatsapp-message-list').textContent = 'No se pudo cargar el historial de esta conversación.';
@@ -21163,6 +21504,12 @@ Fecha de firma: {{FECHA}}`;
 
         document.addEventListener('keydown', event => {
             if (event.key === 'Escape' && modalEl.classList.contains('is-open')) {
+                if (!document.getElementById('wa-media-lightbox')?.hidden) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    cerrarVisorMediaWhatsApp();
+                    return;
+                }
                 event.preventDefault();
                 cerrarCentroWhatsapp();
             }
@@ -21181,6 +21528,120 @@ Fecha de firma: {{FECHA}}`;
             cargarConversacionesWhatsApp().then(() => seleccionarConversacionWhatsApp(telefono));
         });
         document.getElementById('whatsapp-conversation-search')?.addEventListener('input', renderizarConversacionesWhatsApp);
+        document.querySelectorAll('[data-wa-chat-filter]').forEach(button => {
+            button.addEventListener('click', () => {
+                whatsappFiltroConversacion = button.dataset.waChatFilter === 'unread' ? 'unread' : 'all';
+                document.querySelectorAll('[data-wa-chat-filter]').forEach(item =>
+                    item.classList.toggle('is-active', item === button)
+                );
+                renderizarConversacionesWhatsApp();
+            });
+        });
+        document.getElementById('wa-contact-info-toggle')?.addEventListener('click', async () => {
+            if (!whatsappTelefonoActivo) return;
+            const drawer = document.getElementById('wa-contact-drawer');
+            const panel = document.getElementById('whatsapp-inbox-panel');
+            if (!drawer || !panel) return;
+            const abrir = !drawer.classList.contains('is-open');
+            drawer.classList.toggle('is-open', abrir);
+            drawer.hidden = !abrir;
+            document.getElementById('wa-contact-info-toggle')?.setAttribute('aria-expanded', String(abrir));
+            panel.classList.toggle('has-contact-drawer', abrir);
+            if (abrir) await cargarInfoContactoWhatsApp(whatsappTelefonoActivo);
+        });
+        const cerrarInfoContacto = () => {
+            const drawer = document.getElementById('wa-contact-drawer');
+            drawer?.classList.remove('is-open');
+            if (drawer) drawer.hidden = true;
+            document.getElementById('wa-contact-info-toggle')?.setAttribute('aria-expanded', 'false');
+            document.getElementById('whatsapp-inbox-panel')?.classList.remove('has-contact-drawer');
+        };
+        document.getElementById('wa-contact-drawer-close')?.addEventListener('click', cerrarInfoContacto);
+        document.getElementById('wa-contact-drawer-content')?.addEventListener('click', async event => {
+            const tab = event.target.closest('[data-wa-info-tab]');
+            if (tab) {
+                const content = document.getElementById('wa-contact-drawer-content');
+                content.querySelectorAll('[data-wa-info-tab]').forEach(button =>
+                    button.classList.toggle('is-active', button === tab)
+                );
+                content.querySelectorAll('[data-wa-info-panel]').forEach(panel =>
+                    panel.hidden = panel.dataset.waInfoPanel !== tab.dataset.waInfoTab
+                );
+                return;
+            }
+            const media = event.target.closest('[data-wa-info-media]');
+            if (media) {
+                await abrirMediaWhatsApp(media.dataset.waInfoMedia, media.dataset.fileName, false, {
+                    mimetype: media.dataset.mimetype,
+                    remitente: media.dataset.remitente,
+                    fecha: media.dataset.fecha
+                });
+                return;
+            }
+            const jump = event.target.closest('[data-wa-jump-message]');
+            if (jump) {
+                await irAMensajeWhatsApp(jump.dataset.waJumpMessage);
+                return;
+            }
+            const policy = event.target.closest('[data-wa-policy-id]');
+            if (policy && window.app?.editarPoliza) {
+                cerrarInfoContacto();
+                await window.app.editarPoliza(policy.dataset.waPolicyId);
+                return;
+            }
+            const client = event.target.closest('[data-wa-client-id]');
+            if (client && window.app?.abrirPerfilCliente) {
+                cerrarInfoContacto();
+                await window.app.abrirPerfilCliente(client.dataset.waClientId);
+            }
+        });
+        document.getElementById('wa-chat-search-toggle')?.addEventListener('click', () => {
+            const bar = document.getElementById('wa-chat-search-bar');
+            if (!bar) return;
+            bar.hidden = !bar.hidden;
+            if (!bar.hidden) document.getElementById('wa-chat-search-input')?.focus();
+            else {
+                const input = document.getElementById('wa-chat-search-input');
+                if (input) input.value = '';
+                buscarEnConversacionWhatsApp('');
+            }
+        });
+        document.getElementById('wa-chat-search-input')?.addEventListener('input', event =>
+            buscarEnConversacionWhatsApp(event.target.value)
+        );
+        document.getElementById('wa-chat-search-close')?.addEventListener('click', () => {
+            const bar = document.getElementById('wa-chat-search-bar');
+            if (bar) bar.hidden = true;
+            const input = document.getElementById('wa-chat-search-input');
+            if (input) input.value = '';
+            buscarEnConversacionWhatsApp('');
+        });
+        document.querySelectorAll('[data-wa-search-nav]').forEach(button => {
+            button.addEventListener('click', () => {
+                const delta = button.dataset.waSearchNav === 'previous' ? -1 : 1;
+                mostrarCoincidenciaBusquedaWhatsApp(waBusquedaIndice + delta);
+            });
+        });
+        document.getElementById('wa-lightbox-close')?.addEventListener('click', cerrarVisorMediaWhatsApp);
+        document.getElementById('wa-media-lightbox')?.addEventListener('click', event => {
+            if (event.target.id === 'wa-media-lightbox') cerrarVisorMediaWhatsApp();
+        });
+        document.getElementById('wa-lightbox-zoom-in')?.addEventListener('click', () =>
+            actualizarZoomVisorWhatsApp(0.25)
+        );
+        document.getElementById('wa-lightbox-zoom-out')?.addEventListener('click', () =>
+            actualizarZoomVisorWhatsApp(-0.25)
+        );
+        document.getElementById('wa-lightbox-zoom-reset')?.addEventListener('click', () =>
+            actualizarZoomVisorWhatsApp(0)
+        );
+        document.getElementById('wa-lightbox-download')?.addEventListener('click', () => {
+            if (waLightboxMedia) abrirMediaWhatsApp(
+                waLightboxMedia.mediaId,
+                waLightboxMedia.fileName,
+                true
+            );
+        });
         document.getElementById('whatsapp-new-chat-button')?.addEventListener('click', async () => {
             const result = await Swal.fire({
                 target: modalEl,
@@ -21280,6 +21741,7 @@ Fecha de firma: {{FECHA}}`;
                     row.querySelector('.wa-reaction-tray')?.classList.add('is-open');
                 } else if (action === 'copy') await copiarMensajeWhatsApp(row);
                 else if (action === 'forward') await reenviarMensajeWhatsApp(row);
+                else if (action === 'star') await alternarDestacadoWhatsApp(row);
                 else if (action === 'delete') await eliminarMensajeWhatsAppDesdeUI(row);
                 return;
             }
@@ -21317,7 +21779,12 @@ Fecha de firma: {{FECHA}}`;
             abrirMediaWhatsApp(
                 button.dataset.mediaId,
                 button.dataset.fileName,
-                button.dataset.waMediaAction === 'download'
+                button.dataset.waMediaAction === 'download',
+                {
+                    mimetype: button.dataset.mimetype,
+                    remitente: button.dataset.remitente,
+                    fecha: button.dataset.fecha
+                }
             );
         });
         messageList?.addEventListener('keydown', event => {
