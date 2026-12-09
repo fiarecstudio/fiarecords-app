@@ -11087,8 +11087,10 @@ Fecha de firma: {{FECHA}}`;
 
     function obtenerCamposFaltantesFilaEmision(fila) {
         const faltantes = [];
+        const pagoUnico = ['anual', 'contado'].includes(String(fila.tipoPago || '').toLowerCase())
+            && Number(fila.primaTotal) > 0;
         if (!String(fila.cliente || '').trim()) faltantes.push('Asegurado');
-        if (!(Number(fila.pagoInicial) > 0)) faltantes.push('Pago inicial');
+        if (!pagoUnico && !(Number(fila.pagoInicial) > 0)) faltantes.push('Pago inicial');
         if (!(Number(fila.primaTotal) > 0)) faltantes.push('Prima total');
         if (!fila.tipoPago) faltantes.push('Forma de pago');
         if (!fila.fechaInicio) faltantes.push('Inicio vigencia');

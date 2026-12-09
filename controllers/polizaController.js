@@ -1366,10 +1366,12 @@ const analizarEmisionesExcel = buffer => {
 
 const obtenerCamposFaltantesEmision = fila => {
     const camposFaltantes = [];
+    const tipoPago = normalizarFormaPagoEmision(fila.tipoPago);
+    const pagoUnico = ['anual', 'contado'].includes(tipoPago) && Number(fila.primaTotal) > 0;
     if (!String(fila.cliente || '').trim()) camposFaltantes.push('Asegurado');
-    if (!(Number(fila.pagoInicial) > 0)) camposFaltantes.push('Pago inicial');
+    if (!pagoUnico && !(Number(fila.pagoInicial) > 0)) camposFaltantes.push('Pago inicial');
     if (!(Number(fila.primaTotal) > 0)) camposFaltantes.push('Prima total');
-    if (!normalizarFormaPagoEmision(fila.tipoPago)) camposFaltantes.push('Forma de pago');
+    if (!tipoPago) camposFaltantes.push('Forma de pago');
     if (!normalizarFechaLocal(fila.fechaInicio)) camposFaltantes.push('Inicio vigencia');
     return camposFaltantes;
 };
@@ -4734,6 +4736,8 @@ const obtenerCobranzaDiaria = async (req, res) => {
                     moneda: 1,
                     montoAbono: 1,
                     primaTotal: 1,
+                    totalPoliza: 1,
+                    primaNeta: 1,
                     primerPago: 1,
                     montoCalculado: 1,
                     montoPagar: 1,
@@ -4758,24 +4762,50 @@ const obtenerCobranzaDiaria = async (req, res) => {
             {
                 $addFields: {
                     esCargoAutomatico: { $eq: [{ $ifNull: ['$esCargoAutomatico', false] }, true] },
-                    _enCerosSinRecibos: {
-                        $and: [
-                            {
-                                $or: [
-                                    { $lte: [{ $convert: { input: '$primerPago', to: 'double', onError: 0, onNull: 0 } }, 0] },
-                                    { $lte: [{ $convert: { input: '$primaTotal', to: 'double', onError: 0, onNull: 0 } }, 0] },
-                                    { $eq: [{ $size: { $ifNull: ['$recibos', []] } }, 0] }
-                                ]
-                            },
-                            {
-                                $not: [{
-                                    $regexMatch: {
-                                        input: { $ifNull: ['$estado', ''] },
-                                        regex: /^(cancelada|renovada|vencida)$/i
+                    _cantidadRecibos: { $size: { $ifNull: ['$recibos', []] } },
+                    _sumaRecibos: {
+                        $reduce: {
+                            input: { $ifNull: ['$recibos', []] },
+                            initialValue: 0,
+                            in: {
+                                $let: {
+                                    vars: {
+                                        monto: { $convert: { input: '$$this.monto', to: 'double', onError: 0, onNull: 0 } },
+                                        importe: { $convert: { input: '$$this.importe', to: 'double', onError: 0, onNull: 0 } },
+                                        montoRecibo: { $convert: { input: '$$this.montoRecibo', to: 'double', onError: 0, onNull: 0 } }
+                                    },
+                                    in: {
+                                        $add: [
+                                            '$$value',
+                                            {
+                                                $cond: [
+                                                    { $ne: ['$$monto', 0] },
+                                                    '$$monto',
+                                                    {
+                                                        $cond: [
+                                                            { $ne: ['$$importe', 0] },
+                                                            '$$importe',
+                                                            '$$montoRecibo'
+                                                        ]
+                                                    }
+                                                ]
+                                            }
+                                        ]
                                     }
-                                }]
+                                }
                             }
-                        ]
+                        }
+                    },
+                    _primaRef: {
+                        $switch: {
+                            branches: [
+                                { case: { $ne: [{ $convert: { input: '$primaTotal', to: 'double', onError: 0, onNull: 0 } }, 0] }, then: { $convert: { input: '$primaTotal', to: 'double', onError: 0, onNull: 0 } } },
+                                { case: { $ne: [{ $convert: { input: '$totalPoliza', to: 'double', onError: 0, onNull: 0 } }, 0] }, then: { $convert: { input: '$totalPoliza', to: 'double', onError: 0, onNull: 0 } } },
+                                { case: { $ne: [{ $convert: { input: '$primaNeta', to: 'double', onError: 0, onNull: 0 } }, 0] }, then: { $convert: { input: '$primaNeta', to: 'double', onError: 0, onNull: 0 } } },
+                                { case: { $ne: [{ $convert: { input: '$primerPago', to: 'double', onError: 0, onNull: 0 } }, 0] }, then: { $convert: { input: '$primerPago', to: 'double', onError: 0, onNull: 0 } } }
+                            ],
+                            default: 0
+                        }
                     },
                     _fechaVencimiento: {
                         $cond: {
@@ -4790,6 +4820,61 @@ const obtenerCobranzaDiaria = async (req, res) => {
                             then: { $toDate: '$proximoPago' },
                             else: null
                         }
+                    }
+                }
+            },
+            {
+                $addFields: {
+                    _estaLiquidada: {
+                        $and: [
+                            { $gt: ['$_cantidadRecibos', 0] },
+                            { $gt: ['$_sumaRecibos', 0] },
+                            {
+                                $allElementsTrue: {
+                                    $map: {
+                                        input: { $ifNull: ['$recibos', []] },
+                                        as: 'recibo',
+                                        in: {
+                                            $eq: [
+                                                {
+                                                    $toLower: {
+                                                        $cond: [
+                                                            { $ne: [{ $ifNull: ['$$recibo.estado', ''] }, ''] },
+                                                            '$$recibo.estado',
+                                                            { $ifNull: ['$$recibo.estadoRecibo', ''] }
+                                                        ]
+                                                    }
+                                                },
+                                                'pagado'
+                                            ]
+                                        }
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            },
+            {
+                $addFields: {
+                    _enCerosSinRecibos: {
+                        $and: [
+                            {
+                                $or: [
+                                    { $eq: ['$_cantidadRecibos', 0] },
+                                    { $and: [{ $lte: ['$_sumaRecibos', 0] }, { $lte: ['$_primaRef', 0] }] }
+                                ]
+                            },
+                            { $ne: ['$_estaLiquidada', true] },
+                            {
+                                $not: [{
+                                    $regexMatch: {
+                                        input: { $ifNull: ['$estado', ''] },
+                                        regex: /^(cancelada|renovada|vencida)$/i
+                                    }
+                                }]
+                            }
+                        ]
                     }
                 }
             },
