@@ -56,6 +56,8 @@ const uploadComprobantesPago = multer({
 // ==========================================
 // RUTAS DE PÓLIZAS
 // ==========================================
+router.post('/previsualizar-emisiones', auth, applyTenantFilter, upload.single('archivo'), polizaController.previsualizarEmisionesExcel);
+router.post('/confirmar-emisiones', auth, applyTenantFilter, polizaController.confirmarEmisionesExcel);
 router.post('/importar-excel', auth, applyTenantFilter, upload.single('archivo'), polizaController.importarPolizasExcel);
 router.post('/calcular-vista-previa', auth, applyTenantFilter, polizaController.calcularVistaPreviaPoliza);
 router.post('/', auth, applyTenantFilter, polizaController.crearPoliza);

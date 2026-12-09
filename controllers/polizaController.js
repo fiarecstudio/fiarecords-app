@@ -1227,6 +1227,455 @@ const crearPoliza = async (req, res) => {
     }
 };
 
+const normalizarNumeroPolizaEmision = value => String(value ?? '').trim().toUpperCase();
+
+const normalizarFormaPagoEmision = value => {
+    const formaPago = String(value ?? '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim()
+        .toLowerCase();
+    if (formaPago.includes('mens')) return 'mensual';
+    if (formaPago.includes('trim')) return 'trimestral';
+    if (formaPago.includes('seme')) return 'semestral';
+    if (formaPago.includes('cont')) return 'contado';
+    if (formaPago.includes('anual')) return 'anual';
+    return '';
+};
+
+const analizarEmisionesExcel = buffer => {
+    const workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true });
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    if (!sheet) throw new Error('El archivo no contiene hojas de cálculo.');
+
+    const filas = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '' });
+    const normalizarEncabezado = value => String(value ?? '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]+/g, ' ')
+        .trim();
+    const encabezadoIndex = filas.slice(0, 25).findIndex(row =>
+        row.map(normalizarEncabezado).some(value =>
+            value === 'POLIZA' || value.endsWith(' POLIZA')
+        )
+    );
+    if (encabezadoIndex < 0) throw new Error('No se encontró la columna obligatoria POLIZA.');
+
+    const headers = filas[encabezadoIndex].map(normalizarEncabezado);
+    const columnas = {
+        numeroPoliza: ['POLIZA', 'NUMERO DE POLIZA', 'NO POLIZA'],
+        cliente: ['NOMBRE DEL CLIENTE', 'CLIENTE', 'NOMBRE CLIENTE', 'ASEGURADO', 'NOMBRE DEL ASEGURADO'],
+        clienteTelefono: ['TELEFONO', 'TELEFONO DEL CLIENTE', 'CELULAR', 'MOVIL'],
+        clienteEmail: ['EMAIL', 'CORREO', 'CORREO ELECTRONICO'],
+        numeroSerie: ['SERIE', 'NUMERO DE SERIE', 'NO SERIE', 'NUMERO SERIE'],
+        descripcionVehiculo: ['DESCRIPCION', 'DESCRIPCION DEL VEHICULO', 'DESCRIPCION VEHICULO'],
+        fechaInicio: ['VIG INICIAL', 'VIGENCIA INICIAL', 'VIGENCIA DESDE', 'INICIO VIGENCIA'],
+        fechaVencimiento: ['VIG FINAL', 'VIGENCIA FINAL', 'VIGENCIA HASTA', 'FIN VIGENCIA'],
+        tipoPago: ['FORMA DE PAGO', 'FORMA PAGO'],
+        aseguradora: ['ASEGURADORA', 'COMPANIA'],
+        primaTotal: ['P TOTAL', 'PRIMA TOTAL'],
+        primaNeta: ['P NETA', 'PRIMA NETA'],
+        pagoInicial: ['PAGO INICIAL', 'PRIMER PAGO'],
+        gastosExpedicion: ['COSTO EMISION', 'GASTOS DE EXPEDICION'],
+        tipoSeguro: ['TIPO DE SEGURO', 'TIPO SEGURO']
+    };
+    const indices = Object.fromEntries(Object.entries(columnas).map(([key, aliases]) => {
+        const normalizedAliases = aliases.map(normalizarEncabezado);
+        let index = headers.findIndex(header => normalizedAliases.includes(header));
+        if (index < 0) {
+            index = headers.findIndex(header => normalizedAliases.some(alias => header.includes(alias)));
+        }
+        return [key, index];
+    }));
+    if (indices.numeroPoliza < 0) throw new Error('El Excel debe incluir la columna POLIZA.');
+
+    const texto = value => value == null ? '' : String(value).trim();
+    const leer = (row, key) => indices[key] < 0 ? '' : row[indices[key]];
+    const convertirImporte = value => {
+        if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+        const valueText = String(value ?? '').trim();
+        if (!valueText) return null;
+        const parsed = Number(valueText.replace(/[$,\s]/g, ''));
+        return Number.isFinite(parsed) ? parsed : null;
+    };
+    const convertirFecha = value => {
+        if (value instanceof Date && !Number.isNaN(value.getTime())) return value;
+        if (typeof value === 'number') {
+            const parts = XLSX.SSF.parse_date_code(value);
+            return parts ? new Date(parts.y, parts.m - 1, parts.d, 12) : null;
+        }
+        const valueText = texto(value);
+        const localDate = valueText.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+        if (localDate) return new Date(Number(localDate[3]), Number(localDate[2]) - 1, Number(localDate[1]), 12);
+        const isoDate = valueText.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+        if (isoDate) return new Date(Number(isoDate[1]), Number(isoDate[2]) - 1, Number(isoDate[3]), 12);
+        const parsed = new Date(valueText);
+        return valueText && !Number.isNaN(parsed.getTime()) ? parsed : null;
+    };
+    const fechaComoTexto = value => value instanceof Date && !Number.isNaN(value.getTime())
+        ? `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
+        : '';
+    const normalizarTipoSeguro = value => {
+        const tipo = normalizarEncabezado(value);
+        if (tipo.includes('VIDA')) return 'Vida';
+        if (tipo.includes('GASTOS MEDICOS')) return 'Gastos Médicos';
+        if (tipo.includes('DANOS')) return 'Daños';
+        return 'Vehicular';
+    };
+
+    const grupos = new Map();
+    for (const row of filas.slice(encabezadoIndex + 1)) {
+        const numeroPoliza = texto(leer(row, 'numeroPoliza'));
+        const clave = normalizarNumeroPolizaEmision(numeroPoliza);
+        if (!clave) continue;
+
+        const datos = {
+            numeroPoliza,
+            cliente: texto(leer(row, 'cliente')),
+            clienteTelefono: texto(leer(row, 'clienteTelefono')),
+            clienteEmail: texto(leer(row, 'clienteEmail')),
+            numeroSerie: texto(leer(row, 'numeroSerie')),
+            descripcionVehiculo: texto(leer(row, 'descripcionVehiculo')),
+            fechaInicio: fechaComoTexto(convertirFecha(leer(row, 'fechaInicio'))),
+            fechaVencimiento: fechaComoTexto(convertirFecha(leer(row, 'fechaVencimiento'))),
+            tipoPago: normalizarFormaPagoEmision(leer(row, 'tipoPago')),
+            aseguradora: texto(leer(row, 'aseguradora')),
+            primaTotal: convertirImporte(leer(row, 'primaTotal')),
+            primaNeta: convertirImporte(leer(row, 'primaNeta')),
+            pagoInicial: convertirImporte(leer(row, 'pagoInicial')),
+            gastosExpedicion: convertirImporte(leer(row, 'gastosExpedicion')),
+            tipoSeguro: normalizarTipoSeguro(leer(row, 'tipoSeguro'))
+        };
+        if (!grupos.has(clave)) grupos.set(clave, datos);
+        else {
+            const grupo = grupos.get(clave);
+            Object.entries(datos).forEach(([campo, valor]) => {
+                if ((grupo[campo] === '' || grupo[campo] == null) && valor !== '' && valor != null) {
+                    grupo[campo] = valor;
+                } else if (['pagoInicial', 'primaTotal'].includes(campo)
+                    && !(Number(grupo[campo]) > 0) && Number(valor) > 0) {
+                    grupo[campo] = valor;
+                }
+            });
+        }
+    }
+    if (!grupos.size) throw new Error('No se encontraron filas con número de póliza.');
+    return Array.from(grupos.values());
+};
+
+const obtenerCamposFaltantesEmision = fila => {
+    const camposFaltantes = [];
+    if (!String(fila.cliente || '').trim()) camposFaltantes.push('Asegurado');
+    if (!(Number(fila.pagoInicial) > 0)) camposFaltantes.push('Pago inicial');
+    if (!(Number(fila.primaTotal) > 0)) camposFaltantes.push('Prima total');
+    if (!normalizarFormaPagoEmision(fila.tipoPago)) camposFaltantes.push('Forma de pago');
+    if (!normalizarFechaLocal(fila.fechaInicio)) camposFaltantes.push('Inicio vigencia');
+    return camposFaltantes;
+};
+
+const fechaEmisionComoTexto = value => {
+    if (!value) return '';
+    const fecha = normalizarFechaLocal(value);
+    return fecha
+        ? `${fecha.getFullYear()}-${String(fecha.getMonth() + 1).padStart(2, '0')}-${String(fecha.getDate()).padStart(2, '0')}`
+        : '';
+};
+
+const previsualizarEmisionesExcel = async (req, res) => {
+    try {
+        const empresaId = req.user?.empresaId || req.tenantFilter?.empresaId;
+        if (!empresaId) return res.status(403).json({ ok: false, error: 'No se pudo determinar la empresa.' });
+        if (!req.file?.buffer) {
+            return res.status(400).json({ ok: false, error: 'Selecciona un archivo Excel .xlsx.' });
+        }
+
+        let filas;
+        try {
+            filas = analizarEmisionesExcel(req.file.buffer);
+        } catch (error) {
+            return res.status(400).json({ ok: false, error: error.message });
+        }
+        const numerosNormalizados = filas.map(fila => normalizarNumeroPolizaEmision(fila.numeroPoliza));
+        const polizasExistentes = await Poliza.aggregate([
+            {
+                $match: {
+                    empresaId: new mongoose.Types.ObjectId(String(empresaId)),
+                    deletedAt: null
+                }
+            },
+            {
+                $addFields: {
+                    _numeroPolizaNormalizado: {
+                        $toUpper: { $trim: { input: { $ifNull: ['$numeroPoliza', ''] } } }
+                    }
+                }
+            },
+            { $match: { _numeroPolizaNormalizado: { $in: numerosNormalizados } } },
+            {
+                $project: {
+                    _id: 1,
+                    numeroPoliza: 1,
+                    _numeroPolizaNormalizado: 1,
+                    cliente: 1,
+                    clienteTelefono: 1,
+                    clienteEmail: 1,
+                    tipoPago: 1,
+                    primerPago: 1,
+                    primaTotal: 1,
+                    primaNeta: 1,
+                    aseguradora: 1,
+                    tipoSeguro: 1,
+                    numeroSerie: 1,
+                    descripcionVehiculo: 1,
+                    fechas: 1,
+                    gastosExpedicion: 1
+                }
+            }
+        ]);
+        const existentesPorNumero = new Map(polizasExistentes.map(poliza => [
+            poliza._numeroPolizaNormalizado,
+            poliza
+        ]));
+        const filasResultado = filas.map(fila => {
+            const existente = existentesPorNumero.get(normalizarNumeroPolizaEmision(fila.numeroPoliza));
+            const esNueva = !existente;
+            const datosFila = existente ? {
+                ...fila,
+                cliente: fila.cliente || existente.cliente || '',
+                clienteTelefono: fila.clienteTelefono || existente.clienteTelefono || '',
+                clienteEmail: fila.clienteEmail || existente.clienteEmail || '',
+                tipoPago: fila.tipoPago || existente.tipoPago || '',
+                pagoInicial: fila.pagoInicial ?? existente.primerPago ?? null,
+                primaTotal: fila.primaTotal ?? existente.primaTotal ?? null,
+                primaNeta: fila.primaNeta ?? existente.primaNeta ?? 0,
+                aseguradora: fila.aseguradora || existente.aseguradora || '',
+                tipoSeguro: fila.tipoSeguro || existente.tipoSeguro || 'Vehicular',
+                numeroSerie: fila.numeroSerie || existente.numeroSerie || '',
+                descripcionVehiculo: fila.descripcionVehiculo || existente.descripcionVehiculo || '',
+                fechaInicio: fila.fechaInicio || fechaEmisionComoTexto(existente.fechas?.inicio),
+                fechaVencimiento: fila.fechaVencimiento || fechaEmisionComoTexto(existente.fechas?.vencimiento),
+                gastosExpedicion: fila.gastosExpedicion ?? existente.gastosExpedicion ?? 0
+            } : fila;
+            const camposFaltantes = esNueva ? obtenerCamposFaltantesEmision(datosFila) : [];
+            return {
+                ...datosFila,
+                ...(existente ? { _id: existente._id } : {}),
+                esNueva,
+                incompleta: esNueva && camposFaltantes.length > 0,
+                camposFaltantes
+            };
+        });
+        const nuevas = filasResultado.filter(fila => fila.esNueva);
+        res.json({
+            ok: true,
+            resumen: {
+                total: filasResultado.length,
+                nuevasCompletas: nuevas.filter(fila => !fila.incompleta).length,
+                nuevasIncompletas: nuevas.filter(fila => fila.incompleta).length,
+                existentes: filasResultado.length - nuevas.length
+            },
+            filas: filasResultado
+        });
+    } catch (error) {
+        console.error('[previsualizarEmisionesExcel] Error:', error);
+        res.status(500).json({ ok: false, error: 'No se pudo previsualizar el Excel de emisiones.', details: error.message });
+    }
+};
+
+const confirmarEmisionesExcel = async (req, res) => {
+    try {
+        const empresaId = req.user?.empresaId || req.tenantFilter?.empresaId;
+        const asesorId = req.user?._id || req.user?.id;
+        const polizas = req.body?.polizas;
+        if (!empresaId || !asesorId) {
+            return res.status(403).json({ ok: false, error: 'No se pudo determinar la empresa o el asesor.' });
+        }
+        if (!Array.isArray(polizas) || polizas.length === 0 || polizas.length > 1000) {
+            return res.status(400).json({ ok: false, error: 'Selecciona al menos una póliza y no excedas 1000 registros.' });
+        }
+
+        const clavesPoliza = polizas
+            .map(fila => normalizarNumeroPolizaEmision(fila?.numeroPoliza))
+            .filter(Boolean);
+        const polizasYaExistentes = await Poliza.aggregate([
+            {
+                $match: {
+                    empresaId: new mongoose.Types.ObjectId(String(empresaId)),
+                    deletedAt: null
+                }
+            },
+            {
+                $addFields: {
+                    _numeroPolizaNormalizado: {
+                        $toUpper: { $trim: { input: { $ifNull: ['$numeroPoliza', ''] } } }
+                    }
+                }
+            },
+            { $match: { _numeroPolizaNormalizado: { $in: clavesPoliza } } },
+            { $project: { _numeroPolizaNormalizado: 1 } }
+        ]);
+        const clavesExistentes = new Set(polizasYaExistentes.map(poliza => poliza._numeroPolizaNormalizado));
+        const validaciones = [];
+        const numeros = new Set();
+        for (const [indice, fila] of polizas.entries()) {
+            const clave = normalizarNumeroPolizaEmision(fila?.numeroPoliza);
+            if (!clave) validaciones.push(`Fila ${indice + 1}: falta el número de póliza.`);
+            else if (numeros.has(clave)) validaciones.push(`Fila ${indice + 1}: el número de póliza está duplicado.`);
+            numeros.add(clave);
+            if (!clavesExistentes.has(clave)) {
+                const faltantes = obtenerCamposFaltantesEmision({
+                    ...fila,
+                    tipoPago: fila?.tipoPago || fila?.formaPago,
+                    pagoInicial: fila?.pagoInicial ?? fila?.primerPago
+                });
+                if (faltantes.length) validaciones.push(`Fila ${indice + 1}: falta ${faltantes.join(', ')}.`);
+                if (!String(fila?.cliente || '').trim()) validaciones.push(`Fila ${indice + 1}: falta el asegurado.`);
+            }
+        }
+        if (validaciones.length) {
+            return res.status(400).json({ ok: false, error: 'Corrige las filas incompletas antes de confirmar.', errores: validaciones });
+        }
+
+        let creadas = 0;
+        let actualizadas = 0;
+        let recibosCreados = 0;
+        const errores = [];
+        for (const fila of polizas) {
+            try {
+                const numeroPoliza = String(fila.numeroPoliza).trim();
+                const numeroEscapado = numeroPoliza.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                let poliza = await Poliza.findOne({
+                    empresaId,
+                    deletedAt: null,
+                    numeroPoliza: { $regex: new RegExp(`^\\s*${numeroEscapado}\\s*$`, 'i') }
+                });
+                const esNueva = !poliza;
+                const clienteNombre = String(fila.cliente || poliza?.cliente || '').trim();
+                if (!clienteNombre) throw new Error('Falta el nombre del asegurado.');
+                const clienteVinculado = await vincularOCrearCliente({
+                    empresaId,
+                    asesorId,
+                    clienteNombre,
+                    clienteEmail: String(fila.clienteEmail || poliza?.clienteEmail || '').trim(),
+                    clienteTelefono: String(fila.clienteTelefono || poliza?.clienteTelefono || '').trim()
+                });
+                const tipoPago = normalizarFormaPagoEmision(fila.tipoPago || fila.formaPago || poliza?.tipoPago);
+                const primaTotal = Number(fila.primaTotal ?? poliza?.primaTotal);
+                const pagoInicial = Number(fila.pagoInicial ?? fila.primerPago ?? poliza?.primerPago);
+                const inicio = normalizarFechaLocal(fila.fechaInicio || fila.fechas?.inicio || poliza?.fechas?.inicio);
+                const vencimientoImportado = normalizarFechaLocal(fila.fechaVencimiento || fila.fechas?.vencimiento);
+                const fechas = {
+                    inicio: inicio || poliza?.fechas?.inicio,
+                    vencimiento: vencimientoImportado || poliza?.fechas?.vencimiento
+                        || sumarMesesSeguro(inicio, 12)
+                };
+                const cambioPlanExistente = Boolean(poliza) && (
+                    Number(poliza.primaTotal) !== primaTotal
+                    || Number(poliza.primerPago) !== pagoInicial
+                    || poliza.tipoPago !== tipoPago
+                    || new Date(poliza.fechas?.inicio || 0).getTime() !== new Date(fechas.inicio).getTime()
+                );
+                const datos = {
+                    asesorId: poliza?.asesorId || asesorId,
+                    cliente: clienteVinculado.nombre || clienteNombre,
+                    clienteId: clienteVinculado.clienteId,
+                    clienteTelefono: String(fila.clienteTelefono || poliza?.clienteTelefono || '').trim(),
+                    clienteEmail: String(fila.clienteEmail || poliza?.clienteEmail || '').trim(),
+                    numeroSerie: String(fila.numeroSerie || poliza?.numeroSerie || '').trim(),
+                    descripcionVehiculo: String(fila.descripcionVehiculo || poliza?.descripcionVehiculo || '').trim(),
+                    aseguradora: String(fila.aseguradora || poliza?.aseguradora || '').trim() || 'Sin especificar',
+                    tipoPago,
+                    tipoSeguro: ['Vida', 'Gastos Médicos', 'Daños', 'Vehicular'].includes(fila.tipoSeguro)
+                        ? fila.tipoSeguro
+                        : poliza?.tipoSeguro || 'Vehicular',
+                    fechas,
+                    primaTotal,
+                    primaNeta: Number(fila.primaNeta ?? poliza?.primaNeta) || 0,
+                    primerPago: pagoInicial,
+                    gastosExpedicion: Number(fila.gastosExpedicion ?? poliza?.gastosExpedicion) || 0,
+                    estado: poliza?.estado || 'Activa'
+                };
+
+                if (!poliza) {
+                    poliza = new Poliza({
+                        empresaId,
+                        asesorNombre: req.user?.username || req.user?.nombre || 'General',
+                        numeroPoliza,
+                        ...datos,
+                        recibos: [],
+                        pagos: [],
+                        saldoRestante: primaTotal,
+                        estadoPago: 'pendiente'
+                    });
+                } else {
+                    Object.assign(poliza, datos);
+                }
+
+                if (!Array.isArray(poliza.recibos) || poliza.recibos.length === 0) {
+                    poliza.recibos = generarCalendarioRecibos(
+                        primaTotal,
+                        fechas.inicio,
+                        tipoPago,
+                        pagoInicial,
+                        poliza.montoAbono,
+                        {
+                            duracionMeses: poliza.duracionMeses || 12,
+                            primaNeta: datos.primaNeta,
+                            otrosServiciosContratados: poliza.otrosServiciosContratados || 0,
+                            gastosExpedicion: datos.gastosExpedicion,
+                            emisionEnPrimerPago: poliza.emisionEnPrimerPago === true
+                        }
+                    );
+                    recibosCreados += poliza.recibos.length;
+                    const recibosPendientes = poliza.recibos.filter(recibo => !esReciboPagado(recibo));
+                    poliza.saldoRestante = Number(recibosPendientes
+                        .reduce((total, recibo) => total + (Number(recibo.montoRecibo) || 0), 0)
+                        .toFixed(2));
+                    poliza.estadoPago = poliza.saldoRestante === 0 ? 'pagado_completo' : 'al_corriente';
+                    poliza.proximoPago = recibosPendientes[0]?.fechaVencimientoRecibo || null;
+                } else if (cambioPlanExistente) {
+                    poliza.recibos = regenerarRecibosPendientes({
+                        recibosActuales: poliza.recibos,
+                        primaTotal,
+                        fechaInicio: fechas.inicio,
+                        tipoPago,
+                        duracionMeses: poliza.duracionMeses || 12,
+                        primerPago: pagoInicial,
+                        montoAbono: poliza.montoAbono,
+                        primaNeta: datos.primaNeta,
+                        otrosServiciosContratados: poliza.otrosServiciosContratados || 0,
+                        gastosExpedicion: datos.gastosExpedicion,
+                        emisionEnPrimerPago: poliza.emisionEnPrimerPago === true
+                    });
+                    const recibosPendientes = poliza.recibos.filter(recibo => !esReciboPagado(recibo));
+                    poliza.saldoRestante = Number(recibosPendientes
+                        .reduce((total, recibo) => total + (Number(recibo.montoRecibo) || 0), 0)
+                        .toFixed(2));
+                    poliza.estadoPago = poliza.saldoRestante === 0 ? 'pagado_completo' : 'al_corriente';
+                    poliza.proximoPago = recibosPendientes[0]?.fechaVencimientoRecibo || null;
+                }
+                await poliza.save();
+                if (esNueva) creadas += 1;
+                else actualizadas += 1;
+            } catch (error) {
+                errores.push({ numeroPoliza: fila.numeroPoliza, error: error.message });
+            }
+        }
+        res.json({
+            ok: true,
+            creadas,
+            actualizadas,
+            recibosCreados,
+            procesadas: creadas + actualizadas,
+            errores
+        });
+    } catch (error) {
+        console.error('[confirmarEmisionesExcel] Error:', error);
+        res.status(500).json({ ok: false, error: 'No se pudo confirmar la importación de emisiones.', details: error.message });
+    }
+};
+
 const importarPolizasExcel = async (req, res) => {
     try {
         const empresaId = req.user?.empresaId || req.tenantFilter?.empresaId;
@@ -4309,6 +4758,25 @@ const obtenerCobranzaDiaria = async (req, res) => {
             {
                 $addFields: {
                     esCargoAutomatico: { $eq: [{ $ifNull: ['$esCargoAutomatico', false] }, true] },
+                    _enCerosSinRecibos: {
+                        $and: [
+                            {
+                                $or: [
+                                    { $lte: [{ $convert: { input: '$primerPago', to: 'double', onError: 0, onNull: 0 } }, 0] },
+                                    { $lte: [{ $convert: { input: '$primaTotal', to: 'double', onError: 0, onNull: 0 } }, 0] },
+                                    { $eq: [{ $size: { $ifNull: ['$recibos', []] } }, 0] }
+                                ]
+                            },
+                            {
+                                $not: [{
+                                    $regexMatch: {
+                                        input: { $ifNull: ['$estado', ''] },
+                                        regex: /^(cancelada|renovada|vencida)$/i
+                                    }
+                                }]
+                            }
+                        ]
+                    },
                     _fechaVencimiento: {
                         $cond: {
                             if: { $ne: [{ $ifNull: ['$fechas.vencimiento', null] }, null] },
@@ -4418,6 +4886,28 @@ const obtenerCobranzaDiaria = async (req, res) => {
                     }
                 }
             },
+            {
+                $addFields: {
+                    _cobranzaItems: {
+                        $cond: [
+                            {
+                                $and: [
+                                    '$_enCerosSinRecibos',
+                                    { $eq: [{ $size: { $ifNull: ['$_cobranzaItems', []] } }, 0] }
+                                ]
+                            },
+                            [{
+                                _tipoCobranza: 'sinRecibos',
+                                _indiceCobranza: -1,
+                                numeroRecibo: '',
+                                montoRecibo: 0,
+                                estadoRecibo: 'pendiente'
+                            }],
+                            '$_cobranzaItems'
+                        ]
+                    }
+                }
+            },
             { $unwind: { path: '$_cobranzaItems', preserveNullAndEmptyArrays: true } },
             {
                 $match: {
@@ -4433,7 +4923,8 @@ const obtenerCobranzaDiaria = async (req, res) => {
                         {
                             recibos: null,
                             estado: { $in: estadosPolizaSinRecibos }
-                        }
+                        },
+                        { _enCerosSinRecibos: true }
                     ]
                 }
             },
@@ -4690,7 +5181,8 @@ const obtenerCobranzaDiaria = async (req, res) => {
                 $match: {
                     $or: [
                         { diasRestantes: { $ne: null } },
-                        { estado: { $regex: estadoPendienteRenovacionRegex } }
+                        { estado: { $regex: estadoPendienteRenovacionRegex } },
+                        { _enCerosSinRecibos: true }
                     ]
                 }
             },
@@ -4708,7 +5200,8 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                             ...(filtroDias === 'todos' ? { $ne: null } : {})
                                         }
                                     },
-                                    { estado: { $regex: estadoPendienteRenovacionRegex } }
+                                    { estado: { $regex: estadoPendienteRenovacionRegex } },
+                                    { _enCerosSinRecibos: true }
                                 ]
                             }
                         },
@@ -4732,6 +5225,10 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                 tipoSeguro: 1,
                                 tipoPago: 1,
                                 moneda: 1,
+                                primaTotal: 1,
+                                primerPago: 1,
+                                fechas: 1,
+                                enCerosSinRecibos: '$_enCerosSinRecibos',
                                 montoCalculado: 1,
                                 reciboPendiente: {
                                     $cond: [
@@ -4774,7 +5271,8 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                             ...(filtroDias === 'todos' ? { $ne: null } : {})
                                         }
                                     },
-                                    { estado: { $regex: estadoPendienteRenovacionRegex } }
+                                    { estado: { $regex: estadoPendienteRenovacionRegex } },
+                                    { _enCerosSinRecibos: true }
                                 ]
                             }
                         },
@@ -4798,6 +5296,10 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                 tipoSeguro: 1,
                                 tipoPago: 1,
                                 moneda: 1,
+                                primaTotal: 1,
+                                primerPago: 1,
+                                fechas: 1,
+                                enCerosSinRecibos: '$_enCerosSinRecibos',
                                 montoCalculado: 1,
                                 reciboPendiente: {
                                     $cond: [
@@ -5083,6 +5585,10 @@ const obtenerCobranzaDiaria = async (req, res) => {
                 tipoSeguro: poliza.tipoSeguro,
                 tipoPago: poliza.tipoPago,
                 moneda: poliza.moneda || 'MXN',
+                primaTotal: poliza.primaTotal,
+                primerPago: poliza.primerPago,
+                fechas: poliza.fechas || {},
+                enCerosSinRecibos: poliza.enCerosSinRecibos === true,
                 montoPagar: montoRecibo,
                 montoAlternativo,
                 reciboPendiente: reciboPendiente ? {
@@ -9243,6 +9749,8 @@ module.exports = {
     construirCorreoCobranza,
     obtenerMontoRecibo,
     crearPoliza,
+    previsualizarEmisionesExcel,
+    confirmarEmisionesExcel,
     importarPolizasExcel,
     obtenerPolizas,
     obtenerPolizaPorId,

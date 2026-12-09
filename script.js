@@ -11082,6 +11082,203 @@ Fecha de firma: {{FECHA}}`;
         }
     }
 
+    let filasPrevisualizadasEmisiones = [];
+    let filtroPrevisualizacionEmisiones = 'incompletas';
+
+    function obtenerCamposFaltantesFilaEmision(fila) {
+        const faltantes = [];
+        if (!String(fila.cliente || '').trim()) faltantes.push('Asegurado');
+        if (!(Number(fila.pagoInicial) > 0)) faltantes.push('Pago inicial');
+        if (!(Number(fila.primaTotal) > 0)) faltantes.push('Prima total');
+        if (!fila.tipoPago) faltantes.push('Forma de pago');
+        if (!fila.fechaInicio) faltantes.push('Inicio vigencia');
+        return faltantes;
+    }
+
+    function actualizarResumenPrevisualizacionEmisiones() {
+        const nuevas = filasPrevisualizadasEmisiones.filter(fila => fila.esNueva);
+        const incompletas = nuevas.filter(fila => obtenerCamposFaltantesFilaEmision(fila).length > 0);
+        document.getElementById('emisionesResumenTotal').textContent = String(filasPrevisualizadasEmisiones.length);
+        document.getElementById('emisionesResumenIncompletas').textContent = String(incompletas.length);
+        document.getElementById('emisionesResumenListas').textContent = String(nuevas.length - incompletas.length);
+        document.getElementById('emisionesResumenExistentes').textContent = String(
+            filasPrevisualizadasEmisiones.length - nuevas.length
+        );
+    }
+
+    function obtenerFilasVisiblesPrevisualizacionEmisiones() {
+        if (filtroPrevisualizacionEmisiones === 'incompletas') {
+            return filasPrevisualizadasEmisiones.filter(fila =>
+                fila.esNueva && obtenerCamposFaltantesFilaEmision(fila).length > 0
+            );
+        }
+        if (filtroPrevisualizacionEmisiones === 'nuevas') {
+            return filasPrevisualizadasEmisiones.filter(fila => fila.esNueva);
+        }
+        return filasPrevisualizadasEmisiones;
+    }
+
+    function actualizarFilaPrevisualizacionEmisiones(row) {
+        const indice = Number(row.dataset.emisionIndex);
+        const fila = filasPrevisualizadasEmisiones[indice];
+        if (!fila) return;
+        row.querySelectorAll('[data-emision-field]').forEach(input => {
+            fila[input.dataset.emisionField] = input.value;
+        });
+        fila.pagoInicial = fila.pagoInicial === '' ? null : Number(fila.pagoInicial);
+        fila.primaTotal = fila.primaTotal === '' ? null : Number(fila.primaTotal);
+        const camposFaltantes = fila.esNueva ? obtenerCamposFaltantesFilaEmision(fila) : [];
+        fila.incompleta = fila.esNueva && camposFaltantes.length > 0;
+        fila.camposFaltantes = camposFaltantes;
+        row.classList.toggle('emision-row-incompleta', fila.incompleta);
+        const estado = row.querySelector('[data-emision-status]');
+        if (estado) {
+            estado.innerHTML = fila.esNueva
+                ? fila.incompleta
+                    ? `<span class="badge bg-warning text-dark">${escapeHTML(camposFaltantes.includes('Pago inicial') ? 'Falta pago inicial' : `Faltan: ${camposFaltantes.join(', ')}`)}</span>`
+                    : '<span class="badge bg-success">Completa</span>'
+                : '<span class="badge bg-secondary">Existente</span>';
+        }
+        actualizarResumenPrevisualizacionEmisiones();
+    }
+
+    function renderizarPrevisualizacionEmisiones() {
+        const tbody = document.getElementById('tablaPrevisualizarEmisionesBody');
+        if (!tbody) return;
+        const filas = obtenerFilasVisiblesPrevisualizacionEmisiones();
+        document.querySelectorAll('[data-filtro-emisiones]').forEach(boton => {
+            const activo = boton.dataset.filtroEmisiones === filtroPrevisualizacionEmisiones;
+            boton.classList.toggle('active', activo);
+            boton.setAttribute('aria-pressed', String(activo));
+        });
+        const conteo = document.getElementById('emisionesFiltroConteo');
+        if (conteo) conteo.textContent = `${filas.length} de ${filasPrevisualizadasEmisiones.length} pólizas`;
+        if (!filas.length) {
+            tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-4">No hay pólizas para este filtro.</td></tr>';
+            return;
+        }
+
+        tbody.innerHTML = filas.map(fila => {
+            const indice = filasPrevisualizadasEmisiones.indexOf(fila);
+            const faltantes = fila.camposFaltantes || (fila.esNueva ? obtenerCamposFaltantesFilaEmision(fila) : []);
+            const incompleta = fila.esNueva && faltantes.length > 0;
+            const opcionesPago = [
+                ['mensual', 'Mensual'],
+                ['trimestral', 'Trimestral'],
+                ['semestral', 'Semestral'],
+                ['anual', 'Anual'],
+                ['contado', 'Contado']
+            ];
+            return `<tr class="${incompleta ? 'emision-row-incompleta' : ''}" data-emision-index="${indice}">
+                <td><input class="form-check-input" type="checkbox" data-emision-seleccionada aria-label="Seleccionar póliza ${escapeHTML(fila.numeroPoliza)}" ${fila.seleccionada ? 'checked' : ''}></td>
+                <td><span class="fw-semibold">${escapeHTML(fila.numeroPoliza || '')}</span>${fila.esNueva ? '<small class="d-block text-primary">Nueva</small>' : '<small class="d-block text-muted">Existente</small>'}</td>
+                <td><input class="form-control form-control-sm" type="text" maxlength="160" data-emision-field="cliente" value="${escapeHTML(fila.cliente || '')}" aria-label="Asegurado"></td>
+                <td><input class="form-control form-control-sm" type="tel" maxlength="30" data-emision-field="clienteTelefono" value="${escapeHTML(fila.clienteTelefono || '')}" aria-label="Teléfono"></td>
+                <td><select class="form-select form-select-sm" data-emision-field="tipoPago" aria-label="Forma de pago">
+                    <option value="">Selecciona</option>
+                    ${opcionesPago.map(([valor, texto]) => `<option value="${valor}" ${fila.tipoPago === valor ? 'selected' : ''}>${texto}</option>`).join('')}
+                </select></td>
+                <td><input class="form-control form-control-sm" type="number" min="0" step="0.01" data-emision-field="pagoInicial" value="${fila.pagoInicial ?? ''}" aria-label="Pago inicial"></td>
+                <td><input class="form-control form-control-sm" type="number" min="0" step="0.01" data-emision-field="primaTotal" value="${fila.primaTotal ?? ''}" aria-label="Prima total"></td>
+                <td><input class="form-control form-control-sm" type="date" data-emision-field="fechaInicio" value="${escapeHTML(fila.fechaInicio || '')}" aria-label="Inicio vigencia"></td>
+                <td data-emision-status>${fila.esNueva
+                    ? incompleta
+                        ? `<span class="badge bg-warning text-dark">${escapeHTML(faltantes.includes('Pago inicial') ? 'Falta pago inicial' : `Faltan: ${faltantes.join(', ')}`)}</span>`
+                        : '<span class="badge bg-success">Completa</span>'
+                    : '<span class="badge bg-secondary">Existente</span>'}</td>
+            </tr>`;
+        }).join('');
+    }
+
+    async function confirmarImportacionEmisiones() {
+        const seleccionadas = filasPrevisualizadasEmisiones.filter(fila => fila.seleccionada);
+        if (!seleccionadas.length) {
+            showToast('Selecciona al menos una póliza para confirmar.', 'warning');
+            return;
+        }
+        const incompletas = seleccionadas.filter(fila =>
+            fila.esNueva && obtenerCamposFaltantesFilaEmision(fila).length > 0
+        );
+        if (incompletas.length) {
+            const resultado = document.getElementById('emisionesResultadoConfirmacion');
+            if (resultado) {
+                resultado.className = 'small text-danger';
+                resultado.textContent = `Corrige los campos obligatorios de ${incompletas.length} póliza(s) seleccionada(s).`;
+            }
+            return;
+        }
+
+        const boton = document.getElementById('btnConfirmarEmisiones');
+        const resultado = document.getElementById('emisionesResultadoConfirmacion');
+        if (boton) boton.disabled = true;
+        if (resultado) {
+            resultado.className = 'small text-muted';
+            resultado.textContent = 'Guardando pólizas y generando recibos...';
+        }
+        try {
+            const respuesta = await fetchAPI('/api/polizas/confirmar-emisiones', {
+                method: 'POST',
+                body: JSON.stringify({
+                    polizas: seleccionadas.map(({ seleccionada, incompleta, camposFaltantes, ...fila }) => fila)
+                })
+            });
+            if (!respuesta?.ok) throw new Error(respuesta?.error || 'No se pudo confirmar la importación.');
+            const resumen = `Pólizas creadas: ${respuesta.creadas || 0}; actualizadas: ${respuesta.actualizadas || 0}; recibos creados: ${respuesta.recibosCreados || 0}.`;
+            const fallos = Array.isArray(respuesta.errores) && respuesta.errores.length
+                ? ` Errores: ${respuesta.errores.map(error => `${error.numeroPoliza}: ${error.error}`).join(' | ')}`
+                : '';
+            if (resultado) {
+                resultado.className = `small ${fallos ? 'text-warning' : 'text-success'}`;
+                resultado.textContent = resumen + fallos;
+            }
+            const resultadoEl = document.getElementById('resultadoImportacionPolizas');
+            if (resultadoEl) {
+                resultadoEl.className = `col-12 small ${fallos ? 'text-warning' : 'text-success'}`;
+                resultadoEl.textContent = resumen + fallos;
+            }
+            await Promise.all([cargarPolizas(true), cargarCobranzaDiaria(true)]);
+            if (!fallos) {
+                await Swal.fire({ icon: 'success', title: 'Importación confirmada', text: resumen });
+                bootstrap.Modal.getInstance(document.getElementById('modalPrevisualizarEmisiones'))?.hide();
+                document.getElementById('archivoImportacionPolizas').value = '';
+            }
+        } catch (error) {
+            console.error('[confirmarImportacionEmisiones] Error:', error);
+            if (resultado) {
+                resultado.className = 'small text-danger';
+                resultado.textContent = error.message || 'No se pudo confirmar la importación.';
+            }
+        } finally {
+            if (boton) boton.disabled = false;
+        }
+    }
+
+    document.getElementById('modalPrevisualizarEmisiones')?.addEventListener('click', event => {
+        const botonFiltro = event.target.closest('[data-filtro-emisiones]');
+        if (botonFiltro) {
+            filtroPrevisualizacionEmisiones = botonFiltro.dataset.filtroEmisiones;
+            renderizarPrevisualizacionEmisiones();
+        }
+        if (event.target.closest('#btnConfirmarEmisiones')) confirmarImportacionEmisiones();
+    });
+    document.getElementById('modalPrevisualizarEmisiones')?.addEventListener('input', event => {
+        const row = event.target.closest('tr[data-emision-index]');
+        if (row && event.target.matches('[data-emision-field]')) actualizarFilaPrevisualizacionEmisiones(row);
+    });
+    document.getElementById('modalPrevisualizarEmisiones')?.addEventListener('change', event => {
+        const row = event.target.closest('tr[data-emision-index]');
+        if (!row) return;
+        if (event.target.matches('[data-emision-seleccionada]')) {
+            filasPrevisualizadasEmisiones[Number(row.dataset.emisionIndex)].seleccionada = event.target.checked;
+        } else if (event.target.matches('[data-emision-field]')) {
+            actualizarFilaPrevisualizacionEmisiones(row);
+            if (filtroPrevisualizacionEmisiones === 'incompletas'
+                && filasPrevisualizadasEmisiones[Number(row.dataset.emisionIndex)]?.incompleta === false) {
+                renderizarPrevisualizacionEmisiones();
+            }
+        }
+    });
+
     async function importarPolizasExcel() {
         const input = document.getElementById('archivoImportacionPolizas');
         const resultadoEl = document.getElementById('resultadoImportacionPolizas');
@@ -11094,19 +11291,49 @@ Fecha de firma: {{FECHA}}`;
             return;
         }
 
+        const esEmisiones = document.getElementById('tipo-reporte-exportacion')?.value === 'emisiones';
         const formData = new FormData();
         formData.append('archivo', archivo);
         if (resultadoEl) {
             resultadoEl.className = 'col-12 small text-muted';
-            resultadoEl.textContent = 'Importando y sincronizando pólizas...';
+            resultadoEl.textContent = esEmisiones
+                ? 'Analizando emisiones para previsualización...'
+                : 'Importando y sincronizando pólizas...';
         }
 
         try {
-            const reporte = await fetchAPI('/api/polizas/importar-excel', {
+            const reporte = await fetchAPI(esEmisiones
+                ? '/api/polizas/previsualizar-emisiones'
+                : '/api/polizas/importar-excel', {
                 method: 'POST',
                 body: formData,
                 isFormData: true
             });
+            if (esEmisiones) {
+                if (!reporte?.ok || !Array.isArray(reporte.filas)) {
+                    throw new Error(reporte?.error || 'No se pudo previsualizar el Excel de emisiones.');
+                }
+                filasPrevisualizadasEmisiones = reporte.filas.map(fila => ({
+                    ...fila,
+                    seleccionada: fila.esNueva === true
+                }));
+                const totalIncompletas = filasPrevisualizadasEmisiones.filter(fila =>
+                    fila.esNueva && obtenerCamposFaltantesFilaEmision(fila).length > 0
+                ).length;
+                filtroPrevisualizacionEmisiones = totalIncompletas > 0
+                    ? 'incompletas'
+                    : filasPrevisualizadasEmisiones.some(fila => fila.esNueva)
+                        ? 'nuevas'
+                        : 'todas';
+                actualizarResumenPrevisualizacionEmisiones();
+                renderizarPrevisualizacionEmisiones();
+                if (resultadoEl) {
+                    resultadoEl.className = 'col-12 small text-info';
+                    resultadoEl.textContent = `Previsualización lista: ${reporte.resumen?.total || filasPrevisualizadasEmisiones.length} pólizas.`;
+                }
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('modalPrevisualizarEmisiones')).show();
+                return;
+            }
             if (!reporte.success) throw new Error(reporte.error || 'No se pudo completar la importación.');
 
             const tipoArchivo = reporte.tipoArchivo || 'Emisiones';
@@ -12061,6 +12288,7 @@ Fecha de firma: {{FECHA}}`;
         document.getElementById('fechaDesdeCobranza').value = '';
         document.getElementById('fechaHastaCobranza').value = '';
         document.getElementById('numeroReciboCobranza').value = '';
+        document.getElementById('filtroCobranzaEnCeros').checked = false;
         document.getElementById('tamanoPaginaCobranza').value = '25';
         filtroEstadoPolizaCobranza = 'vigentes';
         filtroDiasCobranza = 'todos';
@@ -12083,6 +12311,12 @@ Fecha de firma: {{FECHA}}`;
         actualizarIndicadorFiltrosAvanzadosCobranza();
 
         seccion.addEventListener('click', async (e) => {
+            const corregirEnCeros = e.target.closest('[data-cobranza-corregir-ceros]');
+            if (corregirEnCeros) {
+                e.preventDefault();
+                await corregirPolizaEnCeros(corregirEnCeros.dataset.polizaId);
+                return;
+            }
             const copiarTelefono = e.target.closest('[data-copiar-telefono-cobranza]');
             if (copiarTelefono) {
                 e.preventDefault();
@@ -12301,6 +12535,74 @@ Fecha de firma: {{FECHA}}`;
         return true;
     }
 
+    async function corregirPolizaEnCeros(polizaId) {
+        const poliza = estadoCobranza.registros.find(registro =>
+            String(registro.polizaId || '') === String(polizaId)
+        );
+        if (!polizaId || !poliza) {
+            showToast('No se encontró la póliza para corregir.', 'error');
+            return;
+        }
+        const fechaInicioDate = poliza.fechas?.inicio ? new Date(poliza.fechas.inicio) : null;
+        const fechaInicio = fechaInicioDate && !Number.isNaN(fechaInicioDate.getTime())
+            ? fechaInicioDate.toISOString().slice(0, 10)
+            : '';
+        const resultado = await Swal.fire({
+            title: 'Corregir póliza sin recibos',
+            html: `<div class="text-start">
+                <p class="small text-muted">${escapeHTML(poliza.numeroPoliza || poliza.cliente || '')}</p>
+                <label class="form-label" for="cobranzaCorregirPagoInicial">Pago inicial ($)</label>
+                <input id="cobranzaCorregirPagoInicial" class="swal2-input" type="number" min="0.01" step="0.01" value="${Number(poliza.primerPago) > 0 ? Number(poliza.primerPago) : ''}">
+                <label class="form-label" for="cobranzaCorregirPrimaTotal">Prima total ($)</label>
+                <input id="cobranzaCorregirPrimaTotal" class="swal2-input" type="number" min="0.01" step="0.01" value="${Number(poliza.primaTotal) > 0 ? Number(poliza.primaTotal) : ''}">
+                <label class="form-label" for="cobranzaCorregirFormaPago">Forma de pago</label>
+                <select id="cobranzaCorregirFormaPago" class="swal2-input">
+                    <option value="" disabled ${['mensual', 'trimestral', 'semestral', 'anual', 'contado'].includes(poliza.tipoPago) ? '' : 'selected'}>Selecciona una forma de pago</option>
+                    <option value="mensual" ${poliza.tipoPago === 'mensual' ? 'selected' : ''}>Mensual</option>
+                    <option value="trimestral" ${poliza.tipoPago === 'trimestral' ? 'selected' : ''}>Trimestral</option>
+                    <option value="semestral" ${poliza.tipoPago === 'semestral' ? 'selected' : ''}>Semestral</option>
+                    <option value="anual" ${poliza.tipoPago === 'anual' ? 'selected' : ''}>Anual</option>
+                    <option value="contado" ${poliza.tipoPago === 'contado' ? 'selected' : ''}>Contado</option>
+                </select>
+                <label class="form-label" for="cobranzaCorregirInicio">Inicio de vigencia</label>
+                <input id="cobranzaCorregirInicio" class="swal2-input" type="date" value="${escapeHTML(fechaInicio)}">
+            </div>`,
+            focusConfirm: false,
+            showCancelButton: true,
+            confirmButtonText: 'Guardar y generar recibos',
+            cancelButtonText: 'Cancelar',
+            preConfirm: () => {
+                const pagoInicial = Number(document.getElementById('cobranzaCorregirPagoInicial')?.value);
+                const primaTotal = Number(document.getElementById('cobranzaCorregirPrimaTotal')?.value);
+                const tipoPago = document.getElementById('cobranzaCorregirFormaPago')?.value;
+                const fecha = document.getElementById('cobranzaCorregirInicio')?.value;
+                if (!(pagoInicial > 0) || !(primaTotal > 0) || !tipoPago || !fecha) {
+                    Swal.showValidationMessage('Captura pago inicial, prima total, forma de pago e inicio de vigencia.');
+                    return false;
+                }
+                return { pagoInicial, primaTotal, tipoPago, fecha };
+            }
+        });
+        if (!resultado.isConfirmed) return;
+        try {
+            await fetchAPI(`/api/polizas/${encodeURIComponent(polizaId)}`, {
+                method: 'PUT',
+                body: JSON.stringify({
+                    primerPago: resultado.value.pagoInicial,
+                    primaTotal: resultado.value.primaTotal,
+                    tipoPago: resultado.value.tipoPago,
+                    fechas: { inicio: resultado.value.fecha },
+                    recalcularRecibos: true
+                })
+            });
+            showToast('Póliza corregida y recibos generados.', 'success');
+            await Promise.all([cargarCobranzaDiaria(true), cargarPolizas(true)]);
+        } catch (error) {
+            console.error('[corregirPolizaEnCeros] Error:', error);
+            await Swal.fire('Error', error.message || 'No se pudo corregir la póliza.', 'error');
+        }
+    }
+
     function actualizarIndicadorPresetCobranza() {
         const indicador = document.getElementById('indicadorPresetCobranza');
         if (!indicador) return;
@@ -12330,6 +12632,8 @@ Fecha de firma: {{FECHA}}`;
             numeroReciboCobranza: '',
             tamanoPaginaCobranza: '25'
         };
+        const filtroEnCeros = document.getElementById('filtroCobranzaEnCeros');
+        if (filtroEnCeros) filtroEnCeros.checked = false;
         Object.entries(valoresIniciales).forEach(([id, value]) => {
             const input = document.getElementById(id);
             if (input) input.value = value;
@@ -12659,6 +12963,13 @@ Fecha de firma: {{FECHA}}`;
         const estadoSeleccionado = document.getElementById('filtro-estado-poliza-cobranza')?.value || filtroEstadoPolizaCobranza;
         const textoBusqueda = (document.getElementById('buscadorCobranzaDiaria')?.value || '').trim().toLowerCase();
         const filtroNumeroRecibo = document.getElementById('numeroReciboCobranza')?.value || '';
+        const soloEnCeros = document.getElementById('filtroCobranzaEnCeros')?.checked === true;
+        const cantidadEnCeros = new Set((Array.isArray(polizas) ? polizas : [])
+            .filter(poliza => poliza.enCerosSinRecibos === true)
+            .map(poliza => String(poliza.polizaId || poliza._id || ''))
+            .filter(Boolean)).size;
+        const contadorEnCeros = document.getElementById('contadorCobranzaEnCeros');
+        if (contadorEnCeros) contadorEnCeros.textContent = String(cantidadEnCeros);
         const filtradas = (Array.isArray(polizas) ? polizas : []).filter(poliza => {
             const asesorId = poliza.asesorId?._id
                 || poliza.asesorId?.id
@@ -12670,7 +12981,9 @@ Fecha de firma: {{FECHA}}`;
                 || (idsAsesorSeleccionado
                     ? idsAsesorSeleccionado.has(String(asesorId))
                     : String(asesorId) === asesorSeleccionado);
+            const esEnCerosSeleccionado = soloEnCeros && poliza.enCerosSinRecibos === true;
             return coincideAsesor
+                && (!soloEnCeros || poliza.enCerosSinRecibos === true)
                 && (!aseguradoraSeleccionada || poliza.aseguradora === aseguradoraSeleccionada)
                 && (estadoSeleccionado === 'todas'
                     || (estadoSeleccionado === 'canceladas'
@@ -12686,8 +12999,8 @@ Fecha de firma: {{FECHA}}`;
                         poliza.placas
                     ].some(valor => String(valor || '').toLowerCase().includes(textoBusqueda)))
                 && coincideFiltroNumeroRecibo(poliza, filtroNumeroRecibo)
-                && coincideRangoFechasCobranza(poliza)
-                && coincidePresetCobranzaDashboard(poliza);
+                && (esEnCerosSeleccionado || coincideRangoFechasCobranza(poliza))
+                && (esEnCerosSeleccionado || coincidePresetCobranzaDashboard(poliza));
         });
         registrosFiltradosCompletos = filtradas;
         paginaActualCobranza = 1;
@@ -12808,6 +13121,9 @@ Fecha de firma: {{FECHA}}`;
                 const badgeCargoAutomatico = esCargoAutomatico
                     ? '<span class="badge bg-warning text-dark ms-2">💳 CARGO AUTOMÁTICO</span>'
                     : '';
+                const badgeEnCeros = p.enCerosSinRecibos === true
+                    ? '<span class="badge bg-warning text-dark cobranza-zero-badge">En ceros / Sin recibos</span>'
+                    : '';
                 const horaRecordatorioHoy = p.recordatorioEnviadoHoy && p.horaRecordatorioHoy
                     ? String(p.horaRecordatorioHoy)
                     : '';
@@ -12818,7 +13134,7 @@ Fecha de firma: {{FECHA}}`;
                         + (horaRecordatorioHoy ? ' · ' + escapeHTML(horaRecordatorioHoy) : '')
                         + '</span>'
                     : '';
-                const nombreClienteConAlerta = `${alertaEnlace}${escapeHTML(p.cliente || '')}${badgeCargoAutomatico}${badgeRecordatorioEnviadoHoy}`;
+                const nombreClienteConAlerta = `${alertaEnlace}${escapeHTML(p.cliente || '')}${badgeCargoAutomatico}${badgeRecordatorioEnviadoHoy}${badgeEnCeros}`;
 
                 const telefonoLimpio = p.telefono ? p.telefono.replace(/[^0-9]/g, '') : '';
                 const telefonoValido = telefonoLimpio.length >= 10 && /^\d+$/.test(telefonoLimpio);
@@ -12896,6 +13212,9 @@ Fecha de firma: {{FECHA}}`;
                         : '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Sin referencia de tarjeta registrada" aria-label="Sin referencia de tarjeta registrada"><i class="bi bi-credit-card" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Tarjeta</span></button>'
                     : '';
                 const botonEditar = '<button type="button" class="btn btn-sm btn-outline-primary cobranza-icon-button" data-cobranza-action="editar" data-poliza-id="' + polizaIdAttr + '" title="Editar Póliza" aria-label="Editar póliza"><i class="bi bi-pencil" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Editar</span></button>';
+                const botonCorregirEnCeros = p.enCerosSinRecibos === true
+                    ? '<button type="button" class="btn btn-sm btn-warning cobranza-icon-button" data-cobranza-corregir-ceros data-poliza-id="' + polizaIdAttr + '" title="Capturar importes y generar recibos" aria-label="Corregir póliza"><i class="bi bi-wrench-adjustable" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Corregir</span></button>'
+                    : '';
                 const botonEnlace = polizaNoCobrable
                     ? '<button type="button" class="btn btn-sm btn-outline-secondary cobranza-icon-button" disabled title="Póliza cancelada o renovada" aria-label="Enlace de pago no disponible"><i class="bi bi-link-45deg" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Enlace</span></button>'
                     : '<button type="button" class="btn btn-sm btn-outline-info cobranza-icon-button" onclick="app.agregarEnlacePago(\'' + polizaIdAttr + '\')" title="Agregar Enlace de Pago" aria-label="Agregar enlace de pago"><i class="bi bi-link-45deg" aria-hidden="true"></i><span class="cobranza-mobile-action-label">Enlace</span></button>';
@@ -12960,7 +13279,7 @@ Fecha de firma: {{FECHA}}`;
                         <td data-label="Vencimiento" class="date-value cobranza-card-due"><div class="cobranza-due-content"><div>${escapeHTML(fechaMostrar)}</div>${indicadorGracia}</div></td>
                         <td data-label="Estado de póliza" class="cobranza-card-status"><span class="badge cobranza-status-badge ${estadoVisual.clase}">${escapeHTML(estadoVisual.texto)}</span></td>
                         <td data-label="Días restantes" class="${diasClase} cobranza-card-days">${escapeHTML(diasTexto)}</td>
-                        <td data-label="Acciones" class="table-actions cobranza-actions-cell cobranza-card-actions"><div class="cobranza-actions-group" role="group" aria-label="Acciones de cobranza">${whatsappButton}${botonCorreo}${botonDatosTarjeta}${botonEnlace}${botonesPago}${botonEditar}${botonRecibos}</div></td>
+                        <td data-label="Acciones" class="table-actions cobranza-actions-cell cobranza-card-actions"><div class="cobranza-actions-group" role="group" aria-label="Acciones de cobranza">${botonCorregirEnCeros}${whatsappButton}${botonCorreo}${botonDatosTarjeta}${botonEnlace}${botonesPago}${botonEditar}${botonRecibos}</div></td>
                     </tr>`;
             }).join('');
 

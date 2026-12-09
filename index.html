@@ -1493,6 +1493,11 @@
                                 </div>
                                 <div class="cobranza-filter-quick-actions">
                                     <span id="contadorCobranza" class="cobranza-record-count" aria-live="polite">Cargando pólizas...</span>
+                                    <label class="cobranza-zero-filter" for="filtroCobranzaEnCeros">
+                                        <input id="filtroCobranzaEnCeros" class="form-check-input" type="checkbox" onchange="app.filtrarCobranzaUI()">
+                                        <span>En ceros / Sin recibos</span>
+                                        <span id="contadorCobranzaEnCeros" class="badge rounded-pill bg-warning text-dark">0</span>
+                                    </label>
                                     <span id="indicadorPresetCobranza" class="badge rounded-pill bg-primary-subtle text-primary-emphasis" hidden></span>
                                     <label for="tamanoPaginaCobranza" class="cobranza-page-size-label">Mostrar:</label>
                                     <select id="tamanoPaginaCobranza" class="form-select form-select-sm cobranza-page-size" aria-label="Registros por página" onchange="app.cambiarTamanoPaginaCobranza()">
@@ -2247,6 +2252,63 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
           <button type="submit" form="formEditarCliente" class="btn btn-primary">Guardar Cambios</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal fade" id="modalPrevisualizarEmisiones" tabindex="-1" aria-labelledby="modalPrevisualizarEmisionesTitulo" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header">
+          <div>
+            <h5 class="modal-title" id="modalPrevisualizarEmisionesTitulo">Revisar emisiones antes de importar</h5>
+            <p class="small text-muted mb-0">Revisa y corrige los datos. Las pólizas no se guardarán hasta confirmar.</p>
+          </div>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+        </div>
+        <div class="modal-body">
+          <div class="emisiones-summary-grid">
+            <div class="emisiones-summary-card"><span>Total</span><strong id="emisionesResumenTotal">0</strong></div>
+            <div class="emisiones-summary-card emisiones-summary-alert"><span>Nuevas incompletas</span><strong id="emisionesResumenIncompletas">0</strong></div>
+            <div class="emisiones-summary-card emisiones-summary-ready"><span>Nuevas listas</span><strong id="emisionesResumenListas">0</strong></div>
+            <div class="emisiones-summary-card"><span>Existentes</span><strong id="emisionesResumenExistentes">0</strong></div>
+          </div>
+          <div class="d-flex flex-wrap gap-2 align-items-center my-3" role="group" aria-label="Filtrar emisiones">
+            <button type="button" class="btn btn-sm btn-outline-warning" data-filtro-emisiones="incompletas">Incompletas</button>
+            <button type="button" class="btn btn-sm btn-outline-primary" data-filtro-emisiones="nuevas">Solo nuevas</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-filtro-emisiones="todas">Todas</button>
+            <span id="emisionesFiltroConteo" class="small text-muted ms-auto"></span>
+          </div>
+          <div class="table-responsive emisiones-table-wrap">
+            <table class="table table-sm table-hover align-middle emisiones-review-table">
+              <thead>
+                <tr>
+                  <th scope="col">Importar</th>
+                  <th scope="col">Póliza</th>
+                  <th scope="col">Asegurado</th>
+                  <th scope="col">Teléfono</th>
+                  <th scope="col">Forma de pago</th>
+                  <th scope="col">Pago inicial ($)</th>
+                  <th scope="col">Prima total ($)</th>
+                  <th scope="col">Inicio vigencia</th>
+                  <th scope="col">Estado</th>
+                </tr>
+              </thead>
+              <tbody id="tablaPrevisualizarEmisionesBody">
+                <tr><td colspan="9" class="text-center text-muted">Carga un Excel para revisar las emisiones.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-footer justify-content-between">
+          <span id="emisionesResultadoConfirmacion" class="small text-muted" role="status" aria-live="polite"></span>
+          <div class="d-flex gap-2">
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+            <button type="button" id="btnConfirmarEmisiones" class="btn btn-primary">
+              <i class="bi bi-cloud-arrow-up me-1"></i> Confirmar y subir pólizas
+            </button>
+          </div>
         </div>
       </div>
     </div>

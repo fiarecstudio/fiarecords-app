@@ -7603,3 +7603,49 @@ html.dark-mode #modalCentroWhatsapp .modal-header .btn-close,
     #modalCentroWhatsapp .wa-lightbox-actions .wa-lightbox-download { font-size: 0; }
     #modalCentroWhatsapp .wa-lightbox-actions .wa-lightbox-download i { font-size: 1rem; }
 }
+
+.emisiones-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.75rem;
+}
+
+.emisiones-summary-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    padding: 0.8rem 1rem;
+    border: 1px solid var(--bs-border-color, #dee2e6);
+    border-radius: 0.65rem;
+    background: var(--bs-tertiary-bg, #f8f9fa);
+}
+
+.emisiones-summary-card span { color: var(--bs-secondary-color, #6c757d); font-size: 0.82rem; }
+.emisiones-summary-card strong { font-size: 1.4rem; }
+.emisiones-summary-alert { border-color: #ffc107; }
+.emisiones-summary-ready { border-color: #198754; }
+.emisiones-table-wrap { max-height: 62vh; }
+.emisiones-review-table { min-width: 1150px; }
+.emisiones-review-table th { position: sticky; top: 0; z-index: 1; background: var(--bs-body-bg, #fff); }
+.emisiones-review-table .form-control,
+.emisiones-review-table .form-select { min-width: 115px; }
+.emisiones-review-table .emision-row-incompleta > * { background-color: rgba(255, 193, 7, 0.08); }
+.emisiones-review-table .emision-row-incompleta > *:first-child { border-left: 3px solid #ffc107; }
+
+.cobranza-zero-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    color: #805b00;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.cobranza-zero-filter .form-check-input { margin: 0; }
+.cobranza-zero-badge { display: inline-block; margin-top: 0.25rem; }
+
+@media (max-width: 767.98px) {
+    .emisiones-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
