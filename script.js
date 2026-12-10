@@ -9591,6 +9591,8 @@ Fecha de firma: {{FECHA}}`;
             'poliza-prima': datos.primaTotal || '',
             'poliza-moneda': datos.moneda || 'MXN',
             'poliza-prima-neta': datos.primaNeta || '',
+            'poliza-primer-pago': datos.primerPago ?? '',
+            'poliza-proximo-pago': datos.proximoPago ? formatDateForInput(datos.proximoPago) : '',
             'poliza-otros-servicios': datos.otrosServiciosContratados || '',
             'gastosExpedicion': datos.gastosExpedicion ?? datos.derechoPoliza ?? '',
             'poliza-vehiculo': datos.vehiculo || '',
@@ -10295,7 +10297,7 @@ Fecha de firma: {{FECHA}}`;
 
     async function abrirModalPoliza(poliza = null, datosIniciales = {}) {
         const editando = Boolean(poliza?._id);
-        const datosPrellenados = editando ? {
+        const datosPrellenadosBase = editando ? {
             ...poliza,
             estado: poliza.estado === 'Por Vencer' ? 'PendienteRenovacion' : (poliza.estado || 'Activa'),
             emisionEnPrimerPago: poliza.emisionEnPrimerPago === true,
@@ -10307,6 +10309,26 @@ Fecha de firma: {{FECHA}}`;
             duracionMeses: poliza.duracionMeses || 12,
             clienteId: poliza.clienteId?._id || poliza.clienteId || null
         } : datosIniciales;
+        const unidadesPrellenadas = Array.isArray(datosPrellenadosBase.unidadesFlotilla)
+            ? datosPrellenadosBase.unidadesFlotilla
+            : [];
+        const unidadIndividualExtraida = !editando && unidadesPrellenadas.length === 1
+            ? unidadesPrellenadas[0]
+            : null;
+        const datosPrellenados = unidadIndividualExtraida ? {
+            ...datosPrellenadosBase,
+            tipoPoliza: 'Individual',
+            unidadesFlotilla: [],
+            vehiculo: datosPrellenadosBase.vehiculo || unidadIndividualExtraida.vehiculo || '',
+            numeroSerie: datosPrellenadosBase.numeroSerie || unidadIndividualExtraida.serie || '',
+            descripcionVehiculo: datosPrellenadosBase.descripcionVehiculo
+                || [unidadIndividualExtraida.vehiculo, unidadIndividualExtraida.modelo].filter(Boolean).join(' '),
+            placas: datosPrellenadosBase.placas || unidadIndividualExtraida.placas || '',
+            motor: datosPrellenadosBase.motor || unidadIndividualExtraida.motor || '',
+            inciso: datosPrellenadosBase.inciso || unidadIndividualExtraida.inciso || '1',
+            primaNeta: Number(datosPrellenadosBase.primaNeta) || Number(unidadIndividualExtraida.primaNeta) || 0,
+            primaTotal: Number(datosPrellenadosBase.primaTotal) || Number(unidadIndividualExtraida.primaTotal) || 0
+        } : datosPrellenadosBase;
         const claveBorradorPoliza = !editando && !window.polizaARenovar
             ? obtenerClaveBorradorPoliza(datosPrellenados.clienteId)
             : null;
@@ -10340,7 +10362,7 @@ Fecha de firma: {{FECHA}}`;
         const clienteId = datosPrellenados.clienteId || null;
         const estadoFormulario = datosPrellenados.estado || 'Activa';
         const tipoPolizaFormulario = datosPrellenados.tipoPoliza === 'Flotilla'
-            || (Array.isArray(datosPrellenados.unidadesFlotilla) && datosPrellenados.unidadesFlotilla.length > 0)
+            || (Array.isArray(datosPrellenados.unidadesFlotilla) && datosPrellenados.unidadesFlotilla.length > 1)
             ? 'Flotilla'
             : 'Individual';
         const cantidadUnidadesFlotilla = Array.isArray(datosPrellenados.unidadesFlotilla)
@@ -10515,6 +10537,10 @@ Fecha de firma: {{FECHA}}`;
                             <label class="form-label" for="poliza-vencimiento">Fecha Vencimiento *</label>
                             <input id="poliza-vencimiento" type="date" class="swal2-input" value="${escapeHTML(datosPrellenados.fechaVencimiento || '')}">
                         </div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label" for="poliza-proximo-pago">Próximo pago (opcional)</label>
+                        <input id="poliza-proximo-pago" type="date" class="swal2-input" value="${escapeHTML(datosPrellenados.proximoPago ? formatDateForInput(datosPrellenados.proximoPago) : '')}">
                     </div>
                     <div class="poliza-financial-fields">
                         <div class="mb-3">
@@ -10827,8 +10853,12 @@ Fecha de firma: {{FECHA}}`;
                 const paquete = document.getElementById('poliza-paquete').value.trim();
                 const tipoSeguro = document.getElementById('poliza-tipo').value;
                 const tipoPoliza = document.getElementById('tipoPoliza').value;
+                const unidadesPoliza = Array.isArray(datosPrellenados.unidadesFlotilla)
+                    ? datosPrellenados.unidadesFlotilla
+                    : [];
                 const fechaInicio = document.getElementById('poliza-inicio').value;
                 const fechaVencimiento = document.getElementById('poliza-vencimiento').value;
+                const proximoPago = document.getElementById('poliza-proximo-pago').value;
                 const estado = document.getElementById('poliza-estado').value;
                 const primaTotal = document.getElementById('poliza-prima').value;
                 const moneda = document.getElementById('poliza-moneda').value;
@@ -10858,6 +10888,10 @@ Fecha de firma: {{FECHA}}`;
                 }
                 if (!Number.isInteger(duracionMeses) || duracionMeses < 1) {
                     Swal.showValidationMessage('La duración debe ser un número entero de meses igual o mayor a 1.');
+                    return;
+                }
+                if (unidadesPoliza.length > 1 && tipoPoliza !== 'Flotilla') {
+                    Swal.showValidationMessage('Las pólizas con más de una unidad deben tener modalidad Flotilla.');
                     return;
                 }
                 if (!Number.isFinite(otrosServiciosContratadosMonto) || otrosServiciosContratadosMonto < 0) {
@@ -10910,6 +10944,7 @@ Fecha de firma: {{FECHA}}`;
                         inicio: parseInputDate(fechaInicio),
                         vencimiento: parseInputDate(fechaVencimiento)
                     },
+                    proximoPago: proximoPago ? parseInputDate(proximoPago) : null,
                     estado,
                     primaTotal: parseFloat(primaTotal),
                     moneda,
@@ -10920,7 +10955,7 @@ Fecha de firma: {{FECHA}}`;
                     iva: iva ? parseFloat(iva) : 0,
                     emisionEnPrimerPago,
                     montoAbono: montoAbono ? parseFloat(montoAbono) : null,
-                    primerPago: primerPago ? parseFloat(primerPago) : null,
+                    primerPago: primerPago === '' ? 0 : parseFloat(primerPago),
                     diasAnticipacionAviso: diasAnticipacionAviso ? parseInt(diasAnticipacionAviso) : 3,
                     diasGracia: diasGracia ? parseInt(diasGracia) : 30,
                     ...(!editando ? { asesorId: asesorIdRenovacion } : {}),
@@ -18249,8 +18284,14 @@ Fecha de firma: {{FECHA}}`;
             const importeExtraido = (campo, respaldo) =>
                 Number(extraidos[campo]) > 0 ? Number(extraidos[campo]) : Number(respaldo) || 0;
             const fechasOriginales = original.fechas || {};
-            const unidadesExtraidas = Array.isArray(extraidos.unidadesFlotilla)
+            const unidadesDetectadas = Array.isArray(extraidos.unidadesFlotilla)
                 ? extraidos.unidadesFlotilla
+                : [];
+            const unidadIndividualExtraida = unidadesDetectadas.length === 1
+                ? unidadesDetectadas[0]
+                : null;
+            const unidadesExtraidas = unidadesDetectadas.length > 1
+                ? unidadesDetectadas
                 : [];
             const primaNetaFlotilla = unidadesExtraidas.reduce(
                 (total, unidad) => total + (Number(unidad.primaNeta) || 0),
@@ -18260,8 +18301,11 @@ Fecha de firma: {{FECHA}}`;
                 (total, unidad) => total + (Number(unidad.primaTotal) || 0),
                 0
             );
-            const flotillaExtraida = extraidos.esFlotilla === true || unidadesExtraidas.length > 0;
-            const tipoPolizaExtraida = unidadesExtraidas.length > 0 || extraidos.esFlotilla === true
+            const flotillaExtraida = unidadesDetectadas.length > 1
+                || (unidadesDetectadas.length === 0 && extraidos.esFlotilla === true);
+            const tipoPolizaExtraida = unidadesDetectadas.length === 1
+                ? 'Individual'
+                : unidadesExtraidas.length > 1 || extraidos.esFlotilla === true
                 ? 'Flotilla'
                 : extraidos.esFlotilla === false
                     ? 'Individual'
@@ -18281,24 +18325,29 @@ Fecha de firma: {{FECHA}}`;
                 paquete: extraidos.paquete || original.paquete || '',
                 tipoPoliza: tipoPolizaExtraida,
                 unidadesFlotilla: unidadesExtraidas,
-                numeroSerie: extraidos.numeroSerie || extraidos.serie || original.numeroSerie || '',
+                numeroSerie: extraidos.numeroSerie || extraidos.serie || unidadIndividualExtraida?.serie || original.numeroSerie || '',
                 descripcionVehiculo: extraidos.descripcionVehiculo
                     || [extraidos.vehiculo, extraidos.modelo].filter(Boolean).join(' ')
+                    || [unidadIndividualExtraida?.vehiculo, unidadIndividualExtraida?.modelo].filter(Boolean).join(' ')
                     || original.descripcionVehiculo || '',
-                vehiculo: extraidos.vehiculo || original.vehiculo || original.descripcionVehiculo || '',
-                placas: extraidos.placas || original.placas || '',
-                motor: extraidos.motor || original.motor || '',
+                vehiculo: extraidos.vehiculo || unidadIndividualExtraida?.vehiculo || original.vehiculo || original.descripcionVehiculo || '',
+                placas: extraidos.placas || unidadIndividualExtraida?.placas || original.placas || '',
+                motor: extraidos.motor || unidadIndividualExtraida?.motor || original.motor || '',
                 tipoPago: extraidos.tipoPago || original.tipoPago || 'anual',
                 conductoPago: extraidos.conductoPago || extraidos.formaPago || original.conductoPago || '',
                 fechaInicio: fechaInput(extraidos.fechaInicio || extraidos.inicioVigencia) || fechaInput(fechasOriginales.inicio),
                 fechaVencimiento: fechaInput(extraidos.fechaVencimiento || extraidos.finVigencia) || fechaInput(fechasOriginales.vencimiento),
                 primaTotal: unidadesExtraidas.length
                     ? primaTotalFlotilla
+                    : unidadIndividualExtraida
+                        ? Number(extraidos.primaTotal) || Number(unidadIndividualExtraida.primaTotal) || 0
                     : flotillaExtraida
                         ? Number(extraidos.primaTotal) || 0
                         : importeExtraido('primaTotal', original.primaTotal),
                 primaNeta: unidadesExtraidas.length
                     ? primaNetaFlotilla
+                    : unidadIndividualExtraida
+                        ? Number(extraidos.primaNeta) || Number(unidadIndividualExtraida.primaNeta) || 0
                     : flotillaExtraida
                         ? Number(extraidos.primaNeta) || 0
                         : importeExtraido('primaNeta', original.primaNeta),
@@ -18309,6 +18358,8 @@ Fecha de firma: {{FECHA}}`;
                     ? Number(extraidos.recargoPagoFraccionado ?? extraidos.recargos) || 0
                     : importeExtraido('recargoPagoFraccionado', extraidos.recargos || original.recargoPagoFraccionado),
                 iva: flotillaExtraida ? Number(extraidos.iva) || 0 : importeExtraido('iva', original.iva),
+                primerPago: Number(extraidos.primerPago) || Number(original.primerPago) || 0,
+                proximoPago: extraidos.proximoPago || original.proximoPago || '',
                 asesorId: original.asesorId?._id || original.asesorId || '',
                 asesorNombre: (original.asesorNombre && original.asesorNombre !== 'General')
                     || original.asesorId?.username
