@@ -5184,6 +5184,57 @@ body.dark-mode .swal2-popup:not(.swal2-toast) {
     color: #f4f4f5 !important;
 }
 
+.comprobante-pago-autofill {
+    margin: 0 0 16px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: var(--input-bg);
+    color: var(--text-color-dark);
+    text-align: left;
+}
+
+.comprobante-pago-autofill__title {
+    margin-bottom: 8px;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.comprobante-pago-autofill input[type="file"] {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    color: var(--text-color-dark);
+    font-size: 0.85rem;
+}
+
+.comprobante-pago-autofill__controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+    font-size: 0.8rem;
+}
+
+.comprobante-pago-autofill__difference {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border: 1px solid #f1c96b;
+    border-radius: 6px;
+    background: #fff3cd;
+    color: #664d03;
+    font-size: 0.85rem;
+}
+
+body.dark-mode .comprobante-pago-autofill__difference,
+[data-bs-theme="dark"] .comprobante-pago-autofill__difference {
+    border-color: #8a6d1d;
+    background: #3d3318;
+    color: #ffe69c;
+}
+
 body.dark-mode .swal2-popup .swal2-input,
 body.dark-mode .swal2-popup .swal2-select,
 body.dark-mode .swal2-popup input,

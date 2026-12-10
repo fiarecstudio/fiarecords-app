@@ -1,9 +1,37 @@
 const Pago = require('../models/Pago');
 const Poliza = require('../models/Poliza');
+const comprobantePagoExtractor = require('../services/comprobantePagoExtractor');
 
 // ==========================================
 // CRUD BÁSICO DE PAGOS
 // ==========================================
+
+const extraerComprobantePago = async (req, res) => {
+    const buffer = req.file?.buffer;
+    try {
+        if (!req.file || !Buffer.isBuffer(buffer)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Selecciona un archivo PDF o imagen para analizar.'
+            });
+        }
+        const datos = await comprobantePagoExtractor.extraerComprobantePago(
+            buffer,
+            req.file.mimetype
+        );
+        return res.json({ success: true, datos });
+    } catch (error) {
+        return res.status(error.statusCode || 500).json({
+            success: false,
+            error: error.statusCode
+                ? error.message
+                : 'No se pudo analizar el comprobante.'
+        });
+    } finally {
+        if (Buffer.isBuffer(buffer)) buffer.fill(0);
+        if (req.file) req.file.buffer = null;
+    }
+};
 
 const obtenerPagos = async (req, res) => {
     try {
@@ -176,6 +204,7 @@ const obtenerPagosPorPoliza = async (req, res) => {
 };
 
 module.exports = {
+    extraerComprobantePago,
     obtenerPagos,
     obtenerPagoPorId,
     crearPago,

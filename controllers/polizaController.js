@@ -8396,11 +8396,27 @@ const resolverCobranzaConPago = async (req, res) => {
         const empresaId = req.user?.empresaId || req.usuario?.empresaId;
         const userId = req.user?._id || req.user?.id || req.usuario?._id || req.usuario?.id;
         const tipoGestor = String(req.body?.gestor || req.body?.tipoGestor || 'asesor').trim();
-        const comentarioSolicitado = req.body?.comentario ?? req.body?.comentarioCobranza;
+        const comentarioSolicitado = req.body?.notas ?? req.body?.comentario ?? req.body?.comentarioCobranza;
+        const referenciaTransaccion = req.body?.referenciaTransaccion ?? req.body?.referenciaPago ?? '';
+        const fechaPagoSolicitada = req.body?.fechaPago;
+        const fechaPagoTexto = String(fechaPagoSolicitada || '');
+        const fechaPagoEsFechaSimple = /^\d{4}-\d{2}-\d{2}$/.test(fechaPagoTexto);
+        const fechaPago = fechaPagoSolicitada
+            ? new Date(fechaPagoEsFechaSimple ? `${fechaPagoTexto}T12:00:00.000Z` : fechaPagoSolicitada)
+            : new Date();
         const montoSolicitado = req.body?.montoPagado ?? req.body?.monto;
         const montoPagoSolicitado = montoSolicitado === undefined ? null : Number(montoSolicitado);
         if (comentarioSolicitado !== undefined && typeof comentarioSolicitado !== 'string') {
             return res.status(400).json({ success: false, error: 'El comentario de cobranza debe ser texto.' });
+        }
+        if (typeof referenciaTransaccion !== 'string' || referenciaTransaccion.length > 250) {
+            return res.status(400).json({ success: false, error: 'La referencia debe ser texto de hasta 250 caracteres.' });
+        }
+        if (fechaPagoSolicitada && (
+            Number.isNaN(fechaPago.getTime())
+            || (fechaPagoEsFechaSimple && fechaPago.toISOString().slice(0, 10) !== fechaPagoTexto)
+        )) {
+            return res.status(400).json({ success: false, error: 'La fecha del pago no es válida.' });
         }
         if (montoSolicitado !== undefined && (!Number.isFinite(montoPagoSolicitado) || montoPagoSolicitado <= 0)) {
             return res.status(400).json({ success: false, error: 'El monto de pago debe ser un número mayor que cero.' });
@@ -8467,8 +8483,10 @@ const resolverCobranzaConPago = async (req, res) => {
 
             poliza.pagos.push({
                 monto: montoCobrado,
-                fechaPago: new Date(),
+                fechaPago,
                 metodoPago: req.body.metodoPago || 'transferencia',
+                referenciaTransaccion,
+                notas: comentarioCobranza,
                 estado: 'pagado',
                 ...(comprobantesGuardados.urls.length ? {
                     comprobantes: comprobantesGuardados.urls,
@@ -8505,27 +8523,10 @@ const resolverCobranzaConPago = async (req, res) => {
 
         const gestorCobranza = tipoGestor === 'asesor' ? poliza.asesorId : userId;
         const montoPagado = montoPagoSolicitado ?? (Number(recibo.montoRecibo) || 0);
-        if (montoPagoSolicitado !== null && !endosoSeleccionado && !endosoLegacySeleccionado) {
-            recibo.montoRecibo = montoPagado;
-            const indiceRecibo = poliza.recibos.findIndex(
-                reciboPoliza => String(reciboPoliza._id) === String(recibo._id)
-            );
-            recibo.montoPagoNeto = calcularPagoNeto(
-                poliza.primaNeta,
-                poliza.recibos.length,
-                Math.max(0, indiceRecibo),
-                {
-                    otrosServiciosContratados: poliza.otrosServiciosContratados,
-                    primaTotal: poliza.primaTotal,
-                    gastosExpedicion: poliza.gastosExpedicion,
-                    montoAbono: poliza.montoAbono,
-                    primerPago: poliza.primerPago,
-                    emisionEnPrimerPago: poliza.emisionEnPrimerPago
-                }
-            );
-        }
-        const fechaSolicitada = req.body?.fechaPago ? new Date(req.body.fechaPago) : null;
-        const fechaPago = fechaSolicitada && !Number.isNaN(fechaSolicitada.getTime()) ? fechaSolicitada : new Date();
+        const montoReciboTotal = Number(recibo.montoRecibo) || 0;
+        const montoPagadoAcumulado = (Number(recibo.montoPagado) || 0) + montoPagado;
+        const reciboLiquidado = endosoSeleccionado || endosoLegacySeleccionado
+            || montoPagadoAcumulado >= montoReciboTotal;
         const metodoPago = req.body?.metodoPago || 'efectivo';
         const comprobantesGuardados = await guardarComprobantesPago(archivosSubidos);
         pathsComprobantes = comprobantesGuardados.paths;
@@ -8537,10 +8538,14 @@ const resolverCobranzaConPago = async (req, res) => {
             recibo.comprobante = recibo.comprobantes[0];
             recibo.reciboUrl = recibo.comprobantes[0];
         }
-        recibo.estadoRecibo = 'pagado';
-        recibo.montoPagado = (Number(recibo.montoPagado) || 0) + montoPagado;
+        recibo.estadoRecibo = reciboLiquidado
+            ? 'pagado'
+            : (String(recibo.estadoRecibo || '').toLowerCase() === 'atrasado' ? 'atrasado' : 'pendiente');
+        recibo.montoPagado = montoPagadoAcumulado;
         recibo.fechaPago = fechaPago;
         recibo.metodoPago = metodoPago;
+        recibo.referenciaTransaccion = referenciaTransaccion;
+        recibo.notas = comentarioCobranza;
         recibo.registradoPor = userId;
         recibo.gestorCobranza = gestorCobranza;
         recibo.comentarioCobranza = comentarioCobranza;
@@ -8556,6 +8561,8 @@ const resolverCobranzaConPago = async (req, res) => {
             monto: montoPagado,
             estado: 'pagado',
             metodoPago,
+            referenciaTransaccion,
+            notas: comentarioCobranza,
             ...(recibo.comprobantes?.length ? {
                 comprobantes: recibo.comprobantes,
                 comprobante: recibo.comprobantes[0],
@@ -8568,7 +8575,10 @@ const resolverCobranzaConPago = async (req, res) => {
             ...(poliza.endosos || [])
         ].filter(item => ['pendiente', 'atrasado'].includes(String(item.estadoRecibo || '').toLowerCase()));
         poliza.saldoRestante = recibosPendientesActualizados.reduce(
-            (total, item) => total + (Number(item.montoRecibo) || 0),
+            (total, item) => total + Math.max(
+                0,
+                (Number(item.montoRecibo) || 0) - (Number(item.montoPagado) || 0)
+            ),
             0
         );
         poliza.estadoPago = poliza.saldoRestante === 0 ? 'pagado_completo' : 'al_corriente';

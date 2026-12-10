@@ -30,6 +30,11 @@ const reciboSchema = new mongoose.Schema({
         trim: true,
         default: ''
     },
+    referenciaTransaccion: {
+        type: String,
+        trim: true,
+        default: ''
+    },
     convenio: {
         type: String,
         trim: true,
@@ -429,6 +434,8 @@ const polizaSchema = new mongoose.Schema({
             default: 'pendiente'
         },
         metodoPago: { type: String },
+        referenciaTransaccion: { type: String, trim: true, default: '' },
+        notas: { type: String, trim: true, default: '' },
         reciboUrl: { type: String },
         comprobante: { type: String },
         comprobantes: { type: [{ type: String, trim: true }], default: [] }

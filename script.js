@@ -8691,6 +8691,7 @@ Fecha de firma: {{FECHA}}`;
                 <td class="text-danger fw-bold">${formatCurrency((item.total || 0) - (item.montoPagado || 0))}</td>
                 <td>
                     <button class="btn btn-sm btn-success me-2" onclick="app.registrarPago('${item.polizaId}')">Cobrar</button>
+                    <button class="btn btn-sm btn-outline-success me-2" onclick="app.abrirModalPagoUnificado('${escapeHTML(item.polizaId)}', ${item.poliza?.recibos?.length ? Number(item.reciboIndex) : 'null'}, '', { monto: ${JSON.stringify(Number(item.monto) || 0)} })" title="Registrar el pago del recibo y autocompletar desde un comprobante">Pago de póliza</button>
                     <button class="btn btn-sm btn-outline-primary" onclick="app.abrirModalPagos(${JSON.stringify(item.poliza).replace(/"/g, '&quot;')})"><i class="bi bi-clock-history"></i> Ver Recibos</button>
                 </td>
             </tr>`).join('');
@@ -8835,13 +8836,19 @@ Fecha de firma: {{FECHA}}`;
                 const recibos = obtenerRecibosParaVistaPagos(poliza);
                 const total = Number(poliza.primaTotal || 0);
                 const montoPagado = recibos
-                    .filter(recibo => String(recibo?.estadoRecibo || recibo?.estado || '').toLowerCase() === 'pagado')
-                    .reduce((sum, recibo) => sum + obtenerMontoRecibo(recibo, poliza), 0);
+                    .reduce((sum, recibo) => {
+                        const montoRegistrado = Number(recibo?.montoPagado) || 0;
+                        if (montoRegistrado > 0) return sum + montoRegistrado;
+                        return String(recibo?.estadoRecibo || recibo?.estado || '').toLowerCase() === 'pagado'
+                            ? sum + obtenerMontoRecibo(recibo, poliza)
+                            : sum;
+                    }, 0);
 
                 recibos.forEach((recibo, index) => {
                     const estado = String(recibo?.estadoRecibo || recibo?.estado || '').toLowerCase();
                     if (estado !== 'pendiente') return;
                     const montoRecibo = obtenerMontoRecibo(recibo, poliza);
+                    const montoPendienteRecibo = Math.max(0, montoRecibo - (Number(recibo.montoPagado) || 0));
                     pendientes.push({
                         _id: poliza._id,
                         cliente: poliza.cliente || 'Cliente sin nombre',
@@ -8849,7 +8856,7 @@ Fecha de firma: {{FECHA}}`;
                         total: total || montoRecibo,
                         montoPagado: montoPagado,
                         fecha: recibo.fechaVencimientoRecibo || poliza.fechas?.inicio || new Date(),
-                        monto: montoRecibo,
+                        monto: montoPendienteRecibo,
                         moneda: poliza.moneda || 'MXN',
                         advertenciaMonto: renderizarAdvertenciaMontoRecibo(recibo, poliza, poliza.moneda || 'MXN'),
                         metodo: recibo.metodoPago || 'N/A',
@@ -15068,6 +15075,7 @@ Fecha de firma: {{FECHA}}`;
                     const comprobantes = Array.isArray(recibo.comprobantes) ? recibo.comprobantes : [];
                     return Boolean(
                         recibo.fechaPago
+                        || recibo.referenciaTransaccion
                         || recibo.notas
                         || recibo.comentarioCobranza
                         || comprobantes.length
@@ -15102,6 +15110,7 @@ Fecha de firma: {{FECHA}}`;
                             <thead><tr><th>Recibo</th><th>Fecha real de pago</th><th>Notas / comentario</th><th>Comprobantes</th></tr></thead>
                             <tbody>${recibosConHistorialPago.map(({ recibo }) => {
                                 const notas = [
+                                    recibo.referenciaTransaccion ? `<div><strong>Referencia de transacción:</strong> ${escapeHTML(recibo.referenciaTransaccion)}</div>` : '',
                                     recibo.notas ? `<div><strong>Notas:</strong> ${escapeHTML(recibo.notas)}</div>` : '',
                                     recibo.comentarioCobranza ? `<div><strong>Comentario:</strong> ${escapeHTML(recibo.comentarioCobranza)}</div>` : ''
                                 ].filter(Boolean).join('');
@@ -16520,7 +16529,9 @@ Fecha de firma: {{FECHA}}`;
         const recibo = recibosParaPago.find((item, index) =>
             String(item._id) === String(reciboId) || String(index) === String(reciboId)
         );
-        const montoReciboModal = recibo ? obtenerMontoRecibo(recibo, poliza) : null;
+        const montoReciboModal = recibo
+            ? Math.max(0, obtenerMontoRecibo(recibo, poliza) - (Number(recibo.montoPagado) || 0))
+            : null;
         const advertenciaMontoModal = recibo
             ? renderizarAdvertenciaMontoRecibo(recibo, poliza, poliza?.moneda || 'MXN')
             : '';
@@ -16534,6 +16545,7 @@ Fecha de firma: {{FECHA}}`;
             : '';
 
         const archivosSeleccionados = [];
+        let valoresInicialesAutocompletado = null;
         let correoPagoParaRevisar = null;
         const { value: resultado } = await Swal.fire({
             title: recibo?.numeroRecibo
@@ -16546,12 +16558,27 @@ Fecha de firma: {{FECHA}}`;
                     ${datosReferenciaPagoModal ? `<div class="alert alert-light py-2 small" id="datos-referencia-pago-modal">${datosReferenciaPagoModal}</div>` : ''}
                     <label for="pago-monto-unificado" style="display: block; font-weight: bold; margin-bottom: 5px;">Monto a registrar</label>
                     <input id="pago-monto-unificado" type="number" min="0.01" step="0.01" value="${escapeHTML(montoInicial)}" style="width: 100%; box-sizing: border-box; margin-bottom: 15px;">
+                    <div class="comprobante-pago-autofill">
+                        <div class="comprobante-pago-autofill__title">Opcional: Sube o pega (Ctrl+V) el PDF o captura del pago para autocompletar</div>
+                        <input type="file" id="pago-comprobante-autofill" accept=".pdf,image/jpeg,image/png,image/webp,application/pdf" aria-label="Subir comprobante de pago">
+                        <div class="comprobante-pago-autofill__controls">
+                            <span id="pago-comprobante-autofill-status" aria-live="polite"></span>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" id="pago-comprobante-autofill-clear">Limpiar datos cargados</button>
+                        </div>
+                        <div id="pago-comprobante-autofill-difference" class="comprobante-pago-autofill__difference" hidden></div>
+                    </div>
+                    <label for="pago-fecha-unificado" style="display: block; font-weight: bold; margin-bottom: 5px;">Fecha del pago</label>
+                    <input id="pago-fecha-unificado" type="date" value="${new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)}" style="width: 100%; box-sizing: border-box; margin-bottom: 15px;">
+                    <label for="pago-referencia-unificado" style="display: block; font-weight: bold; margin-bottom: 5px;">Referencia / folio de pago</label>
+                    <input id="pago-referencia-unificado" type="text" maxlength="250" style="width: 100%; box-sizing: border-box; margin-bottom: 15px;">
                     <label for="pago-metodo-unificado" style="display: block; font-weight: bold; margin-bottom: 5px;">Método de Pago</label>
                     <select id="pago-metodo-unificado" class="swal2-input" style="width: 100%; box-sizing: border-box; margin-bottom: 15px;">
                         <option value="transferencia">Transferencia</option>
                         <option value="efectivo">Efectivo</option>
                         <option value="tarjeta">Tarjeta</option>
                         <option value="cheque">Cheque</option>
+                        <option value="domiciliacion">Domiciliación</option>
+                        <option value="deposito">Depósito</option>
                     </select>
                     <label for="pago-gestor-unificado" style="display: block; font-weight: bold; margin-bottom: 5px;">Gestor</label>
                     <select id="pago-gestor-unificado" class="swal2-input" style="width: 100%; box-sizing: border-box; margin-bottom: 15px;">
@@ -16593,6 +16620,114 @@ Fecha de firma: {{FECHA}}`;
             cancelButtonText: 'Cancelar',
             confirmButtonColor: '#28a745',
             didOpen: popup => {
+                const inputAutoFill = popup.querySelector('#pago-comprobante-autofill');
+                const statusAutoFill = popup.querySelector('#pago-comprobante-autofill-status');
+                const alertaDiferencia = popup.querySelector('#pago-comprobante-autofill-difference');
+                const camposAutoFill = {
+                    monto: popup.querySelector('#pago-monto-unificado'),
+                    fecha: popup.querySelector('#pago-fecha-unificado'),
+                    referencia: popup.querySelector('#pago-referencia-unificado'),
+                    metodo: popup.querySelector('#pago-metodo-unificado'),
+                    notas: popup.querySelector('#pago-comentario-unificado')
+                };
+                const limpiarAutoFill = () => {
+                    if (valoresInicialesAutocompletado) {
+                        camposAutoFill.monto.value = valoresInicialesAutocompletado.monto;
+                        camposAutoFill.fecha.value = valoresInicialesAutocompletado.fecha;
+                        camposAutoFill.referencia.value = valoresInicialesAutocompletado.referencia;
+                        camposAutoFill.metodo.value = valoresInicialesAutocompletado.metodo;
+                        camposAutoFill.notas.value = valoresInicialesAutocompletado.notas;
+                    }
+                    valoresInicialesAutocompletado = null;
+                    if (alertaDiferencia) {
+                        alertaDiferencia.hidden = true;
+                        alertaDiferencia.textContent = '';
+                    }
+                    if (statusAutoFill) statusAutoFill.textContent = '';
+                };
+                const analizarComprobante = async archivo => {
+                    const tiposPermitidos = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
+                    if (!tiposPermitidos.includes(archivo.type)) {
+                        showToast('El comprobante debe ser PDF, JPG, PNG o WEBP.', 'warning');
+                        return;
+                    }
+                    if (archivo.size > 10 * 1024 * 1024) {
+                        showToast('El comprobante no debe exceder 10 MB.', 'warning');
+                        return;
+                    }
+                    if (!valoresInicialesAutocompletado) {
+                        valoresInicialesAutocompletado = {
+                            monto: camposAutoFill.monto.value,
+                            fecha: camposAutoFill.fecha.value,
+                            referencia: camposAutoFill.referencia.value,
+                            metodo: camposAutoFill.metodo.value,
+                            notas: camposAutoFill.notas.value
+                        };
+                    }
+                    if (statusAutoFill) {
+                        statusAutoFill.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>Gemini está leyendo el comprobante…';
+                    }
+                    const botonConfirmar = popup.querySelector('.swal2-confirm');
+                    if (botonConfirmar) botonConfirmar.disabled = true;
+                    try {
+                        const formData = new FormData();
+                        formData.append('comprobante', archivo, archivo.name || 'comprobante');
+                        const respuesta = await fetchAPI('/api/pagos/extraer-comprobante', {
+                            method: 'POST',
+                            body: formData,
+                            isFormData: true,
+                            skipOfflineQueue: true,
+                            silent: true
+                        });
+                        if (!respuesta?.success || !respuesta.datos) {
+                            throw new Error(respuesta?.error || 'No se pudieron extraer los datos del comprobante.');
+                        }
+                        const datos = respuesta.datos;
+                        if (Number(datos.monto) > 0) camposAutoFill.monto.value = Number(datos.monto).toFixed(2);
+                        if (/^\d{4}-\d{2}-\d{2}$/.test(datos.fechaPago || '')) camposAutoFill.fecha.value = datos.fechaPago;
+                        if (datos.referencia) camposAutoFill.referencia.value = datos.referencia;
+                        if (datos.metodoPago && Array.from(camposAutoFill.metodo.options).some(option => option.value === datos.metodoPago)) {
+                            camposAutoFill.metodo.value = datos.metodoPago;
+                        }
+                        if (datos.notasSugeridas) camposAutoFill.notas.value = datos.notasSugeridas;
+                        if (alertaDiferencia) {
+                            const extraido = Number(datos.monto);
+                            const esperado = Number(opciones.monto ?? montoReciboModal);
+                            const diferencia = Math.round((extraido - esperado) * 100) / 100;
+                            if (extraido > 0 && Number.isFinite(esperado) && esperado > 0 && diferencia !== 0) {
+                                const tipo = diferencia < 0 ? 'por debajo' : 'por encima';
+                                alertaDiferencia.textContent = `El comprobante está ${formatCurrency(Math.abs(diferencia), poliza?.moneda || 'MXN')} ${tipo} del recibo esperado. Puedes registrar un pago parcial.`;
+                                alertaDiferencia.hidden = false;
+                            } else {
+                                alertaDiferencia.hidden = true;
+                                alertaDiferencia.textContent = '';
+                            }
+                        }
+                        if (statusAutoFill) statusAutoFill.textContent = 'Datos extraídos; revísalos antes de registrar el pago.';
+                    } catch (error) {
+                        if (statusAutoFill) statusAutoFill.textContent = '';
+                        showToast(error.message || 'No se pudo analizar el comprobante.', 'error');
+                    } finally {
+                        if (botonConfirmar) botonConfirmar.disabled = false;
+                    }
+                };
+                inputAutoFill?.addEventListener('change', () => {
+                    const archivo = inputAutoFill.files?.[0];
+                    inputAutoFill.value = '';
+                    if (archivo) analizarComprobante(archivo);
+                });
+                popup.querySelector('#pago-comprobante-autofill-clear')?.addEventListener('click', limpiarAutoFill);
+                popup.addEventListener('paste', event => {
+                    const items = Array.from(event.clipboardData?.items || []);
+                    const itemImagen = items.find(item =>
+                        item.kind === 'file' && ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].includes(item.type)
+                    );
+                    if (!itemImagen) return;
+                    const archivo = itemImagen.getAsFile();
+                    if (!archivo) return;
+                    event.preventDefault();
+                    analizarComprobante(archivo);
+                });
                 popup.addEventListener('click', event => {
                     if (!event.target.closest('[data-copiar-referencia-modal]')) return;
                     copiarAlPortapapeles(recibo?.referenciaPago, 'Referencia de pago copiada.');
@@ -16680,6 +16815,8 @@ Fecha de firma: {{FECHA}}`;
                 const metodoPago = popup.querySelector('#pago-metodo-unificado')?.value;
                 const gestor = popup.querySelector('#pago-gestor-unificado')?.value;
                 const montoFinal = Number(popup.querySelector('#pago-monto-unificado')?.value);
+                const fechaPago = popup.querySelector('#pago-fecha-unificado')?.value || '';
+                const referenciaPago = popup.querySelector('#pago-referencia-unificado')?.value.trim() || '';
                 const correoDestino = popup.querySelector('#correoDestino')?.value.trim() || '';
                 const comentario = popup.querySelector('#pago-comentario-unificado')?.value.trim() || '';
                 const enviarCorreo = popup.querySelector('#enviarCorreo')?.checked === true;
@@ -16692,6 +16829,10 @@ Fecha de firma: {{FECHA}}`;
                 }
                 if (!Number.isFinite(montoFinal) || montoFinal <= 0) {
                     Swal.showValidationMessage('Ingresa un monto de pago válido mayor que cero.');
+                    return false;
+                }
+                if (!fechaPago || Number.isNaN(new Date(`${fechaPago}T00:00:00`).getTime())) {
+                    Swal.showValidationMessage('Ingresa una fecha de pago válida.');
                     return false;
                 }
                 if (enviarCorreo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correoDestino)) {
@@ -16721,7 +16862,10 @@ Fecha de firma: {{FECHA}}`;
                     metodoPago,
                     gestor,
                     tipoGestor: gestor,
+                    fechaPago,
+                    referenciaTransaccion: referenciaPago,
                     comentario,
+                    notas: comentario,
                     comentarioCobranza: comentario,
                     montoPagado: montoFinal
                 };
