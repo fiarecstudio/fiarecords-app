@@ -257,7 +257,7 @@ async function migrarLidWhatsApp(lidValue, pnValue, miConexionId, socketWA) {
     }
 }
 
-async function obtenerFotoPerfilWhatsApp(telefono, jid, socketWA) {
+async function obtenerFotoPerfilWhatsApp(telefono, jid, socketWA, forzarActualizacion = false) {
     const pendiente = fotosEnCurso.get(telefono);
     if (pendiente) return pendiente;
     const tarea = (async () => {
@@ -265,23 +265,42 @@ async function obtenerFotoPerfilWhatsApp(telefono, jid, socketWA) {
         const actualizada = existente?.fotoActualizadaEn
             ? new Date(existente.fotoActualizadaEn).getTime()
             : 0;
-        if (actualizada && Date.now() - actualizada < FOTO_CACHE_MS) return existente.fotoUrl || '';
+        if (!forzarActualizacion && actualizada && Date.now() - actualizada < FOTO_CACHE_MS) return existente.fotoUrl || '';
         const jidContacto = jid || existente?.jid;
         if (!jidContacto || typeof socketWA?.profilePictureUrl !== 'function') {
-            return existente?.fotoUrl || '';
+            return '';
         }
 
         let fotoUrl = '';
         try {
-            fotoUrl = await socketWA.profilePictureUrl(jidContacto, 'image') || '';
-        } catch {
+            const resultado = await socketWA.profilePictureUrl(jidContacto, 'image');
+            if (typeof resultado === 'string' && resultado) {
+                const url = new URL(resultado);
+                if (url.protocol === 'https:') fotoUrl = url.href;
+            }
+        } catch (error) {
+            const codigo = String(error?.output?.payload?.error || error?.message || '').toLowerCase();
+            if (!codigo.includes('item-not-found') && !codigo.includes('not-authorized')) {
+                console.warn('[WhatsApp] No se pudo obtener la foto de perfil:', error.message);
+            }
             fotoUrl = '';
         }
-        await WhatsappContacto.updateOne(
-            { telefono },
-            { $set: { jid: jidContacto, fotoUrl, fotoActualizadaEn: new Date() } },
-            { upsert: true }
-        );
+        if (fotoUrl) {
+            await WhatsappContacto.updateOne(
+                { telefono },
+                { $set: { jid: jidContacto, fotoUrl, fotoActualizadaEn: new Date() } },
+                { upsert: true }
+            );
+        } else {
+            await WhatsappContacto.updateOne(
+                { telefono },
+                {
+                    $set: { jid: jidContacto, fotoActualizadaEn: new Date() },
+                    $unset: { fotoUrl: 1 }
+                },
+                { upsert: true }
+            );
+        }
         return fotoUrl;
     })();
     fotosEnCurso.set(telefono, tarea);
@@ -290,6 +309,13 @@ async function obtenerFotoPerfilWhatsApp(telefono, jid, socketWA) {
     } finally {
         if (fotosEnCurso.get(telefono) === tarea) fotosEnCurso.delete(telefono);
     }
+}
+
+async function obtenerFotoPerfil(telefono) {
+    const numero = normalizarTelefono(telefono);
+    const contacto = await WhatsappContacto.findOne({ telefono: numero }).select('jid').lean();
+    if (!contacto?.jid) return '';
+    return obtenerFotoPerfilWhatsApp(numero, contacto.jid, socket, true);
 }
 
 function normalizarJidWA(value) {
@@ -2113,5 +2139,6 @@ module.exports = {
     enviarLoteRecordatorios,
     normalizarTelefono,
     solicitarHistorialPrevioChat,
-    obtenerEstado
+    obtenerEstado,
+    obtenerFotoPerfil
 };

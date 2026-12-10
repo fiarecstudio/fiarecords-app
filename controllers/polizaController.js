@@ -8,12 +8,11 @@ const Cliente = require('../models/Cliente');
 const Empresa = require('../models/Empresa');
 const Configuracion = require('../models/Configuracion');
 const PlantillaCorreo = require('../models/PlantillaCorreo');
-const pdfParseModule = require('pdf-parse');
-const PDFParse = pdfParseModule.PDFParse || (pdfParseModule.default && pdfParseModule.default.PDFParse) || pdfParseModule.default || pdfParseModule;
 const ExcelJS = require('exceljs');
 const XLSX = require('xlsx');
 const PDFDocument = require('pdfkit');
 const financialCalculator = require('../services/financialCalculator');
+const pdfPolizaExtractor = require('../services/pdfPolizaExtractor');
 const notificationService = require('../services/notificationService');
 const { saveSentCopy } = require('./bandejaEntradaController');
 const cryptoHelper = require('../utils/cryptoHelper');
@@ -534,18 +533,126 @@ function crearRegexIdentificadorVehiculo(normalizado) {
 }
 
 function obtenerCoincidenciasIdentificadoresVehiculo(poliza, serie, placas) {
+    const unidadesActivas = (poliza.unidadesFlotilla || [])
+        .filter(unidad => unidad.estado === 'activa');
     const seriesExistentes = [
         poliza.numeroSerie,
-        ...(poliza.unidadesFlotilla || []).map(unidad => unidad.serie)
+        ...unidadesActivas.map(unidad => unidad.serie)
     ].map(normalizarIdentificadorVehiculo).filter(Boolean);
     const placasExistentes = [
         poliza.placas,
-        ...(poliza.unidadesFlotilla || []).map(unidad => unidad.placas)
+        ...unidadesActivas.map(unidad => unidad.placas)
     ].map(normalizarIdentificadorVehiculo).filter(Boolean);
     const coincidencias = [];
     if (serie && seriesExistentes.includes(serie)) coincidencias.push('Serie (VIN)');
     if (placas && placasExistentes.includes(placas)) coincidencias.push('Placas');
     return coincidencias;
+}
+
+function normalizarUnidadFlotilla(entrada, indice = 0) {
+    const fila = indice + 1;
+    if (!entrada || typeof entrada !== 'object' || Array.isArray(entrada)) {
+        throw new Error(`La unidad de la fila ${fila} no es válida.`);
+    }
+    const inciso = typeof entrada.inciso === 'string' ? entrada.inciso.trim() : '';
+    const vehiculo = typeof entrada.vehiculo === 'string' ? entrada.vehiculo.trim() : '';
+    const serie = entrada.serie ?? '';
+    const motor = entrada.motor ?? '';
+    const placas = entrada.placas ?? '';
+    const primaNeta = entrada.primaNeta === '' || entrada.primaNeta == null
+        ? 0
+        : Number(entrada.primaNeta);
+    const primaTotal = entrada.primaTotal === '' || entrada.primaTotal == null
+        ? 0
+        : Number(entrada.primaTotal);
+    if (!inciso || !vehiculo) {
+        throw new Error(`La fila ${fila} requiere inciso y vehículo.`);
+    }
+    if ([serie, motor, placas].some(valor => typeof valor !== 'string')) {
+        throw new Error(`Serie, motor y placas deben ser texto (fila ${fila}).`);
+    }
+    if (inciso.length > 50 || vehiculo.length > 200
+        || serie.length > 100 || motor.length > 100 || placas.length > 30) {
+        throw new Error(`Uno o más campos exceden su longitud permitida (fila ${fila}).`);
+    }
+    if (!Number.isFinite(primaNeta) || primaNeta < 0
+        || !Number.isFinite(primaTotal) || primaTotal < 0
+        || primaNeta > primaTotal) {
+        throw new Error(`Las primas de la fila ${fila} no son válidas.`);
+    }
+    return {
+        inciso,
+        vehiculo,
+        serie: serie.trim(),
+        motor: motor.trim(),
+        placas: placas.trim(),
+        primaNeta: financialCalculator.roundMoney(primaNeta),
+        primaTotal: financialCalculator.roundMoney(primaTotal),
+        estado: 'activa',
+        fechaAlta: new Date(),
+        fechaBaja: null
+    };
+}
+
+function recalcularPrimaGlobalFlotilla(poliza) {
+    let primaNetaCentavos = 0;
+    let primaTotalCentavos = 0;
+    for (const unidad of poliza.unidadesFlotilla || []) {
+        if (unidad.estado !== 'activa') continue;
+        primaNetaCentavos += Math.round((Number(unidad.primaNeta) || 0) * 100);
+        primaTotalCentavos += Math.round((Number(unidad.primaTotal) || 0) * 100);
+    }
+    const primaNeta = primaNetaCentavos / 100;
+    const primaTotal = (primaTotalCentavos / 100)
+        + financialCalculator.roundMoney(poliza.gastosExpedicion || 0);
+    const recibosBase = poliza.recibos || [];
+    const montoBloqueado = recibosBase.reduce((total, recibo) => {
+        const estado = String(recibo.estadoRecibo || recibo.estado || '').toLowerCase();
+        return ['pendiente', 'atrasado'].includes(estado)
+            ? total
+            : total + (Number(recibo.montoRecibo) || 0);
+    }, 0);
+    if (montoBloqueado - primaTotal > 0.01) {
+        const error = new Error(
+            'La nueva prima global es menor que el importe de recibos no modificables; revisa pagos y cancelaciones antes de aplicar el ajuste.'
+        );
+        error.statusCode = 409;
+        throw error;
+    }
+
+    poliza.primaNeta = financialCalculator.roundMoney(primaNeta);
+    poliza.primaTotal = financialCalculator.roundMoney(primaTotal);
+    poliza.recibos = regenerarRecibosPendientes({
+        recibosActuales: recibosBase,
+        primaTotal: poliza.primaTotal,
+        fechaInicio: poliza.fechas?.inicio,
+        tipoPago: poliza.tipoPago,
+        duracionMeses: poliza.duracionMeses || 12,
+        primerPago: poliza.primerPago,
+        montoAbono: poliza.montoAbono,
+        primaNeta: poliza.primaNeta,
+        otrosServiciosContratados: poliza.otrosServiciosContratados || 0,
+        gastosExpedicion: poliza.gastosExpedicion || 0,
+        emisionEnPrimerPago: poliza.emisionEnPrimerPago === true
+    });
+
+    const pendientes = [...poliza.recibos, ...(poliza.endosos || [])].filter(recibo =>
+        ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || '').toLowerCase())
+    );
+    const hayPagos = [...poliza.recibos, ...(poliza.endosos || [])].some(recibo =>
+        String(recibo.estadoRecibo || '').toLowerCase() === 'pagado'
+    );
+    poliza.saldoRestante = financialCalculator.roundMoney(pendientes.reduce(
+        (total, recibo) => total + (Number(recibo.montoRecibo) || 0),
+        0
+    ));
+    poliza.estadoPago = pendientes.length === 0
+        ? 'pagado_completo'
+        : hayPagos ? 'al_corriente' : 'pendiente';
+    poliza.proximoPago = pendientes
+        .map(recibo => recibo.fechaVencimientoRecibo)
+        .filter(Boolean)
+        .sort((a, b) => new Date(a) - new Date(b))[0] || null;
 }
 
 function reestructurarRecibosPorPrimerMonto(recibos, primaTotal, montoPrimerRecibo) {
@@ -919,6 +1026,24 @@ const crearPoliza = async (req, res) => {
         if (tipoPoliza !== undefined && !['Individual', 'Flotilla'].includes(tipoPoliza)) {
             return res.status(400).json({ error: 'El tipo de póliza no es válido.' });
         }
+        const unidadesFlotillaEntrada = Array.isArray(req.body.unidadesFlotilla)
+            ? req.body.unidadesFlotilla
+            : [];
+        if (unidadesFlotillaEntrada.length > 500) {
+            return res.status(413).json({ error: 'La póliza no puede exceder 500 unidades de flotilla.' });
+        }
+        if (unidadesFlotillaEntrada.length > 0 && tipoPoliza !== 'Flotilla') {
+            return res.status(400).json({ error: 'Las unidades extraídas requieren modalidad de póliza Flotilla.' });
+        }
+        const unidadesFlotilla = unidadesFlotillaEntrada.map(normalizarUnidadFlotilla);
+        const incisosNuevos = new Set();
+        for (const [indice, unidad] of unidadesFlotilla.entries()) {
+            const incisoClave = unidad.inciso.toLowerCase();
+            if (incisosNuevos.has(incisoClave)) {
+                return res.status(400).json({ error: `El inciso "${unidad.inciso}" está duplicado (fila ${indice + 1}).` });
+            }
+            incisosNuevos.add(incisoClave);
+        }
         const otrosServiciosContratados = otrosServiciosSolicitados === undefined
             || otrosServiciosSolicitados === null
             || otrosServiciosSolicitados === ''
@@ -1145,6 +1270,7 @@ const crearPoliza = async (req, res) => {
             duracionMeses,
             tipoSeguro,
             tipoPoliza: tipoPoliza || 'Individual',
+            unidadesFlotilla,
             aseguradora,
             fechas: fechasNormalizadas,
             primaTotal,
@@ -2012,7 +2138,6 @@ const importarPolizasExcel = async (req, res) => {
                         });
                         try {
                             await usuarioSocio.save();
-                            console.log(`[IMPORT] Nuevo asesor creado automáticamente: ${socioExcel}`);
                         } catch (error) {
                             if (error.code !== 11000) throw error;
                             usuarioSocio = await Usuario.findOne(filtroSocio).select('_id username nombre');
@@ -3665,15 +3790,6 @@ const obtenerMetricasSeguros = async (req, res) => {
             }
         });
 
-        console.log('[obtenerMetricasSeguros] Auditoría Pólizas por Periodo', {
-            anio: anioGrafica,
-            meses: labels.map((mes, indice) => ({
-                mes,
-                cantidad: polizasAuditoriaPorMes[indice].length,
-                polizas: polizasAuditoriaPorMes[indice]
-            }))
-        });
-
         const graficas = { labels, cobrado, pendiente, polizasMes, polizasPorPeriodoAsesor };
 
         res.json({
@@ -4460,7 +4576,6 @@ const enviarRecordatorioCorreo = async (req, res) => {
         // Calcular destinatario automáticamente si está vacío (para Cobranza Diaria)
         let destinatarioFinal = destinatario;
         if (!destinatario || destinatario.trim() === '') {
-            console.log('[enviarRecordatorioCorreo] Destinatario vacío, calculando desde póliza...');
             
             // PRIORIDAD: Usar correo del modelo Cliente si existe clienteId
             if (poliza.clienteId) {
@@ -4468,24 +4583,20 @@ const enviarRecordatorioCorreo = async (req, res) => {
                 const cliente = await Cliente.findById(poliza.clienteId).lean();
                 if (cliente && cliente.email) {
                     destinatarioFinal = cliente.email;
-                    console.log('[enviarRecordatorioCorreo] Email desde modelo Cliente:', destinatarioFinal);
                 }
             }
             
             // Fallback a campos legacy de póliza
             if (!destinatarioFinal) {
                 destinatarioFinal = poliza.clienteEmail || '';
-                console.log('[enviarRecordatorioCorreo] Email desde póliza.clienteEmail:', destinatarioFinal);
             }
             
             // Fallback final a email de prueba
             if (!destinatarioFinal) {
                 destinatarioFinal = 'correoprueba@ejemplo.com';
-                console.log('[enviarRecordatorioCorreo] Usando email de prueba:', destinatarioFinal);
             }
         }
         
-        console.log('[enviarRecordatorioCorreo] Destinatario final:', destinatarioFinal);
         
         // Calcular monto a pagar según la lógica existente
         let montoPago = 0;
@@ -6283,40 +6394,27 @@ const renovarPoliza = async (req, res) => {
     let yaRenovadaAnterior = null;
     let nuevaPolizaGuardada = false;
     try {
-        console.log('[RENOVAR] Iniciando proceso de renovación...');
-        console.log('[RENOVAR] Campos recibidos:', Object.keys(req.body || {}));
-        console.log('[RENOVAR] Archivo recibido:', req.file);
-
         const { id } = req.params;
         const empresaId = req.user.empresaId;
         const asesorId = req.user._id || req.user.id;
         const userRole = req.user.role;
 
-        console.log('[RENOVAR] ID de póliza:', id);
-        console.log('[RENOVAR] Empresa ID:', empresaId);
-        console.log('[RENOVAR] Asesor ID:', asesorId);
-        console.log('[RENOVAR] Rol de usuario:', userRole);
-
         // Validar que la empresa tenga el módulo de seguros activado
         const Empresa = require('../models/Empresa');
         const empresa = await Empresa.findById(empresaId);
         if (!empresa) {
-            console.log('[RENOVAR] Error: Empresa no encontrada');
             return res.status(404).json({ error: 'Empresa no encontrada' });
         }
 
         if (!empresa.moduloSeguros) {
-            console.log('[RENOVAR] Error: Módulo de seguros no activado');
             return res.status(403).json({ error: 'El módulo de seguros no está activado para esta empresa' });
         }
 
-        console.log('[RENOVAR] Buscando póliza antigua...');
         // Buscar póliza antigua
         const polizaAntigua = await Poliza.findOne({ _id: id, empresaId, deletedAt: null })
             .select('+datosTarjeta');
 
         if (!polizaAntigua) {
-            console.log('[RENOVAR] Error: Póliza no encontrada');
             return res.status(404).json({ error: 'Póliza no encontrada' });
         }
         const cargoAutomatico = validarCamposCargoAutomatico(req.body);
@@ -6327,11 +6425,8 @@ const renovarPoliza = async (req, res) => {
             ? await Usuario.findOne({ _id: polizaAntigua.asesorId, empresaId }).select('username nombre email').lean()
             : null;
 
-        console.log('[RENOVAR] Póliza antigua encontrada:', polizaAntigua.numeroPoliza);
-
         // RBAC: Verificar que el asesor tenga acceso a la póliza (si no es admin)
         if (userRole !== 'admin' && polizaAntigua.asesorId.toString() !== asesorId.toString()) {
-            console.log('[RENOVAR] Error: Sin permisos para renovar esta póliza');
             return res.status(403).json({ error: 'No tienes permiso para renovar esta póliza' });
         }
 
@@ -6353,123 +6448,48 @@ const renovarPoliza = async (req, res) => {
         let datosNuevaPoliza = {};
 
         if (req.file) {
-            // ESCENARIO A: Procesamiento de PDF
-            console.log('[RENOVAR] Procesando PDF de renovación...');
-
-            let pdfData;
-            try {
-                const parser = new PDFParse({ data: req.file.buffer });
-                pdfData = await parser.getText();
-                await parser.destroy();
-                console.log('[RENOVAR] PDF parseado exitosamente');
-            } catch (pdfError) {
-                console.error('[RENOVAR] Error al procesar PDF:', pdfError);
-                throw Object.assign(new Error('No se pudo procesar el PDF'), {
-                    statusCode: 400,
-                    details: pdfError.message
-                });
-            }
-
-            const textoCompleto = normalizeText(pdfData.text);
-            const lineas = textoCompleto.split('\n').map(l => l.trim()).filter(l => l.length > 0);
-
-            // Datos extraídos del PDF
-            const datosExtraidos = {
-                numeroPoliza: '',
-                cliente: '',
-                aseguradora: 'CHUBB',
-                inciso: '',
-                tipoSeguro: 'Vehicular',
-                paquete: '',
-                fechaInicio: '',
-                fechaVencimiento: '',
-                primaTotal: 0
-            };
-
-            // Extraer fechas
-            const regexFechas = /\b(\d{1,2}\/[A-Za-z]{3}\/\d{4}|\d{1,2}\/\d{1,2}\/\d{4})\b/ig;
-            const todasLasFechas = [...textoCompleto.matchAll(regexFechas)].map(m => m[1]);
-            const fechasVigencia = todasLasFechas.filter(f => parseInt(f.split('/')[2]) >= 2020);
-
-            if (fechasVigencia.length >= 2) {
-                datosExtraidos.fechaInicio = fechasVigencia[0];
-                datosExtraidos.fechaVencimiento = fechasVigencia[1];
-            }
-
-            // Extraer número de póliza
-            const polizaMatch = textoCompleto.match(/\b(AN[\s\-]*\d{8})\b/i);
-            if (polizaMatch) datosExtraidos.numeroPoliza = polizaMatch[1].replace(/\s+/g, '');
-
-            // Extraer datos de las líneas
-            for (let i = 0; i < lineas.length; i++) {
-                const linea = lineas[i];
-                const lineaUpper = linea.toUpperCase();
-
-                if (datosExtraidos.numeroPoliza && lineaUpper.replace(/\s+/g, '') === datosExtraidos.numeroPoliza.replace(/\s+/g, '')) {
-                    if (lineas[i + 1] && lineas[i + 1].match(/^\d{1,2}$/)) datosExtraidos.inciso = lineas[i + 1];
-                }
-
-                const paqueteMatch = lineaUpper.match(/\b(AMPLIA|LIMITADA|INTEGRAL|BASICA|PREMIER|ESENCIAL)\b/);
-                if (paqueteMatch && !datosExtraidos.paquete) {
-                    datosExtraidos.paquete = paqueteMatch[1];
-                    if (lineas[i + 1]) datosExtraidos.cliente = lineas[i + 1];
-                }
-
-                if (lineaUpper === 'CARÁTULA' || lineaUpper === 'CARATULA') {
-                    if (i > 0 && lineas[i - 1].match(/[0-9,]+\.[0-9]{2}/)) {
-                        const montoRaw = lineas[i - 1].match(/[0-9,]+\.[0-9]{2}/)[0];
-                        datosExtraidos.primaTotal = parseFloat(montoRaw.replace(/,/g, ''));
-                    }
-                }
-            }
-
-            if (!datosExtraidos.inciso) datosExtraidos.inciso = "1";
-            if (!datosExtraidos.cliente) {
-                const clienteFallback = textoCompleto.match(/Asegurado:\s*([A-Z\s]{10,})/i);
-                if (clienteFallback) datosExtraidos.cliente = clienteFallback[1].trim();
-            }
-
-            console.log('[RENOVAR] Datos extraídos del PDF:', JSON.stringify(datosExtraidos, null, 2));
-
-            // Convertir fechas de DD/MM/YYYY a objetos Date
-            const convertirFecha = (fechaStr) => {
-                if (!fechaStr) return null;
-                const meses = { ene: '01', feb: '02', mar: '03', abr: '04', may: '05', jun: '06', jul: '07', ago: '08', sep: '09', oct: '10', nov: '11', dic: '12' };
-                const partes = fechaStr.toLowerCase().split('/');
-                if (partes.length === 3) {
-                    const dia = partes[0].padStart(2, '0');
-                    const mes = /^\d{1,2}$/.test(partes[1])
-                        ? partes[1].padStart(2, '0')
-                        : meses[partes[1].substring(0, 3)];
-                    if (!mes) return null;
-                    return normalizarFechaLocal(`${partes[2]}-${mes}-${dia}`);
-                }
-                return null;
-            };
-
+            const datosExtraidos = await pdfPolizaExtractor.extraerDatosPolizaPdf(req.file.buffer);
             const inicioSolicitado = req.body.fechaInicio || req.body['fechas[inicio]'];
             const vencimientoSolicitado = req.body.fechaVencimiento || req.body['fechas[vencimiento]'];
-            const inicioNuevo = normalizarFechaLocal(inicioSolicitado) || convertirFecha(datosExtraidos.fechaInicio);
-            const vencimientoNuevo = normalizarFechaLocal(vencimientoSolicitado) || convertirFecha(datosExtraidos.fechaVencimiento);
+            const inicioNuevo = normalizarFechaLocal(inicioSolicitado)
+                || normalizarFechaLocal(datosExtraidos.inicioVigencia);
+            const vencimientoNuevo = normalizarFechaLocal(vencimientoSolicitado)
+                || normalizarFechaLocal(datosExtraidos.finVigencia);
             if (!inicioNuevo || !vencimientoNuevo) {
                 throw Object.assign(new Error('No se pudieron determinar las fechas de la nueva póliza.'), { statusCode: 400 });
             }
 
-            // Mapear datos extraídos con fallback de polizaAntigua
+            const primaTotalExtraida = Number(datosExtraidos.primaTotal);
+            const primaNetaExtraida = Number(datosExtraidos.primaNeta);
+            const unidadesEntrada = Array.isArray(req.body.unidadesFlotilla)
+                ? req.body.unidadesFlotilla
+                : datosExtraidos.unidadesFlotilla;
             datosNuevaPoliza = {
                 numeroPoliza: req.body.numeroPoliza || datosExtraidos.numeroPoliza || polizaAntigua.numeroPoliza,
-                cliente: polizaAntigua.cliente, // Mantener el cliente de la póliza antigua
+                cliente: polizaAntigua.cliente,
                 clienteEmail: polizaAntigua.clienteEmail,
                 clienteTelefono: polizaAntigua.clienteTelefono,
                 tipoPago: req.body.tipoPago || polizaAntigua.tipoPago,
-                tipoSeguro: datosExtraidos.tipoSeguro || polizaAntigua.tipoSeguro,
+                tipoSeguro: req.body.tipoSeguro || polizaAntigua.tipoSeguro,
                 aseguradora: datosExtraidos.aseguradora || polizaAntigua.aseguradora,
-                inciso: datosExtraidos.inciso || polizaAntigua.inciso,
-                paquete: datosExtraidos.paquete || polizaAntigua.paquete,
-                primaTotal: Number(req.body.primaTotal) || datosExtraidos.primaTotal || polizaAntigua.primaTotal,
-                moneda: polizaAntigua.moneda || 'MXN',
-                primaNeta: req.body.primaNeta != null && req.body.primaNeta !== '' ? Number(req.body.primaNeta) : polizaAntigua.primaNeta || 0,
-                gastosExpedicion: polizaAntigua.gastosExpedicion || 0,
+                inciso: req.body.inciso || polizaAntigua.inciso,
+                paquete: req.body.paquete || polizaAntigua.paquete,
+                tipoPoliza: datosExtraidos.esFlotilla ? 'Flotilla' : (polizaAntigua.tipoPoliza || 'Individual'),
+                unidadesFlotilla: unidadesEntrada.length
+                    ? unidadesEntrada.map(normalizarUnidadFlotilla)
+                    : (polizaAntigua.unidadesFlotilla || []).map(unidad =>
+                        unidad.toObject ? unidad.toObject() : { ...unidad }
+                    ),
+                primaTotal: req.body.primaTotal !== undefined && req.body.primaTotal !== ''
+                    ? Number(req.body.primaTotal)
+                    : (primaTotalExtraida > 0 ? primaTotalExtraida : polizaAntigua.primaTotal),
+                moneda: datosExtraidos.moneda || polizaAntigua.moneda || 'MXN',
+                primaNeta: req.body.primaNeta != null && req.body.primaNeta !== ''
+                    ? Number(req.body.primaNeta)
+                    : (primaNetaExtraida > 0 ? primaNetaExtraida : polizaAntigua.primaNeta || 0),
+                gastosExpedicion: datosExtraidos.derechoPoliza || polizaAntigua.gastosExpedicion || 0,
+                recargoPagoFraccionado: datosExtraidos.recargos || polizaAntigua.recargoPagoFraccionado || 0,
+                iva: datosExtraidos.iva || polizaAntigua.iva || 0,
                 emisionEnPrimerPago: polizaAntigua.emisionEnPrimerPago || false,
                 primerPago: polizaAntigua.primerPago,
                 montoAbono: polizaAntigua.montoAbono,
@@ -6538,10 +6558,11 @@ const renovarPoliza = async (req, res) => {
             cliente: polizaAntigua.cliente,
             clienteEmail: polizaAntigua.clienteEmail,
             clienteTelefono: polizaAntigua.clienteTelefono,
-            tipoPoliza: polizaAntigua.tipoPoliza || 'Individual',
-            unidadesFlotilla: (polizaAntigua.unidadesFlotilla || []).map(unidad =>
-                unidad.toObject ? unidad.toObject() : { ...unidad }
-            ),
+            tipoPoliza: datosNuevaPoliza.tipoPoliza || polizaAntigua.tipoPoliza || 'Individual',
+            unidadesFlotilla: datosNuevaPoliza.unidadesFlotilla
+                || (polizaAntigua.unidadesFlotilla || []).map(unidad =>
+                    unidad.toObject ? unidad.toObject() : { ...unidad }
+                ),
             numeroSerie: req.body.numeroSerie ?? polizaAntigua.numeroSerie ?? '',
             descripcionVehiculo: req.body.descripcionVehiculo ?? polizaAntigua.descripcionVehiculo ?? '',
             vehiculo: req.body.vehiculo ?? polizaAntigua.vehiculo ?? polizaAntigua.descripcionVehiculo ?? '',
@@ -8922,7 +8943,8 @@ const agregarUnidadFlotilla = async (req, res) => {
             placas = '',
             primaNeta = 0,
             primaTotal = 0,
-            generarEndosoCobro
+            generarEndosoCobro,
+            actualizarPrimaGlobal = false
         } = req.body || {};
         const incisoNormalizado = typeof inciso === 'string' ? inciso.trim() : '';
         const vehiculoNormalizado = typeof vehiculo === 'string' ? vehiculo.trim() : '';
@@ -8942,8 +8964,14 @@ const agregarUnidadFlotilla = async (req, res) => {
                 error: 'Las primas deben ser montos válidos y la prima neta no puede exceder la prima total.'
             });
         }
-        if (typeof generarEndosoCobro !== 'boolean') {
-            return res.status(400).json({ success: false, error: 'Indica si se debe generar el recibo de cobro.' });
+        if (typeof generarEndosoCobro !== 'boolean' || typeof actualizarPrimaGlobal !== 'boolean') {
+            return res.status(400).json({ success: false, error: 'Indica el modo financiero y si se debe generar el recibo de cobro.' });
+        }
+        if (generarEndosoCobro && actualizarPrimaGlobal) {
+            return res.status(400).json({
+                success: false,
+                error: 'No combines el ajuste de prima global con un endoso de cobro para evitar cobrar dos veces la misma unidad.'
+            });
         }
         if (generarEndosoCobro && primaTotalNumero <= 0) {
             return res.status(400).json({ success: false, error: 'La prima total debe ser mayor que cero para generar un cobro.' });
@@ -9017,6 +9045,7 @@ const agregarUnidadFlotilla = async (req, res) => {
                 String(recibo.estadoRecibo || '').toLowerCase() === 'pagado'
             ) ? 'al_corriente' : (poliza.saldoRestante > 0 ? 'pendiente' : 'pagado_completo');
         }
+        if (actualizarPrimaGlobal) recalcularPrimaGlobalFlotilla(poliza);
 
         try {
             await poliza.save();
@@ -9035,13 +9064,92 @@ const agregarUnidadFlotilla = async (req, res) => {
             success: true,
             message: generarEndosoCobro
                 ? 'Unidad agregada y recibo de endoso generado.'
-                : 'Unidad agregada en alta silenciosa.',
+                : actualizarPrimaGlobal
+                    ? 'Unidad agregada y prima global actualizada.'
+                    : 'Unidad agregada en alta silenciosa.',
+            primaGlobalActualizada: actualizarPrimaGlobal,
             unidad: unidadGuardada,
             poliza
         });
     } catch (error) {
         console.error('[agregarUnidadFlotilla] Error:', error);
-        return res.status(500).json({ success: false, error: 'No se pudo agregar la unidad a la flotilla.' });
+        return res.status(error.statusCode || 500).json({
+            success: false,
+            error: error.statusCode ? error.message : 'No se pudo agregar la unidad a la flotilla.'
+        });
+    }
+};
+
+const actualizarUnidadFlotilla = async (req, res) => {
+    try {
+        const empresaId = req.user?.empresaId || req.usuario?.empresaId;
+        const filtroTenant = req.tenantFilter ?? (empresaId ? { empresaId } : null);
+        if (!filtroTenant) {
+            return res.status(403).json({ success: false, error: 'No se pudo determinar la empresa del usuario.' });
+        }
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)
+            || !mongoose.Types.ObjectId.isValid(req.params.unidadId)) {
+            return res.status(400).json({ success: false, error: 'El identificador de póliza o unidad no es válido.' });
+        }
+        if (req.body?.actualizarPrimaGlobal !== undefined
+            && typeof req.body.actualizarPrimaGlobal !== 'boolean') {
+            return res.status(400).json({ success: false, error: 'El modo de actualización de prima debe ser booleano.' });
+        }
+        const poliza = await Poliza.findOne({
+            _id: req.params.id,
+            ...filtroTenant,
+            deletedAt: null
+        });
+        if (!poliza) return res.status(404).json({ success: false, error: 'Póliza no encontrada.' });
+        if (poliza.tipoPoliza !== 'Flotilla') {
+            return res.status(409).json({ success: false, error: 'La póliza debe estar marcada como Flotilla.' });
+        }
+        const unidad = poliza.unidadesFlotilla.id(req.params.unidadId);
+        if (!unidad) return res.status(404).json({ success: false, error: 'Unidad de flotilla no encontrada.' });
+
+        const normalizada = normalizarUnidadFlotilla({ ...unidad.toObject(), ...req.body });
+        const incisoDuplicado = (poliza.unidadesFlotilla || []).some(otra =>
+            String(otra._id) !== String(unidad._id)
+            && otra.estado === 'activa'
+            && normalizada.estado === 'activa'
+            && String(otra.inciso).trim().toLowerCase() === normalizada.inciso.toLowerCase()
+        );
+        if (incisoDuplicado) {
+            return res.status(409).json({ success: false, error: 'Ya existe otra unidad activa con ese inciso.' });
+        }
+
+        Object.assign(unidad, normalizada, {
+            estado: unidad.estado,
+            fechaAlta: unidad.fechaAlta,
+            fechaBaja: unidad.fechaBaja
+        });
+        const actualizarPrimaGlobal = req.body.actualizarPrimaGlobal === true;
+        if (actualizarPrimaGlobal) recalcularPrimaGlobalFlotilla(poliza);
+        try {
+            await poliza.save();
+        } catch (error) {
+            if (error.name === 'VersionError') {
+                return res.status(409).json({
+                    success: false,
+                    error: 'La póliza cambió mientras se editaba la unidad. Actualiza la información e inténtalo de nuevo.'
+                });
+            }
+            throw error;
+        }
+        return res.json({
+            success: true,
+            message: actualizarPrimaGlobal
+                ? 'Unidad actualizada y prima global recalculada.'
+                : 'Unidad actualizada sin alterar la prima global.',
+            unidad,
+            poliza
+        });
+    } catch (error) {
+        console.error('[actualizarUnidadFlotilla] Error:', error);
+        return res.status(error.statusCode || 500).json({
+            success: false,
+            error: error.message || 'No se pudo actualizar la unidad.'
+        });
     }
 };
 
@@ -9063,6 +9171,11 @@ const importarUnidadesFlotillaMasivo = async (req, res) => {
         if (unidadesEntrada.length > 500) {
             return res.status(413).json({ success: false, error: 'La importación no puede exceder 500 unidades por lote.' });
         }
+        if (req.body?.actualizarPrimaGlobal !== undefined
+            && typeof req.body.actualizarPrimaGlobal !== 'boolean') {
+            return res.status(400).json({ success: false, error: 'El modo de actualización de prima debe ser booleano.' });
+        }
+        const actualizarPrimaGlobal = req.body?.actualizarPrimaGlobal === true;
 
         const poliza = await Poliza.findOne({
             _id: req.params.id,
@@ -9142,6 +9255,7 @@ const importarUnidadesFlotillaMasivo = async (req, res) => {
         }
 
         poliza.unidadesFlotilla.push(...unidadesNormalizadas);
+        if (actualizarPrimaGlobal) recalcularPrimaGlobalFlotilla(poliza);
         try {
             await poliza.save();
         } catch (error) {
@@ -9155,12 +9269,20 @@ const importarUnidadesFlotillaMasivo = async (req, res) => {
         }
         return res.json({
             success: true,
-            message: `Se importaron ${unidadesNormalizadas.length} unidades en alta silenciosa.`,
-            importedCount: unidadesNormalizadas.length
+            message: actualizarPrimaGlobal
+                ? `Se importaron ${unidadesNormalizadas.length} unidades y se actualizó la prima global.`
+                : `Se importaron ${unidadesNormalizadas.length} unidades en alta silenciosa.`,
+            importedCount: unidadesNormalizadas.length,
+            primaGlobalActualizada: actualizarPrimaGlobal,
+            primaNeta: poliza.primaNeta,
+            primaTotal: poliza.primaTotal
         });
     } catch (error) {
         console.error('[importarUnidadesFlotillaMasivo] Error:', error);
-        return res.status(500).json({ success: false, error: 'No se pudieron importar las unidades de flotilla.' });
+        return res.status(error.statusCode || 500).json({
+            success: false,
+            error: error.statusCode ? error.message : 'No se pudieron importar las unidades de flotilla.'
+        });
     }
 };
 
@@ -9174,6 +9296,10 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
         if (!mongoose.Types.ObjectId.isValid(req.params.id)
             || !mongoose.Types.ObjectId.isValid(req.params.unidadId)) {
             return res.status(400).json({ success: false, error: 'El identificador de póliza o unidad no es válido.' });
+        }
+        if (req.body?.descontarPrimaGlobal !== undefined
+            && typeof req.body.descontarPrimaGlobal !== 'boolean') {
+            return res.status(400).json({ success: false, error: 'La opción de descuento de prima debe ser booleana.' });
         }
 
         const poliza = await Poliza.findOne({
@@ -9193,6 +9319,8 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
 
         unidad.estado = 'baja';
         unidad.fechaBaja = new Date();
+        const descontarPrimaGlobal = req.body?.descontarPrimaGlobal === true;
+        if (descontarPrimaGlobal) recalcularPrimaGlobalFlotilla(poliza);
         try {
             await poliza.save();
         } catch (error) {
@@ -9206,13 +9334,19 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
         }
         return res.json({
             success: true,
-            message: 'Unidad dada de baja correctamente.',
+            message: descontarPrimaGlobal
+                ? 'Unidad dada de baja y prima global recalculada.'
+                : 'Unidad dada de baja como movimiento administrativo.',
+            primaGlobalActualizada: descontarPrimaGlobal,
             unidad,
             poliza
         });
     } catch (error) {
         console.error('[darDeBajaUnidadFlotilla] Error:', error);
-        return res.status(500).json({ success: false, error: 'No se pudo dar de baja la unidad.' });
+        return res.status(error.statusCode || 500).json({
+            success: false,
+            error: error.statusCode ? error.message : 'No se pudo dar de baja la unidad.'
+        });
     }
 };
 
@@ -9880,6 +10014,7 @@ module.exports = {
     enviarAvisoPago,
     agregarEndoso,
     agregarUnidadFlotilla,
+    actualizarUnidadFlotilla,
     importarUnidadesFlotillaMasivo,
     darDeBajaUnidadFlotilla,
     actualizarEndosoPagado,

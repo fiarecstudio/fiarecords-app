@@ -1723,7 +1723,9 @@ let proyectoIdEnEdicion = null;
                 document.getElementById('media-container').innerHTML = '<div class="text-muted small">Cargando reproductor...</div>';
             });
         }
-
+        document.addEventListener('hidden.bs.modal', event => {
+            if (event.target instanceof Element) limpiarFeedbackVacio(event.target);
+        });
     });
 
     // ==================================================================
@@ -9558,15 +9560,11 @@ Fecha de firma: {{FECHA}}`;
                 const formData = new FormData();
                 formData.append('archivo', file);
 
-                console.log('[Frontend PDF] Enviando PDF al backend:', file.name);
-
                 const responseBody = await fetchAPI('/api/polizas/extraer-datos', {
                     method: 'POST',
                     body: formData,
                     isFormData: true
                 });
-
-                console.log('[Frontend PDF] Respuesta del backend:', responseBody);
 
                 if (!responseBody || !responseBody.success) {
                     Swal.showValidationMessage('No se pudo procesar el PDF: ' + (responseBody?.message || 'Error desconocido'));
@@ -9594,20 +9592,29 @@ Fecha de firma: {{FECHA}}`;
             'poliza-moneda': datos.moneda || 'MXN',
             'poliza-prima-neta': datos.primaNeta || '',
             'poliza-otros-servicios': datos.otrosServiciosContratados || '',
-            'gastosExpedicion': datos.gastosExpedicion || '',
+            'gastosExpedicion': datos.gastosExpedicion ?? datos.derechoPoliza ?? '',
             'poliza-vehiculo': datos.vehiculo || '',
+            'poliza-numero-serie': datos.numeroSerie || datos.serie || '',
+            'poliza-descripcion-vehiculo': datos.descripcionVehiculo || datos.vehiculo || '',
             'poliza-placas': datos.placas || '',
             'poliza-motor': datos.motor || '',
             'poliza-conducto-pago': datos.conductoPago || '',
-            'poliza-recargo-fraccionado': datos.recargoPagoFraccionado || '',
+            'poliza-recargo-fraccionado': datos.recargoPagoFraccionado ?? datos.recargos ?? '',
             'poliza-iva': datos.iva || ''
         };
 
         // NO sobrescribir el campo de cliente si ya tiene un valor (viene del CRM)
         const inputCliente = document.getElementById('poliza-cliente');
-        if (inputCliente && !inputCliente.readOnly && datos.cliente) {
-            mapeo['poliza-cliente'] = datos.cliente;
+        if (inputCliente && !inputCliente.readOnly && (datos.cliente || datos.clienteNombre)) {
+            mapeo['poliza-cliente'] = datos.cliente || datos.clienteNombre;
         }
+        const selectTipoPoliza = document.getElementById('tipoPoliza');
+        if (selectTipoPoliza && (datos.tipoPoliza || datos.esFlotilla)) {
+            selectTipoPoliza.value = datos.tipoPoliza || (datos.esFlotilla ? 'Flotilla' : 'Individual');
+            selectTipoPoliza.dispatchEvent(new Event('change'));
+        }
+        const selectFrecuencia = document.getElementById('poliza-tipo-pago');
+        if (selectFrecuencia && datos.tipoPago) selectFrecuencia.value = datos.tipoPago;
 
         // Mapear tipo de seguro al select
         if (datos.tipoSeguro) {
@@ -9632,8 +9639,8 @@ Fecha de firma: {{FECHA}}`;
             return fechaStr; // Devolver original si no coincide con formato esperado
         };
 
-        mapeo['poliza-inicio'] = convertirFecha(datos.fechaInicio);
-        mapeo['poliza-vencimiento'] = convertirFecha(datos.fechaVencimiento);
+        mapeo['poliza-inicio'] = convertirFecha(datos.fechaInicio || datos.inicioVigencia);
+        mapeo['poliza-vencimiento'] = convertirFecha(datos.fechaVencimiento || datos.finVigencia);
 
         // Asignar valores a los inputs
         Object.keys(mapeo).forEach(id => {
@@ -10332,10 +10339,26 @@ Fecha de firma: {{FECHA}}`;
         }
         const clienteId = datosPrellenados.clienteId || null;
         const estadoFormulario = datosPrellenados.estado || 'Activa';
-        const tipoPolizaFormulario = datosPrellenados.tipoPoliza === 'Flotilla' ? 'Flotilla' : 'Individual';
+        const tipoPolizaFormulario = datosPrellenados.tipoPoliza === 'Flotilla'
+            || (Array.isArray(datosPrellenados.unidadesFlotilla) && datosPrellenados.unidadesFlotilla.length > 0)
+            ? 'Flotilla'
+            : 'Individual';
         const cantidadUnidadesFlotilla = Array.isArray(datosPrellenados.unidadesFlotilla)
             ? datosPrellenados.unidadesFlotilla.length
             : 0;
+        const resumenFlotillaPdf = cantidadUnidadesFlotilla > 0 && !editando
+            ? (() => {
+                const unidades = datosPrellenados.unidadesFlotilla;
+                const totalNeto = unidades.reduce((suma, unidad) => suma + (Number(unidad.primaNeta) || 0), 0);
+                const total = unidades.reduce((suma, unidad) => suma + (Number(unidad.primaTotal) || 0), 0);
+                return `<div class="alert alert-info py-2 mb-3">
+                    <strong>Flotilla detectada:</strong> ${cantidadUnidadesFlotilla} unidades.
+                    Prima neta de unidades: ${formatCurrency(totalNeto, datosPrellenados.moneda || 'MXN')};
+                    prima total: ${formatCurrency(total, datosPrellenados.moneda || 'MXN')}.
+                    Se precargarán al guardar la póliza.
+                </div>`;
+            })()
+            : '';
         const emisionEnPrimerPago = datosPrellenados.emisionEnPrimerPago === true;
 
         // Cargar lista de asesores para el select
@@ -10387,6 +10410,7 @@ Fecha de firma: {{FECHA}}`;
                         </div>
                     </div>
                     <input type="hidden" id="poliza-cliente-id" value="${escapeHTML(clienteId || '')}">
+                    ${resumenFlotillaPdf}
                     <div class="mb-3">
                         <label class="form-label" for="poliza-numero">Número de Póliza *</label>
                         <input id="poliza-numero" class="swal2-input" value="${escapeHTML(datosPrellenados.numeroPoliza || '')}" placeholder="Ej: POL-2024-001">
@@ -10878,6 +10902,11 @@ Fecha de firma: {{FECHA}}`;
                     paquete,
                     tipoSeguro,
                     tipoPoliza,
+                    ...(!editando
+                        && Array.isArray(datosPrellenados.unidadesFlotilla)
+                        && datosPrellenados.unidadesFlotilla.length > 0
+                        ? { unidadesFlotilla: datosPrellenados.unidadesFlotilla }
+                        : {}),
                     fechas: {
                         inicio: parseInputDate(fechaInicio),
                         vencimiento: parseInputDate(fechaVencimiento)
@@ -14717,7 +14746,7 @@ Fecha de firma: {{FECHA}}`;
                         </div>` : ''}
                     </div>`).join('')}</div>`
                 : '<p class="text-muted">No hay plantillas disponibles para esta empresa.</p>';
-            const { isConfirmed } = await Swal.fire({
+            const { isConfirmed, value: opcionesBaja } = await Swal.fire({
                 title: 'Plantillas de correo',
                 html,
                 width: 'min(90vw, 760px)',
@@ -15525,6 +15554,17 @@ Fecha de firma: {{FECHA}}`;
         return poliza;
     }
 
+    function limpiarFeedbackVacio(modal = document) {
+        modal.querySelectorAll(
+            '.swal2-validation-message, .swal2-footer, .alert, #alerta-disponibilidad, #resultadoImportacionPolizas, [data-modal-feedback]'
+        ).forEach(contenedor => {
+            if (contenedor.textContent.trim()) return;
+            contenedor.textContent = '';
+            contenedor.hidden = true;
+            contenedor.style.display = 'none';
+        });
+    }
+
     function obtenerTotalesUnidadesActivas(unidades) {
         const totalesCentavos = unidades.reduce((totales, unidad) => {
             if (unidad.estado !== 'activa') return totales;
@@ -15712,8 +15752,7 @@ Fecha de firma: {{FECHA}}`;
             const totalesUnidadesActivas = obtenerTotalesUnidadesActivas(unidades);
             const primaUnidadesActivas = totalesUnidadesActivas.primaTotal;
             const diferenciaPrimas = primaBase - primaUnidadesActivas;
-            const dashboardFinanciero = `<div class="d-flex flex-wrap justify-content-between gap-3 p-3 mb-3 rounded text-start"
-                    style="background:linear-gradient(135deg,#0f5132,#0d6efd);color:#fff;">
+            const dashboardFinanciero = `<div class="flotilla-financial-summary d-flex flex-wrap justify-content-between gap-3 p-3 mb-3 rounded text-start">
                 <div><small class="d-block opacity-75">Prima Base (Carátula)</small><strong>${formatCurrency(primaBase, poliza.moneda || 'MXN')}</strong></div>
                 <div><small class="d-block opacity-75">Suma Unidades Activas</small><strong>${formatCurrency(primaUnidadesActivas, poliza.moneda || 'MXN')}</strong></div>
                 <div><small class="d-block opacity-75">Diferencia (Base − Unidades)</small><strong>${formatCurrency(diferenciaPrimas, poliza.moneda || 'MXN')}</strong></div>
@@ -15732,9 +15771,12 @@ Fecha de firma: {{FECHA}}`;
                         <td>${formatCurrency(unidad.primaNeta || 0, poliza.moneda || 'MXN')}</td>
                         <td>${formatCurrency(unidad.primaTotal || 0, poliza.moneda || 'MXN')}</td>
                         <td><span class="badge bg-${activa ? 'success' : 'secondary'}">${estado}</span></td>
-                        <td>${activa
-                            ? `<button type="button" class="btn btn-sm btn-outline-danger" data-flotilla-baja="${unidadId}">Dar de baja</button>`
-                            : (unidad.fechaBaja ? new Date(unidad.fechaBaja).toLocaleDateString('es-MX') : '')}</td>
+                        <td class="text-nowrap">
+                            <button type="button" class="btn btn-sm btn-outline-primary me-1" data-flotilla-edit="${unidadId}">Editar</button>
+                            ${activa
+                                ? `<button type="button" class="btn btn-sm btn-outline-danger" data-flotilla-baja="${unidadId}">Dar de baja</button>`
+                                : (unidad.fechaBaja ? new Date(unidad.fechaBaja).toLocaleDateString('es-MX') : '')}
+                        </td>
                     </tr>`;
                 }).join('')
                 : '<tr><td colspan="9" class="text-center text-muted py-3">No hay unidades registradas.</td></tr>';
@@ -15749,10 +15791,8 @@ Fecha de firma: {{FECHA}}`;
             await Swal.fire({
                 title: `Gestionar Flotilla - ${escapeHTML(poliza.numeroPoliza || '')}`,
                 width: 'min(95vw, 1100px)',
-                background: '#212529',
-                color: '#f8f9fa',
                 html: `${dashboardFinanciero}<div class="table-responsive text-start">
-                        <table class="table table-sm table-dark table-bordered align-middle mb-0">
+                        <table class="table table-sm table-bordered align-middle mb-0 flotilla-units-table">
                             <thead><tr><th>Inciso</th><th>Vehículo</th><th>Serie</th><th>Motor</th><th>Placas</th><th>Prima Neta</th><th>Prima Total</th><th>Estado</th><th>Acción / Fecha Baja</th></tr></thead>
                             <tbody>${filas}</tbody>
                         </table>
@@ -15762,11 +15802,12 @@ Fecha de firma: {{FECHA}}`;
                 cancelButtonText: 'Cerrar',
                 footer: `<div class="d-flex flex-wrap justify-content-center gap-2">
                     <button type="button" class="btn btn-sm btn-success" data-flotilla-add>[+] Agregar Unidad</button>
-                    <button type="button" class="btn btn-sm btn-outline-light" data-flotilla-import>📥 Importar desde Excel</button>
-                    <button type="button" class="btn btn-sm btn-outline-light" data-flotilla-export-pdf>📄 Exportar PDF</button>
-                    <button type="button" class="btn btn-sm btn-outline-light" data-flotilla-export-excel>📊 Exportar Excel</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-flotilla-import>📥 Importar desde Excel</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-flotilla-export-pdf>📄 Exportar PDF</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-flotilla-export-excel>📊 Exportar Excel</button>
                 </div>`,
-                didOpen: () => {
+                didOpen: popup => {
+                    limpiarFeedbackVacio(popup);
                     Swal.getPopup()?.addEventListener('click', async event => {
                         const target = event.target instanceof Element ? event.target : null;
                         if (!target) return;
@@ -15786,17 +15827,33 @@ Fecha de firma: {{FECHA}}`;
                             exportarUnidadesFlotillaExcel(poliza, unidades);
                             return;
                         }
+                        const botonEditar = target.closest('[data-flotilla-edit]');
+                        if (botonEditar) {
+                            const unidad = unidades.find(item => String(item._id) === botonEditar.getAttribute('data-flotilla-edit'));
+                            if (unidad) await abrirModalEditarUnidadFlotilla(polizaId, unidad);
+                            return;
+                        }
                         const boton = target.closest('[data-flotilla-baja]');
                         if (!boton) return;
                         const unidadId = boton.getAttribute('data-flotilla-baja');
-                        const { isConfirmed } = await Swal.fire({
+                        const { isConfirmed, value: opcionesBaja } = await Swal.fire({
                             title: '¿Dar de baja esta unidad?',
-                            text: 'La baja no eliminará la unidad ni modificará recibos existentes.',
+                            html: `<p>La baja conserva el historial y no cancela recibos de endoso.</p>
+                                <div class="form-check text-start mt-3">
+                                    <input id="flotilla-baja-recalcular" type="checkbox" class="form-check-input">
+                                    <label class="form-check-label" for="flotilla-baja-recalcular">
+                                        Descontar esta unidad de la prima global y recalcular recibos pendientes
+                                    </label>
+                                </div>`,
                             icon: 'warning',
                             showCancelButton: true,
                             confirmButtonText: 'Dar de baja',
                             cancelButtonText: 'Cancelar',
-                            confirmButtonColor: '#dc3545'
+                            confirmButtonColor: '#dc3545',
+                            preConfirm: () => ({
+                                descontarPrimaGlobal: document.getElementById('flotilla-baja-recalcular')?.checked === true
+                            }),
+                            didOpen: popup => limpiarFeedbackVacio(popup)
                         });
                         if (!isConfirmed) {
                             await abrirModalFlotilla(polizaId);
@@ -15805,7 +15862,12 @@ Fecha de firma: {{FECHA}}`;
                         try {
                             const baja = await fetchAPI(
                                 `/api/polizas/${encodeURIComponent(polizaId)}/unidades/${encodeURIComponent(unidadId)}/baja`,
-                                { method: 'PATCH' }
+                                {
+                                    method: 'PATCH',
+                                    body: JSON.stringify({
+                                        descontarPrimaGlobal: opcionesBaja?.descontarPrimaGlobal === true
+                                    })
+                                }
                             );
                             if (!baja?.success) throw new Error(baja?.error || 'No se pudo dar de baja la unidad.');
                             await Swal.fire('Unidad dada de baja', baja.message || 'La unidad quedó dada de baja.', 'success');
@@ -15843,11 +15905,18 @@ Fecha de firma: {{FECHA}}`;
                     <input id="flotilla-prima-neta" type="number" min="0" step="0.01" class="swal2-input" value="0">
                     <label class="form-label" for="flotilla-prima-total">Prima Total</label>
                     <input id="flotilla-prima-total" type="number" min="0" step="0.01" class="swal2-input" value="0">
+                    <div class="form-check text-start mt-3 p-3 border rounded">
+                        <input id="flotilla-actualizar-prima-global" type="checkbox" class="form-check-input">
+                        <label class="form-check-label fw-bold" for="flotilla-actualizar-prima-global">
+                            Actualizar prima global de la póliza
+                            <span class="d-block fw-normal">Si no se marca, la carga será silenciosa y conservará la prima base y sus recibos.</span>
+                        </label>
+                    </div>
                     <div class="form-check text-start mt-3 p-3 border border-warning rounded bg-warning bg-opacity-10">
                         <input id="flotilla-generar-endoso" type="checkbox" class="form-check-input" checked>
                         <label class="form-check-label fw-bold text-warning" for="flotilla-generar-endoso">
-                            Generar Recibo de Cobro
-                            <span class="d-block fw-normal">Desmarca esta opción para una migración o alta silenciosa.</span>
+                            Generar recibo de endoso de cobro
+                            <span class="d-block fw-normal">No lo combines con la actualización global para evitar cobrar dos veces.</span>
                         </label>
                     </div>
                 </div>`,
@@ -15855,12 +15924,14 @@ Fecha de firma: {{FECHA}}`;
             showCancelButton: true,
             confirmButtonText: 'Guardar Unidad',
             cancelButtonText: 'Cancelar',
+            didOpen: popup => limpiarFeedbackVacio(popup),
             preConfirm: () => {
                 const inciso = document.getElementById('flotilla-inciso')?.value.trim() || '';
                 const vehiculo = document.getElementById('flotilla-vehiculo')?.value.trim() || '';
                 const primaNeta = Number(document.getElementById('flotilla-prima-neta')?.value);
                 const primaTotal = Number(document.getElementById('flotilla-prima-total')?.value);
                 const generarEndosoCobro = document.getElementById('flotilla-generar-endoso')?.checked === true;
+                const actualizarPrimaGlobal = document.getElementById('flotilla-actualizar-prima-global')?.checked === true;
                 if (!inciso || !vehiculo) {
                     Swal.showValidationMessage('El inciso y el vehículo son obligatorios.');
                     return false;
@@ -15875,6 +15946,10 @@ Fecha de firma: {{FECHA}}`;
                     Swal.showValidationMessage('La prima total debe ser mayor que cero para generar un cobro.');
                     return false;
                 }
+                if (generarEndosoCobro && actualizarPrimaGlobal) {
+                    Swal.showValidationMessage('Elige actualizar la prima global o generar un endoso, no ambos, para evitar duplicar el cobro.');
+                    return false;
+                }
                 return {
                     inciso,
                     vehiculo,
@@ -15883,7 +15958,8 @@ Fecha de firma: {{FECHA}}`;
                     placas: document.getElementById('flotilla-placas')?.value.trim() || '',
                     primaNeta,
                     primaTotal,
-                    generarEndosoCobro
+                    generarEndosoCobro,
+                    actualizarPrimaGlobal
                 };
             }
         });
@@ -15905,6 +15981,78 @@ Fecha de firma: {{FECHA}}`;
         } catch (error) {
             console.error('[abrirModalAgregarUnidadFlotilla] Error:', error);
             await Swal.fire('Error', error.message || 'No se pudo agregar la unidad.', 'error');
+        }
+    }
+
+    async function abrirModalEditarUnidadFlotilla(polizaId, unidad) {
+        const { value: cambios } = await Swal.fire({
+            title: `Editar inciso ${escapeHTML(unidad.inciso || '')}`,
+            width: 'min(95vw, 700px)',
+            html: `<div class="text-start">
+                <label class="form-label" for="flotilla-edit-inciso">Inciso *</label>
+                <input id="flotilla-edit-inciso" class="swal2-input" maxlength="50" value="${escapeHTML(unidad.inciso || '')}">
+                <label class="form-label" for="flotilla-edit-vehiculo">Vehículo *</label>
+                <input id="flotilla-edit-vehiculo" class="swal2-input" maxlength="200" value="${escapeHTML(unidad.vehiculo || '')}">
+                <label class="form-label" for="flotilla-edit-serie">Serie</label>
+                <input id="flotilla-edit-serie" class="swal2-input" maxlength="100" value="${escapeHTML(unidad.serie || '')}">
+                <label class="form-label" for="flotilla-edit-motor">Motor</label>
+                <input id="flotilla-edit-motor" class="swal2-input" maxlength="100" value="${escapeHTML(unidad.motor || '')}">
+                <label class="form-label" for="flotilla-edit-placas">Placas</label>
+                <input id="flotilla-edit-placas" class="swal2-input" maxlength="30" value="${escapeHTML(unidad.placas || '')}">
+                <label class="form-label" for="flotilla-edit-prima-neta">Prima neta</label>
+                <input id="flotilla-edit-prima-neta" type="number" min="0" step="0.01" class="swal2-input" value="${Number(unidad.primaNeta) || 0}">
+                <label class="form-label" for="flotilla-edit-prima-total">Prima total</label>
+                <input id="flotilla-edit-prima-total" type="number" min="0" step="0.01" class="swal2-input" value="${Number(unidad.primaTotal) || 0}">
+                <div class="form-check text-start mt-3">
+                    <input id="flotilla-edit-actualizar-prima-global" type="checkbox" class="form-check-input">
+                    <label class="form-check-label" for="flotilla-edit-actualizar-prima-global">
+                        Recalcular la prima global y los recibos pendientes
+                    </label>
+                </div>
+            </div>`,
+            focusConfirm: false,
+            showCancelButton: true,
+            confirmButtonText: 'Guardar cambios',
+            cancelButtonText: 'Cancelar',
+            didOpen: popup => limpiarFeedbackVacio(popup),
+            preConfirm: () => {
+                const primaNeta = Number(document.getElementById('flotilla-edit-prima-neta')?.value);
+                const primaTotal = Number(document.getElementById('flotilla-edit-prima-total')?.value);
+                const resultado = {
+                    inciso: document.getElementById('flotilla-edit-inciso')?.value.trim() || '',
+                    vehiculo: document.getElementById('flotilla-edit-vehiculo')?.value.trim() || '',
+                    serie: document.getElementById('flotilla-edit-serie')?.value.trim() || '',
+                    motor: document.getElementById('flotilla-edit-motor')?.value.trim() || '',
+                    placas: document.getElementById('flotilla-edit-placas')?.value.trim() || '',
+                    primaNeta,
+                    primaTotal,
+                    actualizarPrimaGlobal: document.getElementById('flotilla-edit-actualizar-prima-global')?.checked === true
+                };
+                if (!resultado.inciso || !resultado.vehiculo) {
+                    Swal.showValidationMessage('El inciso y el vehículo son obligatorios.');
+                    return false;
+                }
+                if (!Number.isFinite(primaNeta) || primaNeta < 0
+                    || !Number.isFinite(primaTotal) || primaTotal < 0
+                    || primaNeta > primaTotal) {
+                    Swal.showValidationMessage('Captura primas válidas; la prima neta no puede exceder la prima total.');
+                    return false;
+                }
+                return resultado;
+            }
+        });
+        if (!cambios) return;
+        try {
+            const respuesta = await fetchAPI(
+                `/api/polizas/${encodeURIComponent(polizaId)}/unidades/${encodeURIComponent(unidad._id)}`,
+                { method: 'PUT', body: JSON.stringify(cambios) }
+            );
+            if (!respuesta?.success) throw new Error(respuesta?.error || 'No se pudo actualizar la unidad.');
+            await Swal.fire('Unidad actualizada', respuesta.message || 'Se guardaron los cambios.', 'success');
+            await abrirModalFlotilla(polizaId);
+        } catch (error) {
+            console.error('[abrirModalEditarUnidadFlotilla] Error:', error);
+            await Swal.fire('Error', error.message || 'No se pudo actualizar la unidad.', 'error');
         }
     }
 
@@ -15954,7 +16102,7 @@ Fecha de firma: {{FECHA}}`;
                         .replace(/\b(?:MXN|USD)\b/gi, '')
                         .replace(/[$,\s]/g, '')
                         .trim();
-                    return texto ? Number(texto) : NaN;
+                    return texto ? Number(texto) : 0;
                 };
 
                 const unidades = filas.map((fila, indice) => ({
@@ -15982,13 +16130,62 @@ Fecha de firma: {{FECHA}}`;
                     );
                 }
 
+                const totalesImportacion = unidades.reduce((totales, unidad) => ({
+                    primaNeta: totales.primaNeta + Math.round(unidad.primaNeta * 100),
+                    primaTotal: totales.primaTotal + Math.round(unidad.primaTotal * 100)
+                }), { primaNeta: 0, primaTotal: 0 });
+                const unidadesSinPrima = unidades.filter(unidad =>
+                    unidad.primaNeta === 0 && unidad.primaTotal === 0
+                ).length;
+                const vistaPrevia = unidades.slice(0, 12).map(unidad => `<tr>
+                    <td>${escapeHTML(unidad.inciso)}</td>
+                    <td>${escapeHTML(unidad.vehiculo)}</td>
+                    <td>${formatCurrency(unidad.primaNeta)}</td>
+                    <td>${formatCurrency(unidad.primaTotal)}</td>
+                </tr>`).join('');
+                const { isConfirmed, value: opcionesImportacion } = await Swal.fire({
+                    title: 'Revisar importación de flotilla',
+                    width: 'min(95vw, 900px)',
+                    html: `<div class="text-start">
+                        <p>Unidades: <strong>${unidades.length}</strong> · Prima neta: <strong>${formatCurrency(totalesImportacion.primaNeta / 100)}</strong> · Prima total: <strong>${formatCurrency(totalesImportacion.primaTotal / 100)}</strong></p>
+                        ${unidadesSinPrima
+                            ? `<div class="alert alert-warning">Hay ${unidadesSinPrima} unidades con primas vacías o en cero; se guardarán con $0.00.</div>`
+                            : ''}
+                        ${totalesImportacion.primaTotal === 0
+                            ? '<div class="alert alert-warning">La suma de primas totales es $0.00. La actualización global conservará solo el derecho de póliza configurado.</div>'
+                            : ''}
+                        <div class="table-responsive">
+                            <table class="table table-sm table-bordered flotilla-units-table">
+                                <thead><tr><th>Inciso</th><th>Vehículo</th><th>Prima neta</th><th>Prima total</th></tr></thead>
+                                <tbody>${vistaPrevia}</tbody>
+                            </table>
+                        </div>
+                        ${unidades.length > 12 ? `<p class="small text-muted">Se muestran 12 de ${unidades.length} unidades.</p>` : ''}
+                        <div class="form-check text-start mt-3">
+                            <input id="flotilla-importar-actualizar-prima" type="checkbox" class="form-check-input">
+                            <label class="form-check-label" for="flotilla-importar-actualizar-prima">
+                                Actualizar prima global de la póliza y recalcular recibos pendientes
+                            </label>
+                        </div>
+                        <p class="small text-muted mt-2">Si no marcas la opción, la importación será silenciosa y conservará la prima base y sus recibos.</p>
+                    </div>`,
+                    showCancelButton: true,
+                    confirmButtonText: 'Confirmar importación',
+                    cancelButtonText: 'Cancelar',
+                    didOpen: popup => limpiarFeedbackVacio(popup),
+                    preConfirm: () => ({
+                        actualizarPrimaGlobal: document.getElementById('flotilla-importar-actualizar-prima')?.checked === true
+                    })
+                });
+                if (!isConfirmed) return;
                 const respuesta = await fetchAPI(
                     `/api/polizas/${encodeURIComponent(polizaId)}/unidades/bulk`,
                     {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
-                            unidades: unidades.map(({ filaExcel, ...unidad }) => unidad)
+                            unidades: unidades.map(({ filaExcel, ...unidad }) => unidad),
+                            actualizarPrimaGlobal: opcionesImportacion?.actualizarPrimaGlobal === true
                         })
                     }
                 );
@@ -18043,28 +18240,46 @@ Fecha de firma: {{FECHA}}`;
             const importeExtraido = (campo, respaldo) =>
                 Number(extraidos[campo]) > 0 ? Number(extraidos[campo]) : Number(respaldo) || 0;
             const fechasOriginales = original.fechas || {};
+            const unidadesExtraidas = Array.isArray(extraidos.unidadesFlotilla)
+                ? extraidos.unidadesFlotilla
+                : [];
+            const tipoPolizaExtraida = unidadesExtraidas.length > 0 || extraidos.esFlotilla === true
+                ? 'Flotilla'
+                : extraidos.esFlotilla === false
+                    ? 'Individual'
+                    : original.tipoPoliza || 'Individual';
             const polizaFormulario = {
                 ...original,
                 numeroPoliza: extraidos.numeroPoliza || original.numeroPoliza || '',
-                cliente: original.cliente || original.clienteId?.nombre || '',
+                cliente: original.cliente
+                    || original.clienteId?.nombre
+                    || extraidos.cliente
+                    || extraidos.clienteNombre
+                    || '',
                 clienteId: original.clienteId?._id || original.clienteId || null,
                 aseguradora: original.aseguradora || extraidos.aseguradora || '',
                 tipoSeguro: original.tipoSeguro || extraidos.tipoSeguro || 'Vehicular',
                 inciso: extraidos.inciso || original.inciso || '1',
                 paquete: extraidos.paquete || original.paquete || '',
-                numeroSerie: original.numeroSerie || '',
-                descripcionVehiculo: original.descripcionVehiculo || '',
-                vehiculo: original.vehiculo || original.descripcionVehiculo || '',
-                placas: original.placas || '',
-                motor: original.motor || '',
+                tipoPoliza: tipoPolizaExtraida,
+                unidadesFlotilla: unidadesExtraidas.length
+                    ? unidadesExtraidas
+                    : (tipoPolizaExtraida === 'Flotilla' ? original.unidadesFlotilla || [] : []),
+                numeroSerie: extraidos.numeroSerie || extraidos.serie || original.numeroSerie || '',
+                descripcionVehiculo: extraidos.descripcionVehiculo
+                    || [extraidos.vehiculo, extraidos.modelo].filter(Boolean).join(' ')
+                    || original.descripcionVehiculo || '',
+                vehiculo: extraidos.vehiculo || original.vehiculo || original.descripcionVehiculo || '',
+                placas: extraidos.placas || original.placas || '',
+                motor: extraidos.motor || original.motor || '',
                 tipoPago: extraidos.tipoPago || original.tipoPago || 'anual',
-                conductoPago: extraidos.conductoPago || original.conductoPago || '',
-                fechaInicio: fechaInput(extraidos.fechaInicio) || fechaInput(fechasOriginales.inicio),
-                fechaVencimiento: fechaInput(extraidos.fechaVencimiento) || fechaInput(fechasOriginales.vencimiento),
+                conductoPago: extraidos.conductoPago || extraidos.formaPago || original.conductoPago || '',
+                fechaInicio: fechaInput(extraidos.fechaInicio || extraidos.inicioVigencia) || fechaInput(fechasOriginales.inicio),
+                fechaVencimiento: fechaInput(extraidos.fechaVencimiento || extraidos.finVigencia) || fechaInput(fechasOriginales.vencimiento),
                 primaTotal: importeExtraido('primaTotal', original.primaTotal),
                 primaNeta: importeExtraido('primaNeta', original.primaNeta),
-                gastosExpedicion: importeExtraido('gastosExpedicion', original.gastosExpedicion),
-                recargoPagoFraccionado: importeExtraido('recargoPagoFraccionado', original.recargoPagoFraccionado),
+                gastosExpedicion: importeExtraido('gastosExpedicion', extraidos.derechoPoliza || original.gastosExpedicion),
+                recargoPagoFraccionado: importeExtraido('recargoPagoFraccionado', extraidos.recargos || original.recargoPagoFraccionado),
                 iva: importeExtraido('iva', original.iva),
                 asesorId: original.asesorId?._id || original.asesorId || '',
                 asesorNombre: (original.asesorNombre && original.asesorNombre !== 'General')
@@ -18306,15 +18521,11 @@ Fecha de firma: {{FECHA}}`;
                 const formData = new FormData();
                 formData.append('archivo', file);
 
-                console.log('[Frontend PDF] Enviando PDF al backend:', file.name);
-
                 const responseBody = await fetchAPI('/api/polizas/extraer-datos', {
                     method: 'POST',
                     body: formData,
                     isFormData: true
                 });
-
-                console.log('[Frontend PDF] Respuesta del backend:', responseBody);
 
                 if (!responseBody || !responseBody.success) {
                     Swal.showValidationMessage('No se pudo procesar el PDF: ' + (responseBody?.message || 'Error desconocido'));
@@ -18326,7 +18537,6 @@ Fecha de firma: {{FECHA}}`;
         });
 
         if (pdfResult.isConfirmed && pdfResult.value) {
-            console.log('[Frontend PDF] Datos extraídos, inyectando clienteId, clienteNombre y datos de contacto');
             // Inyectar clienteId, clienteNombre y datos de contacto en los datos extraídos del PDF
             pdfResult.value.clienteId = clienteId;
             pdfResult.value.cliente = clienteNombre;

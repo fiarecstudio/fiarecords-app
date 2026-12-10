@@ -3699,6 +3699,38 @@ body.dark-mode .swal2-toast .swal2-icon {
     z-index: 99999 !important;
 }
 
+.swal2-validation-message:empty,
+.swal2-footer:empty,
+.modal-footer:empty,
+.alert:empty,
+#alerta-disponibilidad:empty,
+#resultadoImportacionPolizas:empty,
+[data-modal-feedback]:empty,
+.swal2-actions ~ .swal2-validation-message:empty,
+.swal2-actions ~ .swal2-footer:empty,
+.modal-footer ~ [data-modal-feedback]:empty {
+    display: none !important;
+}
+
+.flotilla-financial-summary {
+    background: var(--secondary-button-bg);
+    border: 1px solid var(--border-color);
+    color: var(--text-color-dark);
+}
+
+.flotilla-units-table {
+    --bs-table-bg: var(--card-background);
+    --bs-table-color: var(--text-color-dark);
+    --bs-table-border-color: var(--border-color);
+    --bs-table-hover-bg: var(--secondary-button-hover-bg);
+    --bs-table-hover-color: var(--text-color-dark);
+}
+
+.flotilla-units-table .table-active {
+    --bs-table-bg: var(--secondary-button-bg);
+    --bs-table-color: var(--text-color-dark);
+}
+
 body.dark-mode .swal2-backdrop {
     background: rgba(0, 0, 0, 0.7) !important;
 }
