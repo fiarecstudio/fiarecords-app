@@ -192,8 +192,13 @@ const unidadFlotillaSchema = new mongoose.Schema({
     serie: { type: String, default: '' },
     motor: { type: String, default: '' },
     placas: { type: String, default: '' },
+    modelo: { type: String, default: '' },
     primaNeta: { type: Number, default: 0 },
     primaTotal: { type: Number, default: 0 },
+    otrosDescuentos: { type: Number, default: 0 },
+    financiamiento: { type: Number, default: 0 },
+    gastosExpedicion: { type: Number, default: 0 },
+    iva: { type: Number, default: 0 },
     estado: { type: String, enum: ['activa', 'baja'], default: 'activa' },
     fechaAlta: { type: Date, default: Date.now },
     fechaBaja: { type: Date, default: null }
@@ -555,6 +560,11 @@ const polizaSchema = new mongoose.Schema({
     unidadesFlotilla: {
         type: [unidadFlotillaSchema],
         default: []
+    },
+    cantidadUnidadesActivas: {
+        type: Number,
+        default: 0,
+        min: 0
     },
     endosos: {
         type: [reciboSchema],

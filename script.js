@@ -10904,7 +10904,6 @@ Fecha de firma: {{FECHA}}`;
                     tipoPoliza,
                     ...(!editando
                         && Array.isArray(datosPrellenados.unidadesFlotilla)
-                        && datosPrellenados.unidadesFlotilla.length > 0
                         ? { unidadesFlotilla: datosPrellenados.unidadesFlotilla }
                         : {}),
                     fechas: {
@@ -16115,6 +16114,16 @@ Fecha de firma: {{FECHA}}`;
                     primaNeta: convertirMonto(obtenerValor(fila, ['primaneta'])),
                     primaTotal: convertirMonto(obtenerValor(fila, ['primatotal']))
                 }));
+                const incisosVistos = new Set();
+                for (const unidad of unidades) {
+                    const incisoClave = /^\d+$/.test(unidad.inciso)
+                        ? unidad.inciso.replace(/^0+(?=\d)/, '')
+                        : unidad.inciso.toLocaleLowerCase('es-MX');
+                    if (incisosVistos.has(incisoClave)) {
+                        throw new Error(`El inciso "${unidad.inciso}" está repetido dentro del archivo (fila ${unidad.filaExcel}).`);
+                    }
+                    incisosVistos.add(incisoClave);
+                }
                 const filaInvalida = unidades.find(unidad =>
                     !unidad.inciso
                     || !unidad.vehiculo
@@ -16162,7 +16171,7 @@ Fecha de firma: {{FECHA}}`;
                         </div>
                         ${unidades.length > 12 ? `<p class="small text-muted">Se muestran 12 de ${unidades.length} unidades.</p>` : ''}
                         <div class="form-check text-start mt-3">
-                            <input id="flotilla-importar-actualizar-prima" type="checkbox" class="form-check-input">
+                            <input id="flotilla-importar-actualizar-prima" type="checkbox" class="form-check-input" checked>
                             <label class="form-check-label" for="flotilla-importar-actualizar-prima">
                                 Actualizar prima global de la póliza y recalcular recibos pendientes
                             </label>
@@ -18243,6 +18252,15 @@ Fecha de firma: {{FECHA}}`;
             const unidadesExtraidas = Array.isArray(extraidos.unidadesFlotilla)
                 ? extraidos.unidadesFlotilla
                 : [];
+            const primaNetaFlotilla = unidadesExtraidas.reduce(
+                (total, unidad) => total + (Number(unidad.primaNeta) || 0),
+                0
+            );
+            const primaTotalFlotilla = unidadesExtraidas.reduce(
+                (total, unidad) => total + (Number(unidad.primaTotal) || 0),
+                0
+            );
+            const flotillaExtraida = extraidos.esFlotilla === true || unidadesExtraidas.length > 0;
             const tipoPolizaExtraida = unidadesExtraidas.length > 0 || extraidos.esFlotilla === true
                 ? 'Flotilla'
                 : extraidos.esFlotilla === false
@@ -18262,9 +18280,7 @@ Fecha de firma: {{FECHA}}`;
                 inciso: extraidos.inciso || original.inciso || '1',
                 paquete: extraidos.paquete || original.paquete || '',
                 tipoPoliza: tipoPolizaExtraida,
-                unidadesFlotilla: unidadesExtraidas.length
-                    ? unidadesExtraidas
-                    : (tipoPolizaExtraida === 'Flotilla' ? original.unidadesFlotilla || [] : []),
+                unidadesFlotilla: unidadesExtraidas,
                 numeroSerie: extraidos.numeroSerie || extraidos.serie || original.numeroSerie || '',
                 descripcionVehiculo: extraidos.descripcionVehiculo
                     || [extraidos.vehiculo, extraidos.modelo].filter(Boolean).join(' ')
@@ -18276,11 +18292,23 @@ Fecha de firma: {{FECHA}}`;
                 conductoPago: extraidos.conductoPago || extraidos.formaPago || original.conductoPago || '',
                 fechaInicio: fechaInput(extraidos.fechaInicio || extraidos.inicioVigencia) || fechaInput(fechasOriginales.inicio),
                 fechaVencimiento: fechaInput(extraidos.fechaVencimiento || extraidos.finVigencia) || fechaInput(fechasOriginales.vencimiento),
-                primaTotal: importeExtraido('primaTotal', original.primaTotal),
-                primaNeta: importeExtraido('primaNeta', original.primaNeta),
-                gastosExpedicion: importeExtraido('gastosExpedicion', extraidos.derechoPoliza || original.gastosExpedicion),
-                recargoPagoFraccionado: importeExtraido('recargoPagoFraccionado', extraidos.recargos || original.recargoPagoFraccionado),
-                iva: importeExtraido('iva', original.iva),
+                primaTotal: unidadesExtraidas.length
+                    ? primaTotalFlotilla
+                    : flotillaExtraida
+                        ? Number(extraidos.primaTotal) || 0
+                        : importeExtraido('primaTotal', original.primaTotal),
+                primaNeta: unidadesExtraidas.length
+                    ? primaNetaFlotilla
+                    : flotillaExtraida
+                        ? Number(extraidos.primaNeta) || 0
+                        : importeExtraido('primaNeta', original.primaNeta),
+                gastosExpedicion: flotillaExtraida
+                    ? Number(extraidos.gastosExpedicion ?? extraidos.derechoPoliza) || 0
+                    : importeExtraido('gastosExpedicion', extraidos.derechoPoliza || original.gastosExpedicion),
+                recargoPagoFraccionado: flotillaExtraida
+                    ? Number(extraidos.recargoPagoFraccionado ?? extraidos.recargos) || 0
+                    : importeExtraido('recargoPagoFraccionado', extraidos.recargos || original.recargoPagoFraccionado),
+                iva: flotillaExtraida ? Number(extraidos.iva) || 0 : importeExtraido('iva', original.iva),
                 asesorId: original.asesorId?._id || original.asesorId || '',
                 asesorNombre: (original.asesorNombre && original.asesorNombre !== 'General')
                     || original.asesorId?.username
