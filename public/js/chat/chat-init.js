@@ -8,7 +8,6 @@
 
 (function() {
     'use strict';
-    console.log('[CHAT DEBUG] chat-init.js cargado');
 
     // Instancia global del ChatManager y ChatWidget
     let chatManager = null;

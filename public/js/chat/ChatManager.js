@@ -8,7 +8,6 @@
 
 (function() {
     'use strict';
-    console.log('[CHAT DEBUG] ChatManager.js cargado');
 
     class ChatManager {
         constructor() {
@@ -144,7 +143,6 @@
             // ================================================================
             
             this.socketClient.on('message_received', (data) => {
-                console.log('[CHAT DEBUG] Mensaje recibido del servidor:', data);
                 console.log('[ChatManager] Mensaje recibido:', data);
                 
                 const { message } = data;

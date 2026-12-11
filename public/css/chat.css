@@ -1571,3 +1571,99 @@ body.dark-mode .support-content,
     height: 70vh;
   }
 }
+
+/* Keep the floating help/chat controls clear of page footers and mobile safe areas. */
+.chat-widget,
+.support-widget {
+  right: calc(16px + env(safe-area-inset-right, 0px)) !important;
+  bottom: calc(72px + env(safe-area-inset-bottom, 0px)) !important;
+}
+.chat-widget { z-index: 1030 !important; }
+#support-widget { z-index: 10001 !important; }
+
+.chat-container,
+.support-container {
+  max-height: calc(100dvh - 160px);
+}
+
+@media (max-width: 480px) {
+  .chat-widget,
+  .support-widget {
+    right: calc(12px + env(safe-area-inset-right, 0px)) !important;
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+}
+
+@media (max-width: 768px) {
+  .chat-widget,
+  .support-widget {
+    max-width: calc(100vw - 24px);
+  }
+
+  .chat-widget {
+    bottom: calc(4px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  .support-widget {
+    right: calc(64px + env(safe-area-inset-right, 0px)) !important;
+    bottom: calc(4px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  .chat-widget-button,
+  .support-widget-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .chat-container,
+  .support-container {
+    box-sizing: border-box;
+    max-width: calc(100vw - 24px);
+  }
+}
+
+@media (max-width: 480px) {
+  .chat-container,
+  .support-container {
+    right: 0;
+    max-width: calc(100vw - 24px);
+    overflow: hidden;
+  }
+
+  .support-widget .support-container {
+    position: fixed;
+    top: auto;
+    right: 12px;
+    bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+    left: 12px;
+    width: auto;
+    height: min(520px, calc(100dvh - 100px));
+    max-width: none;
+    max-height: calc(100dvh - 100px);
+  }
+
+  .support-container {
+    width: min(320px, calc(100vw - 24px));
+    height: min(520px, calc(100dvh - 156px));
+    max-height: calc(100dvh - 156px);
+  }
+}
+
+@media (max-width: 768px) {
+  .chat-widget {
+    right: calc(12px + env(safe-area-inset-right, 0px)) !important;
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  .chat-widget-button,
+  #chat-toggle-btn {
+    width: 38px;
+    height: 38px;
+  }
+
+  .chat-widget-button svg,
+  #chat-toggle-btn svg {
+    width: 17px;
+    height: 17px;
+  }
+}

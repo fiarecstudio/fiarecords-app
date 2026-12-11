@@ -38,6 +38,19 @@
         return str.replace(/[&<>'"]/g, tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag]));
     }
 
+    function renderEmptyTableRow(tableBody, colspan, title, message, icon = 'bi-inbox') {
+        tableBody.removeAttribute('aria-busy');
+        tableBody.innerHTML = `<tr class="table-state-row">
+            <td colspan="${colspan}" class="empty-state-cell">
+                <div class="empty-state">
+                    <i class="bi ${icon} empty-state-icon" aria-hidden="true"></i>
+                    <h3 class="empty-state-title">${escapeHTML(title)}</h3>
+                    <p class="empty-state-message">${escapeHTML(message)}</p>
+                </div>
+            </td>
+        </tr>`;
+    }
+
     /** Menú ⋮ de acciones para celdas de tabla (Bootstrap 5 dropdown) */
     function buildTableActionsDropdown(menuItemsHtml) {
         const items = (menuItemsHtml || '').trim();
@@ -67,7 +80,7 @@
         const totalPages = Math.ceil(items.length / limit);
 
         if (items.length === 0) {
-            tablaBody.innerHTML = `<tr><td colspan="7" class="text-center">No hay proyectos.</td></tr>`;
+            renderEmptyTableRow(tablaBody, 7, 'Aún no hay proyectos', 'Los proyectos completados aparecerán aquí.', 'bi-archive');
             renderTableControls(tableBodyId, 'historial', 1, 0);
             return;
         }
@@ -104,6 +117,7 @@
             </tr>`;
         }).join('');
 
+        tablaBody.removeAttribute('aria-busy');
         renderTableControls(tableBodyId, 'historial', page, totalPages);
     }
 
@@ -120,7 +134,7 @@
         const totalPages = Math.ceil(items.length / limit);
 
         if (items.length === 0) {
-            tablaBody.innerHTML = `<tr><td colspan="7" class="text-center">No hay cotizaciones activas.</td></tr>`;
+            renderEmptyTableRow(tablaBody, 4, 'No hay cotizaciones pendientes', 'Las cotizaciones por confirmar aparecerán aquí.', 'bi-file-earmark-text');
             renderTableControls(tableBodyId, 'cotizaciones', 1, 0);
             return;
         }
@@ -153,6 +167,7 @@
             </tr>`;
         }).join('');
 
+        tablaBody.removeAttribute('aria-busy');
         renderTableControls(tableBodyId, 'cotizaciones', page, totalPages);
     }
 
@@ -168,11 +183,12 @@
 
         const { page = 1, limit = 10 } = pagination || {};
         const start = (page - 1) * limit;
+        items = Array.isArray(items) ? items : [];
         const paginatedItems = items.slice(start, start + limit);
         const totalPages = Math.ceil(items.length / limit);
 
         if (!items || items.length === 0) {
-            tabla.innerHTML = `<tr><td colspan="5" class="text-center">No hay pagos pendientes.</td></tr>`;
+            renderEmptyTableRow(tabla, 5, 'Sin cobros pendientes hoy', 'No hay proyectos con saldo pendiente por cobrar.', 'bi-check-circle');
             renderTableControls(tableBodyId, 'pagosPendientes', 1, 0);
             return;
         }
@@ -200,6 +216,7 @@
             </tr>`;
         }).join('');
 
+        tabla.removeAttribute('aria-busy');
         renderTableControls(tableBodyId, 'pagosPendientes', page, totalPages);
     }
 
@@ -216,7 +233,7 @@
         const totalPages = Math.ceil(items.length / limit);
 
         if (!items || items.length === 0) {
-            tablaBody.innerHTML = `<tr><td colspan="5" class="text-center">No hay pagos registrados.</td></tr>`;
+            renderEmptyTableRow(tablaBody, 5, 'Aún no hay pagos registrados', 'Los pagos realizados aparecerán aquí.', 'bi-receipt');
             renderTableControls(tableBodyId, 'pagosHistorial', 1, 0);
             return;
         }
@@ -241,6 +258,7 @@
             </tr>`;
         }).join('');
 
+        tablaBody.removeAttribute('aria-busy');
         renderTableControls(tableBodyId, 'pagosHistorial', page, totalPages);
     }
 

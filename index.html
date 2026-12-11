@@ -26,9 +26,85 @@
   <!-- FASE 4: Estilos del Chat -->
   <link rel="stylesheet" href="public/css/chat.css">
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script>
+    (function () {
+      var dark = localStorage.getItem('theme') === 'dark';
+      document.documentElement.setAttribute('data-bs-theme', dark ? 'dark' : 'light');
+      if (dark) document.documentElement.classList.add('dark-mode-preload');
+    })();
+  </script>
+  <style>
+    #cold-start-loader {
+      position: fixed; inset: 0; z-index: 2147483646;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 16px; padding: 24px; text-align: center;
+      background: #f6f7fb; color: #0f172a;
+      transition: opacity 500ms ease, visibility 500ms ease;
+    }
+    html[data-bs-theme="dark"] #cold-start-loader {
+      background: #0c0e14; color: #f1f5f9;
+    }
+    #cold-start-loader img { width: 112px; height: 112px; object-fit: contain; }
+    #cold-start-loader .cold-spinner {
+      width: 34px; height: 34px; border: 3px solid rgba(99,102,241,.18);
+      border-top-color: #6366f1; border-radius: 50%; animation: cold-spin 900ms linear infinite;
+    }
+    #cold-start-loader strong { font-family: Poppins, Inter, sans-serif; font-size: 16px; }
+    #cold-start-loader button {
+      display: none; border: 0; border-radius: 10px; padding: 10px 16px;
+      background: linear-gradient(135deg,#6366f1,#8b5cf6); color: #fff; font-weight: 700;
+    }
+    #cold-start-loader.is-ready { opacity: 0; visibility: hidden; pointer-events: none; }
+    @keyframes cold-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      #cold-start-loader, #cold-start-loader .cold-spinner { transition: none; animation: none; }
+    }
+  </style>
 </head>
 <body>
+
+  <div id="cold-start-loader" role="status" aria-live="polite" aria-label="Despertando el servidor">
+    <img src="/uploads/logo.png" alt="Fia Records">
+    <div class="cold-spinner" aria-hidden="true"></div>
+    <strong id="cold-start-text">Despertando el servidor…</strong>
+    <button id="cold-start-retry" type="button">Reintentar</button>
+  </div>
+  <script>
+    (function () {
+      var overlay = document.getElementById('cold-start-loader');
+      var text = document.getElementById('cold-start-text');
+      var retry = document.getElementById('cold-start-retry');
+      var stopped = false;
+      var attempt = 0;
+      function ping() {
+        if (stopped) return;
+        attempt++;
+        text.textContent = 'Despertando el servidor…';
+        retry.style.display = 'none';
+        var controller = new AbortController();
+        var timeout = setTimeout(function () { controller.abort(); }, 5000);
+        fetch('/health', { cache: 'no-store', signal: controller.signal })
+          .then(function (response) {
+            clearTimeout(timeout);
+            if (!response.ok) throw new Error('Servidor aún iniciando');
+            stopped = true;
+            text.textContent = 'Servidor listo';
+            setTimeout(function () { overlay.classList.add('is-ready'); }, 300);
+          })
+          .catch(function () {
+            clearTimeout(timeout);
+            if (attempt >= 16) {
+              text.textContent = 'El servidor tardó demasiado en responder.';
+              retry.style.display = 'inline-block';
+              return;
+            }
+            setTimeout(ping, attempt < 6 ? 1500 : 3000);
+          });
+      }
+      retry.addEventListener('click', function () { attempt = 0; ping(); });
+      ping();
+    })();
+  </script>
 
   <div id="loader-overlay"><div class="spinner"></div></div>
 
@@ -44,11 +120,13 @@
       </label>
     </div>
 
-    <div class="login-card">
-        <div class="text-center mb-4">
-          <img id="login-logo" class="logo-dinamico img-fluid" src="/uploads/logo.png" alt="Logotipo">
-        </div>
+    <div class="login-brand-panel">
+      <img id="login-logo" class="logo-dinamico img-fluid" src="/uploads/logo.png" alt="Logotipo">
+      <p class="login-brand-caption">Tu estudio, tus proyectos, en un solo lugar.</p>
+    </div>
 
+    <div class="login-card">
+      <div class="login-form-panel">
         <div id="login-view">
             <h3 class="text-center mb-3">Iniciar Sesión</h3>
             <form id="login-form">
@@ -114,6 +192,7 @@
         </div>
 
         <p id="login-error" class="text-danger text-center mt-3 small"></p>
+      </div>
     </div>
     
     <!-- FOOTER EN LOGIN -->
@@ -166,6 +245,11 @@
                     <div id="welcome-user" class="fw-bold text-truncate header-welcome-user"></div>
                 </div>
 
+                <label class="input-group input-group-sm header-search-group header-global-search">
+                    <span class="input-group-text"><i class="bi bi-search" aria-hidden="true"></i></span>
+                    <input id="header-global-search" class="form-control" type="search" placeholder="Buscar en esta sección..." aria-label="Buscar en la sección actual" title="Busca en los filtros disponibles de la sección">
+                </label>
+
                 <div id="empresa-selector-container" class="d-none align-items-center gap-1 header-empresa-wrap">
                     <span class="small text-muted header-empresa-label"><i class="bi bi-building"></i><span class="d-none d-md-inline"> Empresa:</span></span>
                     <select id="empresa-selector" class="form-select form-select-sm empresa-selector-input" onchange="app.cambiarEmpresaContexto(this.value)">
@@ -198,7 +282,7 @@
                         <span id="wa-status-dot" class="whatsapp-header-status is-disconnected" aria-label="WhatsApp desconectado"></span>
                         <span id="wa-unread-badge" class="whatsapp-header-unread d-none" aria-live="polite"></span>
                     </button>
-                    <div id="connection-status" class="connection-status status-online" onclick="app.syncNow()" title="Sincronizar">
+                    <div id="connection-status" class="connection-status status-online" role="status" aria-live="polite" onclick="app.syncNow()" title="Estado del servidor. Haz clic para sincronizar.">
                         <div class="status-indicator-dot"></div>
                         <span id="connection-text" class="d-none d-sm-inline">En Línea</span>
                     </div>
@@ -235,25 +319,25 @@
                     <div id="dashboard-seuros" class="d-none">
                         <div class="card kpi-card border-start border-4 border-danger p-3" onclick="app.mostrarSeccion('agenda')">
                           <div class="d-flex justify-content-between">
-                            <div><h3 class="mb-0" id="kpi-renovaciones-30-dias">0</h3><small class="text-muted">Renovaciones (30 días)</small></div>
+                            <div><h3 class="mb-0" id="kpi-renovaciones-30-dias"><span class="skeleton skeleton-kpi" aria-hidden="true"></span></h3><small class="text-muted">Renovaciones (30 días)</small></div>
                             <i class="bi bi-alarm fs-1 text-danger"></i>
                           </div>
                         </div>
                         <div class="card kpi-card border-start border-4 border-warning p-3" onclick="app.mostrarSeccion('pagos')">
                           <div class="d-flex justify-content-between">
-                            <div><h3 class="mb-0" id="kpi-pagos-pendientes">0</h3><small class="text-muted">Pagos Pendientes</small></div>
+                            <div><h3 class="mb-0" id="kpi-pagos-pendientes"><span class="skeleton skeleton-kpi" aria-hidden="true"></span></h3><small class="text-muted">Pagos Pendientes</small></div>
                             <i class="bi bi-cash-coin fs-1 text-warning"></i>
                           </div>
                         </div>
                         <div class="card kpi-card border-start border-4 border-success p-3" onclick="app.mostrarSeccion('cobranza-diaria')">
                           <div class="d-flex justify-content-between">
-                            <div><h3 class="mb-0" id="kpi-cobranza-hoy">0</h3><small class="text-muted">Cobranza Hoy</small></div>
+                            <div><h3 class="mb-0" id="kpi-cobranza-hoy"><span class="skeleton skeleton-kpi" aria-hidden="true"></span></h3><small class="text-muted">Cobranza Hoy</small></div>
                             <i class="bi bi-calendar-check fs-1 text-success"></i>
                           </div>
                         </div>
                         <div class="card kpi-card border-start border-4 border-primary p-3" onclick="app.mostrarSeccion('polizas')">
                           <div class="d-flex justify-content-between">
-                            <div><h3 class="mb-0" id="kpi-polizas-activas">0</h3><small class="text-muted">Pólizas Activas</small></div>
+                            <div><h3 class="mb-0" id="kpi-polizas-activas"><span class="skeleton skeleton-kpi" aria-hidden="true"></span></h3><small class="text-muted">Pólizas Activas</small></div>
                             <i class="bi bi-shield-check fs-1 text-primary"></i>
                           </div>
                         </div>
@@ -262,19 +346,19 @@
                     <div id="dashboard-estandar" class="grid-container">
                         <div class="card kpi-card border-start border-4 border-success p-3" onclick="app.mostrarSeccion('historial-proyectos')">
                           <div class="d-flex justify-content-between">
-                            <div><h3 class="mb-0" id="kpi-ingresos-mes">$0.00 MXN</h3><small class="text-muted">Ingresos del Mes</small></div>
+                            <div><h3 class="mb-0" id="kpi-ingresos-mes"><span class="skeleton skeleton-kpi" aria-hidden="true"></span></h3><small class="text-muted">Ingresos del Mes</small></div>
                             <i class="bi bi-currency-dollar fs-1 text-success"></i>
                           </div>
                         </div>
                         <div class="card kpi-card border-start border-4 border-primary p-3" onclick="app.mostrarSeccion('flujo-trabajo')">
                           <div class="d-flex justify-content-between">
-                            <div><h3 class="mb-0" id="kpi-proyectos-activos">0</h3><small class="text-muted">Proyectos Activos</small></div>
+                            <div><h3 class="mb-0" id="kpi-proyectos-activos"><span class="skeleton skeleton-kpi" aria-hidden="true"></span></h3><small class="text-muted">Proyectos Activos</small></div>
                             <i class="bi bi-sliders fs-1 text-primary"></i>
                           </div>
                         </div>
                         <div class="card kpi-card border-start border-4 border-warning p-3" onclick="app.mostrarSeccion('pagos')">
                           <div class="d-flex justify-content-between">
-                            <div><h3 class="mb-0" id="kpi-proyectos-por-cobrar">0</h3><small class="text-muted">Por Cobrar</small></div>
+                            <div><h3 class="mb-0" id="kpi-proyectos-por-cobrar"><span class="skeleton skeleton-kpi" aria-hidden="true"></span></h3><small class="text-muted">Por Cobrar</small></div>
                             <i class="bi bi-hourglass-split fs-1 text-warning"></i>
                           </div>
                         </div>
@@ -282,7 +366,16 @@
                 </div>
                 <div class="card mt-4 p-3 shadow-sm">
                     <h3>Tendencia de Ingresos</h3>
-                    <div class="chart-container-responsive"><canvas id="incomeChart"></canvas></div>
+                    <div class="chart-container-responsive chart-canvas-frame">
+                        <div class="chart-loading-skeleton" aria-hidden="true">
+                            <span class="skeleton skeleton-line" style="height:34%;width:13%"></span>
+                            <span class="skeleton skeleton-line" style="height:58%;width:13%"></span>
+                            <span class="skeleton skeleton-line" style="height:42%;width:13%"></span>
+                            <span class="skeleton skeleton-line" style="height:78%;width:13%"></span>
+                            <span class="skeleton skeleton-line" style="height:52%;width:13%"></span>
+                        </div>
+                        <canvas id="incomeChart"></canvas>
+                    </div>
                 </div>
 
                 <div class="row mt-4 dashboard-command-center">
@@ -293,7 +386,7 @@
                                 <button type="button" class="btn btn-sm btn-link text-decoration-none" onclick="app.mostrarSeccion('historial-proyectos')">Ver todos</button>
                             </div>
                             <ul id="dashboard-proyectos-recientes" class="list-group list-group-flush">
-                                <li class="list-group-item text-muted small py-3">Cargando...</li>
+                                <li class="list-group-item skeleton-row" aria-hidden="true"><span class="skeleton skeleton-line w-75"></span></li>
                             </ul>
                         </div>
                     </div>
@@ -304,7 +397,7 @@
                                 <button type="button" class="btn btn-sm btn-link text-decoration-none" onclick="app.mostrarSeccion('pagos')">Ver todos</button>
                             </div>
                             <ul id="dashboard-pagos-pendientes" class="list-group list-group-flush">
-                                <li class="list-group-item text-muted small py-3">Cargando...</li>
+                                <li class="list-group-item skeleton-row" aria-hidden="true"><span class="skeleton skeleton-line w-75"></span></li>
                             </ul>
                         </div>
                     </div>
@@ -330,7 +423,7 @@
                                             </tr>
                                         </thead>
                                         <tbody id="tablaProximosPagosBody">
-                                            <tr><td colspan="5" class="text-center text-muted">Cargando...</td></tr>
+                                            <tr class="skeleton-row" aria-hidden="true"><td colspan="5"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                         </tbody>
                                     </table>
                                 </div>
@@ -343,13 +436,31 @@
                         <div class="col-md-6 mb-3">
                             <div class="card shadow-sm h-100"><div class="card-body">
                                 <h5 class="card-title">Cobrado vs Pendiente</h5>
-                                <canvas id="chartCobradoPendiente"></canvas>
+                                <div class="chart-canvas-frame">
+                                    <div class="chart-loading-skeleton" aria-hidden="true">
+                                        <span class="skeleton skeleton-line" style="height:34%;width:13%"></span>
+                                        <span class="skeleton skeleton-line" style="height:58%;width:13%"></span>
+                                        <span class="skeleton skeleton-line" style="height:42%;width:13%"></span>
+                                        <span class="skeleton skeleton-line" style="height:78%;width:13%"></span>
+                                        <span class="skeleton skeleton-line" style="height:52%;width:13%"></span>
+                                    </div>
+                                    <canvas id="chartCobradoPendiente"></canvas>
+                                </div>
                             </div></div>
                         </div>
                         <div class="col-md-6 mb-3">
                             <div class="card shadow-sm h-100"><div class="card-body">
                                 <h5 class="card-title">Pólizas por Periodo</h5>
-                                <canvas id="chartPolizasPeriodo"></canvas>
+                                <div class="chart-canvas-frame">
+                                    <div class="chart-loading-skeleton" aria-hidden="true">
+                                        <span class="skeleton skeleton-line" style="height:34%;width:13%"></span>
+                                        <span class="skeleton skeleton-line" style="height:58%;width:13%"></span>
+                                        <span class="skeleton skeleton-line" style="height:42%;width:13%"></span>
+                                        <span class="skeleton skeleton-line" style="height:78%;width:13%"></span>
+                                        <span class="skeleton skeleton-line" style="height:52%;width:13%"></span>
+                                    </div>
+                                    <canvas id="chartPolizasPeriodo"></canvas>
+                                </div>
                             </div></div>
                         </div>
                     </div>
@@ -357,7 +468,16 @@
                         <div class="col-12 mb-3">
                             <div class="card shadow-sm"><div class="card-body">
                                 <h5 class="card-title">Pólizas Vendidas por Asesor</h5>
-                                <canvas id="chartVentasAsesor"></canvas>
+                                <div class="chart-canvas-frame">
+                                    <div class="chart-loading-skeleton" aria-hidden="true">
+                                        <span class="skeleton skeleton-line" style="height:34%;width:13%"></span>
+                                        <span class="skeleton skeleton-line" style="height:58%;width:13%"></span>
+                                        <span class="skeleton skeleton-line" style="height:42%;width:13%"></span>
+                                        <span class="skeleton skeleton-line" style="height:78%;width:13%"></span>
+                                        <span class="skeleton skeleton-line" style="height:52%;width:13%"></span>
+                                    </div>
+                                    <canvas id="chartVentasAsesor"></canvas>
+                                </div>
                             </div></div>
                         </div>
                     </div>
@@ -448,7 +568,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="tablaPagosSegurosBody">
-                                    <tr><td colspan="7" class="text-center text-muted">Cargando...</td></tr>
+                                    <tr class="skeleton-row" aria-hidden="true"><td colspan="7"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                 </tbody>
                             </table>
                             <div id="paginacionGestionPagos" class="d-flex justify-content-between align-items-center mt-3 p-2 rounded paginacion-container"></div>
@@ -510,7 +630,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="tablaPagosSegurosBody">
-                                    <tr><td colspan="7" class="text-center text-muted">Cargando...</td></tr>
+                                    <tr class="skeleton-row" aria-hidden="true"><td colspan="7"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -696,7 +816,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="tablaPagosSegurosBody">
-                                    <tr><td colspan="7" class="text-center text-muted">Cargando...</td></tr>
+                                    <tr class="skeleton-row" aria-hidden="true"><td colspan="7"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -736,7 +856,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="tablaPagosSegurosBody">
-                                    <tr><td colspan="7" class="text-center text-muted">Cargando...</td></tr>
+                                    <tr class="skeleton-row" aria-hidden="true"><td colspan="7"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -791,7 +911,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="tablaPagosSegurosBody">
-                                    <tr><td colspan="7" class="text-center text-muted">Cargando...</td></tr>
+                                    <tr class="skeleton-row" aria-hidden="true"><td colspan="7"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -877,7 +997,7 @@
                                             </tr>
                                         </thead>
                                         <tbody id="tablaPapeleraBody">
-                                            <tr><td colspan="7" class="text-center text-muted">Cargando pólizas...</td></tr>
+                                            <tr class="skeleton-row" aria-hidden="true"><td colspan="7"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                         </tbody>
                                     </table>
                                 </div>
@@ -897,7 +1017,7 @@
                                             </tr>
                                         </thead>
                                         <tbody id="tablaPapeleraClientesBody">
-                                            <tr><td colspan="5" class="text-center text-muted">Cargando clientes...</td></tr>
+                                            <tr class="skeleton-row" aria-hidden="true"><td colspan="5"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                         </tbody>
                                     </table>
                                 </div>
@@ -917,7 +1037,7 @@
                                             </tr>
                                         </thead>
                                         <tbody id="tablaPapeleraUsuariosBody">
-                                            <tr><td colspan="5" class="text-center text-muted">Cargando usuarios...</td></tr>
+                                            <tr class="skeleton-row" aria-hidden="true"><td colspan="5"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                         </tbody>
                                     </table>
                                 </div>
@@ -959,7 +1079,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="tablaPagosSegurosBody">
-                                    <tr><td colspan="7" class="text-center text-muted">Cargando...</td></tr>
+                                    <tr class="skeleton-row" aria-hidden="true"><td colspan="7"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -1020,7 +1140,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="tablaPagosSegurosBody">
-                                    <tr><td colspan="7" class="text-center text-muted">Cargando...</td></tr>
+                                    <tr class="skeleton-row" aria-hidden="true"><td colspan="7"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -1084,7 +1204,7 @@
                                         </tr>
                                     </thead>
                                     <tbody id="tabla-backups-drive-body">
-                                        <tr><td colspan="4" class="text-center text-muted">Cargando backups de Google Drive...</td></tr>
+                                        <tr class="skeleton-row" aria-hidden="true"><td colspan="4"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                     </tbody>
                                 </table>
                             </div>
@@ -1118,7 +1238,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="tablaPagosSegurosBody">
-                                    <tr><td colspan="7" class="text-center text-muted">Cargando...</td></tr>
+                                    <tr class="skeleton-row" aria-hidden="true"><td colspan="7"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -1168,7 +1288,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="tablaPagosSegurosBody">
-                                    <tr><td colspan="7" class="text-center text-muted">Cargando...</td></tr>
+                                    <tr class="skeleton-row" aria-hidden="true"><td colspan="7"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -1239,7 +1359,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="tablaPagosSegurosBody">
-                                    <tr><td colspan="7" class="text-center text-muted">Cargando...</td></tr>
+                                    <tr class="skeleton-row" aria-hidden="true"><td colspan="7"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -1433,7 +1553,7 @@
                                                 </tr>
                                             </thead>
                                             <tbody id="tabla-reporte-cobranza-body">
-                                                <tr><td colspan="6" class="text-center text-muted">Cargando recibos...</td></tr>
+                                                <tr class="skeleton-row" aria-hidden="true"><td colspan="6"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                             </tbody>
                                         </table>
                                     </div>
@@ -1479,7 +1599,7 @@
                             <button type="button" id="btn-actualizar-cobranza" class="btn btn-outline-primary cobranza-header-btn">
                                 <i class="bi bi-arrow-clockwise"></i> Actualizar
                             </button>
-                            <span class="badge bg-info cobranza-date-badge" id="fecha-cobranza">Cargando fecha...</span>
+                            <span class="badge bg-info cobranza-date-badge" id="fecha-cobranza"><span class="skeleton skeleton-line" style="width:7rem" aria-hidden="true"></span></span>
                         </div>
                     </div>
                     <div class="card-body cobranza-card-body">
@@ -1492,11 +1612,11 @@
                                     <button type="button" class="btn btn-outline-success btn-sm" data-filtro-dias="gracia" aria-pressed="false">En Gracia (16 - 45 días)</button>
                                 </div>
                                 <div class="cobranza-filter-quick-actions">
-                                    <span id="contadorCobranza" class="cobranza-record-count" aria-live="polite">Cargando pólizas...</span>
+                                    <span id="contadorCobranza" class="cobranza-record-count" aria-live="polite"><span class="skeleton skeleton-line" style="width:4rem" aria-hidden="true"></span></span>
                                     <label class="cobranza-zero-filter" for="filtroCobranzaEnCeros">
                                         <input id="filtroCobranzaEnCeros" class="form-check-input" type="checkbox" onchange="app.filtrarCobranzaUI()">
                                         <span>En ceros / Sin recibos</span>
-                                        <span id="contadorCobranzaEnCeros" class="badge rounded-pill bg-warning text-dark">0</span>
+                                        <span id="contadorCobranzaEnCeros" class="badge rounded-pill bg-warning text-dark"><span class="skeleton skeleton-line" style="width:1rem" aria-hidden="true"></span></span>
                                     </label>
                                     <span id="indicadorPresetCobranza" class="badge rounded-pill bg-primary-subtle text-primary-emphasis" hidden></span>
                                     <label for="tamanoPaginaCobranza" class="cobranza-page-size-label">Mostrar:</label>
@@ -2053,7 +2173,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="tablaClientesBody">
-                                    <tr><td colspan="5" class="text-center text-muted">Cargando...</td></tr>
+                                    <tr class="skeleton-row" aria-hidden="true"><td colspan="5"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -2162,7 +2282,7 @@
                   </tr>
                 </thead>
                 <tbody id="tablaPolicasClienteBody">
-                  <tr><td colspan="6" class="text-center text-muted">Cargando...</td></tr>
+                  <tr class="skeleton-row" aria-hidden="true"><td colspan="6"><span class="skeleton skeleton-line w-50"></span></td></tr>
                 </tbody>
               </table>
             </div>
@@ -2696,7 +2816,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="tablaPagosSegurosBody">
-                                    <tr><td colspan="7" class="text-center text-muted">Cargando...</td></tr>
+                                    <tr class="skeleton-row" aria-hidden="true"><td colspan="7"><span class="skeleton skeleton-line w-50"></span></td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -2954,9 +3074,6 @@
   <script src="https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/flatpickr.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/flatpickr@4.6.13/dist/l10n/es.js"></script>
   <script src='https://cdn.jsdelivr.net/npm/fullcalendar@6.1.17/index.global.min.js'></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-  <script>window.jsPDF = window.jspdf.jsPDF;</script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.4/jspdf.plugin.autotable.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
 
   <!-- FASE 3-4: SOCKET.IO Y CHAT SYSTEM -->
@@ -2965,6 +3082,126 @@
   <script src="public/js/utils/logger.js"></script>
   <script src="public/js/chat/SocketClient.js"></script>
   <script src="public/js/chat/ChatManager.js"></script>
+  <script>
+    (function () {
+      var libraryPromises = new Map();
+      var scriptPromises = new Map();
+      var libraryUrls = {
+        xlsx: 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',
+        jspdf: [
+          'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
+          'https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.4/jspdf.plugin.autotable.min.js'
+        ],
+        pdfjs: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'
+      };
+      var pdfWorkerUrl = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+      function getLoadedLibrary(name) {
+        if (name === 'xlsx') return window.XLSX || null;
+        if (name === 'jspdf') {
+          var jsPDFConstructor = window.jspdf && window.jspdf.jsPDF || window.jsPDF;
+          return typeof jsPDFConstructor === 'function'
+            && jsPDFConstructor.API
+            && typeof jsPDFConstructor.API.autoTable === 'function'
+            ? jsPDFConstructor
+            : null;
+        }
+        if (name === 'pdfjs' && window.pdfjsLib) {
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+          return window.pdfjsLib;
+        }
+        return null;
+      }
+
+      function loadScript(src) {
+        if (scriptPromises.has(src)) return scriptPromises.get(src);
+
+        var script = document.createElement('script');
+        script.src = src;
+        script.async = true;
+        var pending = new Promise(function (resolve, reject) {
+          var settled = false;
+          var timeoutId = window.setTimeout(function () {
+            if (settled) return;
+            settled = true;
+            script.remove();
+            reject(new Error('Tiempo agotado al cargar la librería: ' + src));
+          }, 20000);
+
+          script.onload = function () {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timeoutId);
+            resolve();
+          };
+          script.onerror = function () {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timeoutId);
+            script.remove();
+            reject(new Error('No se pudo cargar la librería: ' + src));
+          };
+          document.head.appendChild(script);
+        });
+
+        scriptPromises.set(src, pending);
+        pending.catch(function () {
+          if (scriptPromises.get(src) === pending) scriptPromises.delete(src);
+        });
+        return pending;
+      }
+
+      async function loadLibrary(name) {
+        if (name === 'xlsx') {
+          await loadScript(libraryUrls.xlsx);
+        } else if (name === 'jspdf') {
+          var jsPDFConstructor = window.jspdf && window.jspdf.jsPDF || window.jsPDF;
+          if (typeof jsPDFConstructor !== 'function') {
+            await loadScript(libraryUrls.jspdf[0]);
+            jsPDFConstructor = window.jspdf && window.jspdf.jsPDF || window.jsPDF;
+          }
+          if (typeof jsPDFConstructor !== 'function') {
+            throw new Error('jsPDF no expuso su constructor después de cargar.');
+          }
+          if (!jsPDFConstructor.API || typeof jsPDFConstructor.API.autoTable !== 'function') {
+            await loadScript(libraryUrls.jspdf[1]);
+          }
+          if (!jsPDFConstructor.API || typeof jsPDFConstructor.API.autoTable !== 'function') {
+            throw new Error('No se pudo cargar la extensión AutoTable para jsPDF.');
+          }
+          window.jsPDF = jsPDFConstructor;
+        } else if (name === 'pdfjs') {
+          await loadScript(libraryUrls.pdfjs);
+          if (!window.pdfjsLib) {
+            throw new Error('PDF.js no expuso su API después de cargar.');
+          }
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+        } else {
+          throw new Error('Librería no reconocida: ' + name);
+        }
+
+        var library = getLoadedLibrary(name);
+        if (!library) throw new Error('La librería solicitada no quedó disponible: ' + name);
+        return library;
+      }
+
+      window.ensureLibrary = function (name) {
+        var loaded = getLoadedLibrary(name);
+        if (loaded) return Promise.resolve(loaded);
+        if (!libraryUrls[name]) {
+          return Promise.reject(new Error('Librería no reconocida: ' + name));
+        }
+        if (libraryPromises.has(name)) return libraryPromises.get(name);
+
+        var pending = loadLibrary(name);
+        libraryPromises.set(name, pending);
+        pending.catch(function () {
+          if (libraryPromises.get(name) === pending) libraryPromises.delete(name);
+        });
+        return pending;
+      };
+    })();
+  </script>
   <script src="script.js"></script>
   <script src="public/js/chat/ChatWidget.js"></script>
   <script src="public/js/chat/SupportWidget.js"></script>
@@ -2979,13 +3216,6 @@
   <!-- CORRECCIÓN 403 DRIVE: Formateador de URLs de Google Drive para iframes -->
   <script src="public/js/googleDriveUrlFormatter.js"></script>
 
-  <!-- PDF.js para previsualización de documentos -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-  <script>
-    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-  </script>
-  
-  
   <!-- BIBLIOTECAS GOOGLE DRIVE -->
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="https://apis.google.com/js/api.js" async defer></script>

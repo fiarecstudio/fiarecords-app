@@ -768,6 +768,8 @@ let proyectoIdEnEdicion = null;
 
     function toggleTheme(isDark) {
         document.body.classList.toggle('dark-mode', isDark);
+        document.documentElement.setAttribute('data-bs-theme', isDark ? 'dark' : 'light');
+        document.documentElement.classList.toggle('dark-mode-preload', isDark);
         localStorage.setItem('theme', isDark ? 'dark' : 'light'); // El tema sí puede ir en localStorage (pesa 5 bytes)
         document.querySelectorAll('.theme-switch-checkbox').forEach(chk => {
             if (chk.checked !== isDark) {
@@ -775,6 +777,175 @@ let proyectoIdEnEdicion = null;
             }
         });
         actualizarTemaIframeCorreo(isDark);
+        actualizarTemaGraficas();
+    }
+
+    function obtenerPaletaGraficas() {
+        const dark = document.body.classList.contains('dark-mode');
+        return {
+            text: dark ? '#e4e4e7' : '#334155',
+            muted: dark ? '#a1a1aa' : '#64748b',
+            grid: dark ? 'rgba(161, 161, 170, 0.22)' : 'rgba(100, 116, 139, 0.18)',
+            border: dark ? '#52525b' : '#cbd5e1',
+            tooltip: dark ? '#27272a' : '#ffffff',
+            tooltipBorder: dark ? '#52525b' : '#cbd5e1'
+        };
+    }
+
+    function formatearValorGrafica(value, currency = 'MXN') {
+        const numericValue = Number(value);
+        return new Intl.NumberFormat('es-MX', {
+            ...(currency ? { style: 'currency', currency } : {}),
+            maximumFractionDigits: 0
+        }).format(Number.isFinite(numericValue) ? numericValue : 0);
+    }
+
+    function crearOpcionesDashboardChart({ currency = null, integer = false, compactTicks = false } = {}) {
+        const palette = obtenerPaletaGraficas();
+        return {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            animation: { duration: 250 },
+            font: { family: 'Inter, sans-serif' },
+            scales: {
+                x: {
+                    grid: { display: false, color: palette.grid },
+                    border: { color: palette.border },
+                    ticks: {
+                        color: palette.text,
+                        font: { family: 'Inter, sans-serif', size: 11 },
+                        maxRotation: compactTicks ? 45 : 0,
+                        minRotation: 0,
+                        autoSkip: !compactTicks
+                    }
+                },
+                y: {
+                    beginAtZero: true,
+                    grid: { color: palette.grid },
+                    border: { display: false },
+                    ticks: {
+                        color: palette.text,
+                        font: { family: 'Inter, sans-serif', size: 11 },
+                        precision: integer ? 0 : undefined,
+                        callback: value => currency
+                            ? formatearValorGrafica(value, currency)
+                            : integer
+                                ? new Intl.NumberFormat('es-MX', { maximumFractionDigits: 0 }).format(Number(value) || 0)
+                                : value
+                    }
+                }
+            },
+            plugins: {
+                legend: {
+                    position: 'bottom',
+                    labels: {
+                        color: palette.text,
+                        font: { family: 'Inter, sans-serif', size: 11 },
+                        usePointStyle: true,
+                        boxWidth: 8,
+                        padding: 16
+                    }
+                },
+                tooltip: {
+                    backgroundColor: palette.tooltip,
+                    titleColor: palette.text,
+                    bodyColor: palette.text,
+                    borderColor: palette.tooltipBorder,
+                    borderWidth: 1,
+                    padding: 10,
+                    titleFont: { family: 'Poppins, sans-serif', weight: '600' },
+                    bodyFont: { family: 'Inter, sans-serif' },
+                    callbacks: currency ? {
+                        label: context => `${context.dataset.label || ''}: ${formatearValorGrafica(
+                            context.parsed.y,
+                            currency
+                        )}`
+                    } : undefined
+                }
+            }
+        };
+    }
+
+    function crearGradienteDashboard(chart) {
+        const area = chart.chartArea;
+        if (!area) return 'rgba(99, 102, 241, 0.2)';
+        const gradient = chart.ctx.createLinearGradient(0, area.bottom, 0, area.top);
+        gradient.addColorStop(0, 'rgba(99, 102, 241, 0.03)');
+        gradient.addColorStop(1, 'rgba(139, 92, 246, 0.32)');
+        return gradient;
+    }
+
+    function setDashboardChartState(canvasId, state, details = {}) {
+        const canvas = document.getElementById(canvasId);
+        const frame = canvas?.parentElement;
+        if (!canvas || !frame) return;
+        const skeleton = frame.querySelector('.chart-loading-skeleton');
+        let emptyState = frame.querySelector('.chart-empty-state');
+
+        canvas.style.visibility = state === 'ready' ? 'visible' : 'hidden';
+        if (skeleton) skeleton.hidden = state !== 'loading';
+        if (state === 'empty' || state === 'error') {
+            if (!emptyState) {
+                emptyState = document.createElement('div');
+                emptyState.className = 'chart-empty-state';
+                frame.appendChild(emptyState);
+            }
+            const actionKey = details.actionKey || `retry-chart-${canvasId}`;
+            emptyState.innerHTML = createEmptyStateMarkup({
+                icon: state === 'error' ? 'bi-exclamation-triangle' : 'bi-graph-up',
+                title: details.title || 'Sin datos para mostrar',
+                message: details.message || 'No hay información disponible para este periodo.',
+                actionLabel: details.actionLabel || null,
+                actionKey: details.actionLabel ? actionKey : null
+            });
+            if (details.actionLabel && details.onAction) {
+                bindEmptyStateAction(emptyState, actionKey, details.onAction);
+            }
+        } else if (emptyState) {
+            emptyState.remove();
+        }
+        frame.dataset.chartState = state;
+    }
+
+    function actualizarTemaGraficas() {
+        if (typeof Chart === 'undefined') return;
+        const palette = obtenerPaletaGraficas();
+        const charts = [
+            chartInstance,
+            window.instanciaChartCobrado,
+            window.instanciaChartPolizas,
+            window.instanciaChartVentas,
+            window.chartTiposSeguroInstance,
+            window.chartVencimientosInstance
+        ].filter((chart, index, list) => chart && list.indexOf(chart) === index);
+
+        charts.forEach(chart => {
+            chart.options.color = palette.text;
+            const scales = chart.options.scales;
+            if (scales) {
+                Object.keys(scales).forEach(scaleName => {
+                    const scale = scales[scaleName];
+                    if (scale.ticks) {
+                        scale.ticks.color = palette.text;
+                    }
+                    if (scale.grid) scale.grid.color = palette.grid;
+                    if (scale.border) scale.border.color = palette.border;
+                });
+            }
+            const plugins = chart.options.plugins;
+            if (plugins?.legend?.labels) {
+                plugins.legend.labels.color = palette.text;
+            }
+            if (plugins?.tooltip) {
+                plugins.tooltip.backgroundColor = palette.tooltip;
+                plugins.tooltip.titleColor = palette.text;
+                plugins.tooltip.bodyColor = palette.text;
+                plugins.tooltip.borderColor = palette.tooltipBorder;
+                plugins.tooltip.borderWidth = 1;
+            }
+            chart.update('none');
+        });
     }
 
     function safeDate(dateStr) {
@@ -855,17 +1026,103 @@ let proyectoIdEnEdicion = null;
         container.querySelector(`[data-empty-action="${actionKey}"]`)?.addEventListener('click', handler);
     }
 
+    function renderTableState(tbody, {
+        colspan,
+        icon = 'bi-inbox',
+        title,
+        message,
+        actionLabel = null,
+        actionKey = null,
+        onAction = null,
+        variant = 'empty'
+    }) {
+        if (!tbody) return;
+        tbody.removeAttribute('aria-busy');
+        tbody.innerHTML = `<tr class="table-state-row table-state-${variant}">
+            <td colspan="${colspan}" class="empty-state-cell">${createEmptyStateMarkup({
+                icon,
+                title,
+                message,
+                actionLabel,
+                actionKey
+            })}</td>
+        </tr>`;
+        if (actionKey && onAction) bindEmptyStateAction(tbody, actionKey, onAction);
+    }
+
+    function renderTableErrorNotice(tbody, {
+        colspan,
+        title,
+        message,
+        actionKey,
+        onAction
+    }) {
+        if (!tbody) return;
+        tbody.querySelector('.table-load-error')?.remove();
+        const row = document.createElement('tr');
+        row.className = 'table-state-row table-state-error table-load-error';
+        row.innerHTML = `<td colspan="${colspan}" class="empty-state-cell">${createEmptyStateMarkup({
+            icon: 'bi-exclamation-triangle',
+            title,
+            message,
+            actionLabel: 'Reintentar',
+            actionKey
+        })}</td>`;
+        tbody.prepend(row);
+        bindEmptyStateAction(row, actionKey, onAction);
+    }
+
+    function renderInlineRetryNotice(container, { title, message, actionKey, onAction }) {
+        if (!container) return;
+        container.querySelector('.load-error-notice')?.remove();
+        const notice = document.createElement(container.tagName === 'UL' ? 'li' : 'div');
+        notice.className = `load-error-notice${container.tagName === 'UL' ? ' list-group-item border-0 p-0' : ''}`;
+        notice.innerHTML = createEmptyStateMarkup({
+            icon: 'bi-exclamation-triangle',
+            title,
+            message,
+            actionLabel: 'Reintentar',
+            actionKey
+        });
+        container.prepend(notice);
+        bindEmptyStateAction(notice, actionKey, onAction);
+    }
+
     function renderTableSkeleton(tbody, labels, rowCount = 4) {
         const widths = [48, 68, 38, 58, 74, 44, 62, 52, 35];
         tbody.setAttribute('aria-busy', 'true');
         tbody.innerHTML = Array.from({ length: rowCount }, (_, rowIndex) => `
-            <tr aria-hidden="true">
+            <tr class="skeleton-row" aria-hidden="true">
                 ${labels.map((label, columnIndex) => {
                     const width = widths[(rowIndex * 3 + columnIndex) % widths.length];
-                    return `<td data-label="${escapeHTML(label)}"><span class="skeleton" style="width:${width}%"></span></td>`;
+                    return `<td data-label="${escapeHTML(label)}"><span class="skeleton skeleton-line" style="width:${width}%"></span></td>`;
                 }).join('')}
             </tr>
         `).join('');
+    }
+
+    function renderListSkeleton(list, rowCount = 3) {
+        if (!list) return;
+        list.setAttribute('aria-busy', 'true');
+        list.innerHTML = Array.from({ length: rowCount }, (_, index) => `
+            <li class="list-group-item skeleton-row" aria-hidden="true">
+                <span class="skeleton skeleton-line" style="width:${[58, 76, 64][index % 3]}%"></span>
+            </li>
+        `).join('');
+    }
+
+    function renderCardSkeletons(container, cardCount = 3) {
+        if (!container) return;
+        container.setAttribute('aria-busy', 'true');
+        container.innerHTML = `<div class="row g-3">${Array.from({ length: cardCount }, () => `
+            <div class="col-md-4 col-sm-6">
+                <div class="skeleton-card" aria-hidden="true">
+                    <span class="skeleton skeleton-line w-50"></span>
+                    <span class="skeleton skeleton-line w-75"></span>
+                    <span class="skeleton skeleton-line w-100"></span>
+                </div>
+            </div>
+        `).join('')}</div>`;
     }
 
     function renderEmailListSkeleton(list, rowCount = 4) {
@@ -1757,36 +2014,64 @@ let proyectoIdEnEdicion = null;
                 } else if (incomeChart) {
                     if (cardIngresos) cardIngresos.style.display = 'block';
                     if (chartContainer) chartContainer.style.display = 'block';
-                    if (kpiIngresos) kpiIngresos.textContent = formatCurrency(stats.ingresosMes);
+                    if (kpiIngresos) {
+                        kpiIngresos.textContent = stats.ingresosMes == null
+                            ? '—'
+                            : formatCurrency(stats.ingresosMes);
+                    }
 
-                    const ctx = incomeChart.getContext('2d');
-                    if (chartInstance) chartInstance.destroy();
                     const labels = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
-                    const dataValues = stats.monthlyIncome || Array(12).fill(0);
-                    const colorTextoGraficas = document.body.classList.contains('dark-mode') ? '#e4e4e7' : '#1f2937';
-                    const ticksCompactos = window.innerWidth <= 1024
-                        ? { autoSkip: false, maxRotation: 45, minRotation: 0 }
-                        : { autoSkip: false };
-                    chartInstance = new Chart(ctx, {
-                        type: 'line',
-                        data: { labels, datasets: [{ label: 'Ingresos ($)', data: dataValues, borderColor: '#6366f1', backgroundColor: 'rgba(99, 102, 241, 0.2)', fill: true, tension: 0.4 }] },
-                        options: {
-                            responsive: true,
-                            maintainAspectRatio: false,
-                            scales: {
-                                x: { ticks: { color: colorTextoGraficas, font: { size: 12 }, display: true, ...ticksCompactos } },
-                                y: { ticks: { color: colorTextoGraficas, font: { size: 12 } } }
+                    const dataValues = Array.isArray(stats.monthlyIncome)
+                        ? stats.monthlyIncome
+                        : Array(12).fill(0);
+                    const tieneIngresos = dataValues.some(value =>
+                        Number.isFinite(Number(value)) && Number(value) !== 0
+                    );
+                    if (chartInstance) {
+                        chartInstance.destroy();
+                        chartInstance = null;
+                    }
+                    if (!tieneIngresos) {
+                        setDashboardChartState('incomeChart', 'empty', {
+                            title: 'Sin ingresos en este periodo',
+                            message: 'Cuando se registren ingresos, su tendencia aparecerá aquí.'
+                        });
+                    } else {
+                        const chartOptions = crearOpcionesDashboardChart({
+                            currency: 'MXN',
+                            compactTicks: window.innerWidth <= 768
+                        });
+                        chartOptions.plugins.legend = { display: false };
+                        chartInstance = new Chart(incomeChart.getContext('2d'), {
+                            type: 'line',
+                            data: {
+                                labels,
+                                datasets: [{
+                                    label: 'Ingresos',
+                                    data: dataValues,
+                                    borderColor: '#6366f1',
+                                    backgroundColor: context => crearGradienteDashboard(context.chart),
+                                    fill: true,
+                                    tension: 0.35,
+                                    borderWidth: 3,
+                                    pointRadius: 3,
+                                    pointHoverRadius: 5,
+                                    pointBackgroundColor: '#8b5cf6'
+                                }]
                             },
-                            plugins: {
-                                legend: { labels: { color: colorTextoGraficas, font: { size: 12 } } }
-                            }
-                        }
-                    });
+                            options: chartOptions
+                        });
+                        setDashboardChartState('incomeChart', 'ready');
+                    }
                 }
                 const proyectosActivos = document.getElementById('kpi-proyectos-activos');
                 const proyectosPorCobrar = document.getElementById('kpi-proyectos-por-cobrar');
-                if (proyectosActivos) proyectosActivos.textContent = stats.proyectosActivos || 0;
-                if (proyectosPorCobrar) proyectosPorCobrar.textContent = stats.proyectosPorCobrar || 0;
+                if (proyectosActivos) {
+                    proyectosActivos.textContent = stats.proyectosActivos == null ? '—' : stats.proyectosActivos;
+                }
+                if (proyectosPorCobrar) {
+                    proyectosPorCobrar.textContent = stats.proyectosPorCobrar == null ? '—' : stats.proyectosPorCobrar;
+                }
                 renderDashboardCommandCenter();
             };
 
@@ -1804,16 +2089,36 @@ let proyectoIdEnEdicion = null;
                             if (statsFrescos?.offline) return;
                             dashboardStatsCache = statsFrescos;
                             guardarRespaldoOffline('backup_dashboard', statsFrescos);
+                            document.getElementById('dashboard')?.querySelector('.load-error-notice')?.remove();
                             renderizar(statsFrescos);
                         })
-                        .catch(error => console.warn('[cargarDashboard] Revalidación en segundo plano falló:', error));
+                        .catch(error => {
+                            console.warn('[cargarDashboard] Revalidación en segundo plano falló:', error);
+                            renderInlineRetryNotice(document.getElementById('dashboard'), {
+                                title: 'No se pudo actualizar el dashboard',
+                                message: 'Se muestran los datos guardados; vuelve a intentar para sincronizar.',
+                                actionKey: 'retry-dashboard-refresh',
+                                onAction: () => cargarDashboard(true)
+                            });
+                        });
                 }
                 return;
             }
 
+            ['kpi-ingresos-mes', 'kpi-proyectos-activos', 'kpi-proyectos-por-cobrar'].forEach(id => {
+                const kpi = document.getElementById(id);
+                if (kpi) kpi.innerHTML = '<span class="skeleton skeleton-kpi" aria-hidden="true"></span>';
+            });
+            setDashboardChartState('incomeChart', 'loading');
             const stats = await fetchAPI('/api/dashboard/stats');
             if (stats?.offline) {
                 showToast('Modo Offline: No hay métricas locales disponibles.', 'info');
+                setDashboardChartState('incomeChart', 'error', {
+                    title: 'No se pudieron cargar los ingresos',
+                    message: 'Comprueba tu conexión e inténtalo de nuevo.',
+                    actionLabel: 'Reintentar',
+                    onAction: () => cargarDashboard(true)
+                });
                 return;
             }
             dashboardStatsCache = stats;
@@ -1821,6 +2126,27 @@ let proyectoIdEnEdicion = null;
             renderizar(stats);
         } catch (e) {
             if (!esErrorOffline(e)) console.error('Error cargando dashboard:', e);
+            setDashboardChartState('incomeChart', 'error', {
+                title: 'No se pudieron cargar los ingresos',
+                message: 'Comprueba tu conexión con el servidor e inténtalo de nuevo.',
+                actionLabel: 'Reintentar',
+                onAction: () => cargarDashboard(true)
+            });
+            const dashboard = document.getElementById('dashboard');
+            if (dashboard) {
+                let errorState = document.getElementById('dashboard-mount-error');
+                if (!errorState) {
+                    errorState = document.createElement('div');
+                    errorState.id = 'dashboard-mount-error';
+                    errorState.className = 'alert alert-danger d-flex align-items-center justify-content-between gap-3';
+                    dashboard.prepend(errorState);
+                }
+                errorState.innerHTML = '<span><strong>No se pudo montar el dashboard.</strong> Puedes volver a intentar la carga.</span><button type="button" class="btn btn-danger btn-sm" id="dashboard-retry-button">Reintentar</button>';
+                document.getElementById('dashboard-retry-button')?.addEventListener('click', () => {
+                    errorState.remove();
+                    cargarDashboard(true);
+                }, { once: true });
+            }
         }
     }
 
@@ -2043,7 +2369,7 @@ let proyectoIdEnEdicion = null;
                         ${['En Proceso', 'Contactado', 'Renovada', 'Cancelada'].map(status => `
                             <div class="border rounded p-2 flex-fill">
                                 <div class="small text-muted">${status}</div>
-                                <strong>${Number(renovaciones[status]) || 0}</strong>
+                                <strong>${renovaciones[status] == null ? '—' : Number(renovaciones[status]) || 0}</strong>
                             </div>`).join('')}
                     </div>
                 </div></div>
@@ -2102,17 +2428,23 @@ let proyectoIdEnEdicion = null;
 
         contenedor.innerHTML = `<div class="row g-3 mb-4">${indicadores.map(indicador => {
             const datos = resumen[indicador.key] || {};
-            const cantidad = Number(datos.recibos) || 0;
-            const montoMXN = Number(datos.montoMXN) || 0;
-            const montoUSD = Number(datos.montoUSD) || 0;
+            const cantidad = datos.recibos == null ? null : Number(datos.recibos);
+            const montoMXN = datos.montoMXN == null ? null : Number(datos.montoMXN);
+            const montoUSD = datos.montoUSD == null ? null : Number(datos.montoUSD);
             const esTotal = indicador.tipo === 'pendiente';
-            const montoPrincipalUSD = montoMXN <= 0 && montoUSD > 0;
+            const montoPrincipalUSD = montoUSD !== null && (montoMXN === null || (montoMXN <= 0 && montoUSD > 0));
             const principal = esTotal
-                ? formatCurrency(montoPrincipalUSD ? montoUSD : montoMXN, montoPrincipalUSD ? 'USD' : 'MXN')
-                : `${cantidad} recibos`;
+                ? montoMXN === null && montoUSD === null
+                    ? '—'
+                    : formatCurrency(montoPrincipalUSD ? montoUSD : (montoMXN ?? 0), montoPrincipalUSD ? 'USD' : 'MXN')
+                : cantidad === null ? '—' : `${cantidad} recibos`;
             const detalle = esTotal
-                ? `${cantidad} recibos · ${formatCurrency(montoMXN, 'MXN')} · ${formatCurrency(montoUSD, 'USD')}`
-                : `${formatCurrency(montoMXN, 'MXN')} · ${formatCurrency(montoUSD, 'USD')}`;
+                ? cantidad === null && montoMXN === null && montoUSD === null
+                    ? 'Datos no disponibles'
+                    : `${cantidad ?? '—'} recibos · ${montoMXN === null ? '—' : formatCurrency(montoMXN, 'MXN')} · ${montoUSD === null ? '—' : formatCurrency(montoUSD, 'USD')}`
+                : montoMXN === null && montoUSD === null
+                    ? 'Datos no disponibles'
+                    : `${montoMXN === null ? '—' : formatCurrency(montoMXN, 'MXN')} · ${montoUSD === null ? '—' : formatCurrency(montoUSD, 'USD')}`;
             return `
                 <div class="col-12 col-sm-6 col-xl-3">
                     <div class="card kpi-card h-100 border-start border-4 border-${indicador.color} p-3" role="button" tabindex="0"
@@ -2154,11 +2486,14 @@ let proyectoIdEnEdicion = null;
                     || leerRespaldoOffline('backup_dashboard_seguros', claveCache);
                 tieneCache = Boolean(response);
             }
+            ['chartCobradoPendiente', 'chartPolizasPeriodo', 'chartVentasAsesor'].forEach(id =>
+                setDashboardChartState(id, 'loading')
+            );
             if (!response) response = await fetchAPI(urlMetricas);
             if (response?.offline) {
-                showToast('Modo Offline: No hay métricas locales disponibles.', 'info');
-                return;
+                throw new Error('No hay métricas locales disponibles sin conexión.');
             }
+            document.querySelector('.dashboard-seguros-load-error')?.remove();
             dashboardSegurosCache.set(claveCache, response);
             guardarRespaldoOffline('backup_dashboard_seguros', response, claveCache);
             const data = response.metricas || {};
@@ -2166,10 +2501,12 @@ let proyectoIdEnEdicion = null;
             const datosGraficas = response.graficas || {};
             const detalles = response.detalles || {};
             let metricasPredictivas = {};
+            let errorMetricasPredictivas = null;
             try {
                 const respuestaPredictiva = await fetchAPI('/api/polizas/dashboard-metrics');
                 metricasPredictivas = respuestaPredictiva || {};
             } catch (error) {
+                errorMetricasPredictivas = error;
                 console.warn('[cargarDashboardSeguros] No se pudieron cargar las métricas predictivas:', error);
             }
             const polizasDashboard = await obtenerPolizasDashboard();
@@ -2181,7 +2518,7 @@ let proyectoIdEnEdicion = null;
             const polizasActivasDashboard = polizasDashboard
                 ? polizasDashboard.filter(poliza => poliza.estado === 'Activa'
                     && (!asesorSeleccionado || obtenerNombreAsesorDashboard(poliza) === asesorSeleccionado)).length
-                : Number(data.activas) || 0;
+                : data.activas == null ? '—' : Number(data.activas) || 0;
 
             // Ocultar tarjetas estándar
             const cardIngresos = document.getElementById('kpi-ingresos-mes')?.closest('.card');
@@ -2208,13 +2545,21 @@ let proyectoIdEnEdicion = null;
             filtrosDashboardVentas?.classList.add('d-flex');
             document.getElementById('graficasDashboardSeguros')?.classList.remove('d-none');
             renderizarMetricasDashboardPredictivo(metricasPredictivas);
+            if (errorMetricasPredictivas) {
+                renderInlineRetryNotice(document.getElementById('dashboard-metricas-predictivas'), {
+                    title: 'No se pudieron cargar las métricas predictivas',
+                    message: errorMetricasPredictivas.message || 'Comprueba tu conexión e inténtalo nuevamente.',
+                    actionKey: 'retry-dashboard-predictive',
+                    onAction: () => cargarDashboardSeguros(filtroSeleccionado, true)
+                });
+            }
             const filtroTiempoGraficas = document.getElementById('filtroTiempoGraficas');
             if (filtroTiempoGraficas) filtroTiempoGraficas.value = filtroSeleccionado;
 
             const tarjetasSegurosHTML = `
                 <div class="row mb-4">
                     <div class="col-md-3">
-                        <div class="card shadow-sm h-100 border-0 border-start border-4 border-success insurance-kpi-card" style="cursor: pointer; transition: transform 0.2s;" onclick="app.mostrarSeccion('polizas')" onmouseover="this.style.transform='scale(1.05)'" onmouseout="this.style.transform='scale(1)'">
+                        <div class="card shadow-sm h-100 border-0 border-start border-4 border-success insurance-kpi-card" onclick="app.mostrarSeccion('polizas')">
                             <div class="card-body">
                                 <div class="d-flex justify-content-between align-items-center">
                                     <div>
@@ -2227,12 +2572,12 @@ let proyectoIdEnEdicion = null;
                         </div>
                     </div>
                     <div class="col-md-3">
-                        <div class="card shadow-sm h-100 border-0 border-start border-4 border-danger insurance-kpi-card" style="cursor: pointer; transition: transform 0.2s;" onclick="app.mostrarSeccion('polizas')" onmouseover="this.style.transform='scale(1.05)'" onmouseout="this.style.transform='scale(1)'">
+                        <div class="card shadow-sm h-100 border-0 border-start border-4 border-danger insurance-kpi-card" onclick="app.mostrarSeccion('polizas')">
                             <div class="card-body">
                                 <div class="d-flex justify-content-between align-items-center">
                                     <div>
                                         <h6 class="card-title mb-0">Renovaciones Urgentes</h6>
-                                        <h3 class="mb-0">${data.pendientesRenovacion || 0}</h3>
+                                        <h3 class="mb-0">${data.pendientesRenovacion == null ? '—' : Number(data.pendientesRenovacion) || 0}</h3>
                                         <small>Periodo de gracia</small>
                                     </div>
                                     <i class="bi bi-exclamation-triangle insurance-kpi-icon" aria-hidden="true"></i>
@@ -2241,13 +2586,13 @@ let proyectoIdEnEdicion = null;
                         </div>
                     </div>
                     <div class="col-md-3">
-                        <div class="card shadow-sm h-100 border-0 border-start border-4 border-info insurance-kpi-card" style="cursor: pointer; transition: transform 0.2s;" onclick="app.mostrarSeccion('cobranza-diaria')" onmouseover="this.style.transform='scale(1.05)'" onmouseout="this.style.transform='scale(1)'">
+                        <div class="card shadow-sm h-100 border-0 border-start border-4 border-info insurance-kpi-card" onclick="app.mostrarSeccion('cobranza-diaria')">
                             <div class="card-body">
                                 <div class="d-flex justify-content-between align-items-center">
                                     <div>
                                         <h6 class="card-title mb-0">Proyección Cobranza</h6>
-                                        <h3 class="mb-0">${formatCurrency(data.proyeccionCobranzaMXN ?? data.proyeccionCobranzaMes ?? 0, 'MXN')}</h3>
-                                        <div class="small text-muted mt-1">${formatCurrency(data.proyeccionCobranzaUSD || 0, 'USD')}</div>
+                                        <h3 class="mb-0">${data.proyeccionCobranzaMXN == null && data.proyeccionCobranzaMes == null ? '—' : formatCurrency(data.proyeccionCobranzaMXN ?? data.proyeccionCobranzaMes, 'MXN')}</h3>
+                                        <div class="small text-muted mt-1">${data.proyeccionCobranzaUSD == null ? '—' : formatCurrency(data.proyeccionCobranzaUSD, 'USD')}</div>
                                         <small>Mes actual</small>
                                     </div>
                                     <i class="bi bi-currency-dollar insurance-kpi-icon" aria-hidden="true"></i>
@@ -2256,12 +2601,12 @@ let proyectoIdEnEdicion = null;
                         </div>
                     </div>
                     <div class="col-md-3">
-                        <div class="card shadow-sm h-100 border-0 border-start border-4 border-warning insurance-kpi-card" style="cursor: pointer; transition: transform 0.2s;" onclick="app.mostrarSeccion('polizas')" onmouseover="this.style.transform='scale(1.05)'" onmouseout="this.style.transform='scale(1)'">
+                        <div class="card shadow-sm h-100 border-0 border-start border-4 border-warning insurance-kpi-card" onclick="app.mostrarSeccion('polizas')">
                             <div class="card-body">
                                 <div class="d-flex justify-content-between align-items-center">
                                     <div>
                                         <h6 class="card-title mb-0">Vencimientos (30 días)</h6>
-                                        <h3 class="mb-0">${data.porVencer || 0}</h3>
+                                        <h3 class="mb-0">${data.porVencer == null ? '—' : Number(data.porVencer) || 0}</h3>
                                     </div>
                                     <i class="bi bi-calendar-event insurance-kpi-icon" aria-hidden="true"></i>
                                 </div>
@@ -2310,6 +2655,14 @@ let proyectoIdEnEdicion = null;
             if (canvasVentasAsesor && !ctxVentasAsesor) console.error('No se pudo obtener el contexto 2D de chartVentasAsesor');
             if (typeof Chart === 'undefined') {
                 console.error('[cargarDashboardSeguros] Chart.js no está disponible; no se pueden renderizar las gráficas.');
+                ['chartCobradoPendiente', 'chartPolizasPeriodo', 'chartVentasAsesor'].forEach(id =>
+                    setDashboardChartState(id, 'error', {
+                        title: 'No se pudo cargar Chart.js',
+                        message: 'Recarga el dashboard para volver a intentar.',
+                        actionLabel: 'Reintentar',
+                        onAction: () => cargarDashboardSeguros(filtroSeleccionado, true)
+                    })
+                );
             } else if (ctxCobrado && ctxPolizasPeriodo && ctxVentasAsesor) {
                 try {
                     [window.instanciaChartCobrado, window.instanciaChartPolizas, window.instanciaChartVentas]
@@ -2323,94 +2676,117 @@ let proyectoIdEnEdicion = null;
                     const labels = Array.isArray(labelsGraficas) && labelsGraficas.length
                         ? labelsGraficas
                         : ['Sin datos'];
-                    const colorTextoGraficas = document.body.classList.contains('dark-mode') ? '#e4e4e7' : '#1f2937';
-                    const esPantallaCompacta = window.innerWidth <= 1024;
-                    const ticksCompactos = esPantallaCompacta
-                        ? { autoSkip: false, maxRotation: 45, minRotation: 0 }
-                        : { autoSkip: false };
                     const normalizarSerie = serie => labels.map((_, index) => {
                         const valor = Array.isArray(serie) ? Number(serie[index]) : 0;
                         return Number.isFinite(valor) ? valor : 0;
                     });
+                    const serieCobrado = normalizarSerie(graficasPolizas.cobrado);
+                    const seriePendiente = normalizarSerie(graficasPolizas.pendiente);
+                    const seriePolizas = normalizarSerie(graficasPolizas.polizasPeriodo || graficasPolizas.polizasMes);
                     const ventasPorAsesor = Array.isArray(graficasPolizas.ventasPorAsesor)
                         ? graficasPolizas.ventasPorAsesor.filter(item =>
                             Array.isArray(item) && typeof item[0] === 'string' && Number.isFinite(Number(item[1]))
                         )
                         : [];
-
-                    window.instanciaChartCobrado = new Chart(ctxCobrado, {
-                        type: 'bar',
-                        data: {
-                            labels,
-                            datasets: [
-                                { label: 'Cobrado', data: normalizarSerie(graficasPolizas.cobrado), backgroundColor: '#28a745' },
-                                { label: 'Pendiente', data: normalizarSerie(graficasPolizas.pendiente), backgroundColor: '#ffc107' }
-                            ]
-                        },
-                        options: {
-                            responsive: true,
-                            maintainAspectRatio: !esPantallaCompacta,
-                            scales: {
-                                x: { ticks: { color: colorTextoGraficas, font: { size: 12 }, display: true, ...ticksCompactos } },
-                                y: { beginAtZero: true, ticks: { color: colorTextoGraficas, font: { size: 12 } } }
-                            },
-                            plugins: {
-                                legend: { labels: { color: colorTextoGraficas, font: { size: 12 } } }
-                            }
-                        }
+                    const opcionesImportes = crearOpcionesDashboardChart({
+                        currency: 'MXN',
+                        compactTicks: window.innerWidth <= 768
                     });
-
-                    window.instanciaChartPolizas = new Chart(ctxPolizasPeriodo, {
-                        type: 'line',
-                        data: {
-                            labels,
-                            datasets: [{
-                                label: 'Cantidad de Pólizas',
-                                data: normalizarSerie(graficasPolizas.polizasPeriodo || graficasPolizas.polizasMes),
-                                borderColor: '#0d6efd',
-                                tension: 0.1
-                            }]
-                        },
-                        options: {
-                            responsive: true,
-                            maintainAspectRatio: !esPantallaCompacta,
-                            scales: {
-                                x: { ticks: { color: colorTextoGraficas, font: { size: 12 }, display: true, ...ticksCompactos } },
-                                y: { beginAtZero: true, ticks: { color: colorTextoGraficas, font: { size: 12 } } }
-                            },
-                            plugins: {
-                                legend: { labels: { color: colorTextoGraficas, font: { size: 12 } } }
-                            }
-                        }
+                    const opcionesConteos = crearOpcionesDashboardChart({
+                        integer: true,
+                        compactTicks: window.innerWidth <= 768
                     });
+                    const tieneValores = serie => serie.some(value => value !== 0);
 
-                    window.instanciaChartVentas = new Chart(ctxVentasAsesor, {
-                        type: 'bar',
-                        data: {
-                            labels: ventasPorAsesor.length
-                                ? ventasPorAsesor.map(([asesor]) => asesor)
-                                : ['Sin datos'],
-                            datasets: [{
-                                label: 'Cantidad de Pólizas',
-                                data: ventasPorAsesor.length
-                                    ? ventasPorAsesor.map(([, cantidad]) => Number(cantidad))
-                                    : [0],
-                                backgroundColor: '#0d6efd',
-                                maxBarThickness: 48
-                            }]
-                        },
-                        options: {
-                            responsive: true,
-                            maintainAspectRatio: !esPantallaCompacta,
-                            scales: {
-                                x: { ticks: { color: colorTextoGraficas, font: { size: 12 }, display: true, ...ticksCompactos } },
-                                y: { beginAtZero: true, ticks: { color: colorTextoGraficas, font: { size: 12 }, precision: 0, stepSize: 1 } }
+                    if (tieneValores(serieCobrado) || tieneValores(seriePendiente)) {
+                        window.instanciaChartCobrado = new Chart(ctxCobrado, {
+                            type: 'bar',
+                            data: {
+                                labels,
+                                datasets: [
+                                    {
+                                        label: 'Cobrado',
+                                        data: serieCobrado,
+                                        backgroundColor: 'rgba(34, 197, 94, 0.78)',
+                                        borderColor: '#16a34a',
+                                        borderWidth: 1,
+                                        borderRadius: 8,
+                                        borderSkipped: false
+                                    },
+                                    {
+                                        label: 'Pendiente',
+                                        data: seriePendiente,
+                                        backgroundColor: 'rgba(245, 158, 11, 0.78)',
+                                        borderColor: '#d97706',
+                                        borderWidth: 1,
+                                        borderRadius: 8,
+                                        borderSkipped: false
+                                    }
+                                ]
                             },
-                            plugins: {
-                                legend: { labels: { color: colorTextoGraficas, font: { size: 12 } } }
-                            }
-                        }
-                    });
+                            options: opcionesImportes
+                        });
+                        setDashboardChartState('chartCobradoPendiente', 'ready');
+                    } else {
+                        setDashboardChartState('chartCobradoPendiente', 'empty', {
+                            title: 'Sin cobros en este periodo',
+                            message: 'No hay cobros o pagos pendientes para los filtros seleccionados.'
+                        });
+                    }
+
+                    if (tieneValores(seriePolizas)) {
+                        window.instanciaChartPolizas = new Chart(ctxPolizasPeriodo, {
+                            type: 'line',
+                            data: {
+                                labels,
+                                datasets: [{
+                                    label: 'Pólizas emitidas',
+                                    data: seriePolizas,
+                                    borderColor: '#6366f1',
+                                    backgroundColor: context => crearGradienteDashboard(context.chart),
+                                    fill: true,
+                                    tension: 0.35,
+                                    borderWidth: 3,
+                                    pointRadius: 3,
+                                    pointHoverRadius: 5,
+                                    pointBackgroundColor: '#8b5cf6'
+                                }]
+                            },
+                            options: opcionesConteos
+                        });
+                        setDashboardChartState('chartPolizasPeriodo', 'ready');
+                    } else {
+                        setDashboardChartState('chartPolizasPeriodo', 'empty', {
+                            title: 'Sin pólizas emitidas',
+                            message: 'No hay pólizas emitidas para los filtros seleccionados.'
+                        });
+                    }
+
+                    if (ventasPorAsesor.length && ventasPorAsesor.some(([, cantidad]) => Number(cantidad) !== 0)) {
+                        window.instanciaChartVentas = new Chart(ctxVentasAsesor, {
+                            type: 'bar',
+                            data: {
+                                labels: ventasPorAsesor.map(([asesor]) => asesor),
+                                datasets: [{
+                                    label: 'Pólizas por asesor',
+                                    data: ventasPorAsesor.map(([, cantidad]) => Number(cantidad)),
+                                    backgroundColor: context => crearGradienteDashboard(context.chart),
+                                    borderColor: '#6366f1',
+                                    borderWidth: 1,
+                                    borderRadius: 8,
+                                    borderSkipped: false,
+                                    maxBarThickness: 48
+                                }]
+                            },
+                            options: opcionesConteos
+                        });
+                        setDashboardChartState('chartVentasAsesor', 'ready');
+                    } else {
+                        setDashboardChartState('chartVentasAsesor', 'empty', {
+                            title: 'Sin ventas por asesor',
+                            message: 'No hay pólizas emitidas por asesor para el periodo seleccionado.'
+                        });
+                    }
 
                     window.chartCobro = window.instanciaChartCobrado;
                     window.chartPolizas = window.instanciaChartPolizas;
@@ -2427,7 +2803,24 @@ let proyectoIdEnEdicion = null;
                     window.chartCobro = null;
                     window.chartPolizas = null;
                     window.chartVentasAsesor = null;
+                    ['chartCobradoPendiente', 'chartPolizasPeriodo', 'chartVentasAsesor'].forEach(id =>
+                        setDashboardChartState(id, 'error', {
+                            title: 'No se pudo dibujar la gráfica',
+                            message: 'Vuelve a cargar los datos para intentarlo de nuevo.',
+                            actionLabel: 'Reintentar',
+                            onAction: () => cargarDashboardSeguros(filtroSeleccionado, true)
+                        })
+                    );
                 }
+            } else {
+                ['chartCobradoPendiente', 'chartPolizasPeriodo', 'chartVentasAsesor'].forEach(id =>
+                    setDashboardChartState(id, 'error', {
+                        title: 'No se pudo preparar la gráfica',
+                        message: 'Recarga el dashboard para volver a intentar.',
+                        actionLabel: 'Reintentar',
+                        onAction: () => cargarDashboardSeguros(filtroSeleccionado, true)
+                    })
+                );
             }
 
             // Mostrar renovaciones y pagos vencidos
@@ -2497,14 +2890,51 @@ let proyectoIdEnEdicion = null;
                         const anioActual = document.getElementById('filtroAnoDashboard')?.value
                             || String(new Date().getFullYear());
                         if (`${filtroSeleccionado}:${anioActual}` === claveCache) {
+                            document.getElementById('dashboard')?.querySelector('.load-error-notice')?.remove();
                             cargarDashboardSeguros(filtroSeleccionado, false, responseFresca);
                         }
                     })
-                    .catch(error => console.warn('[cargarDashboardSeguros] Revalidación en segundo plano falló:', error));
+                    .catch(error => {
+                        console.warn('[cargarDashboardSeguros] Revalidación en segundo plano falló:', error);
+                        renderInlineRetryNotice(document.getElementById('dashboard'), {
+                            title: 'No se pudieron actualizar las métricas de seguros',
+                            message: 'Se muestran los datos guardados; vuelve a intentar para sincronizar.',
+                            actionKey: 'retry-dashboard-seguros-refresh',
+                            onAction: () => cargarDashboardSeguros(filtroSeleccionado, true)
+                        });
+                    });
             }
 
         } catch (error) {
             if (!esErrorOffline(error)) console.error('[cargarDashboardSeguros] Error cargando dashboard de seguros:', error);
+            ['chartCobradoPendiente', 'chartPolizasPeriodo', 'chartVentasAsesor'].forEach(id =>
+                setDashboardChartState(id, 'error', {
+                    title: 'No se pudieron cargar las gráficas',
+                    message: error.message || 'Comprueba tu conexión e inténtalo nuevamente.',
+                    actionLabel: 'Reintentar',
+                    onAction: () => cargarDashboardSeguros(filtroTiempo, true)
+                })
+            );
+            const dashboard = document.getElementById('dashboard');
+            if (dashboard) {
+                let errorState = dashboard.querySelector('.dashboard-seguros-load-error');
+                if (!errorState) {
+                    errorState = document.createElement('div');
+                    errorState.className = 'dashboard-seguros-load-error';
+                    dashboard.prepend(errorState);
+                }
+                errorState.innerHTML = createEmptyStateMarkup({
+                    icon: 'bi-exclamation-triangle',
+                    title: 'No se pudieron cargar las métricas de seguros',
+                    message: error.message || 'Comprueba tu conexión e inténtalo nuevamente.',
+                    actionLabel: 'Reintentar',
+                    actionKey: 'retry-dashboard-seguros'
+                });
+                bindEmptyStateAction(errorState, 'retry-dashboard-seguros', () => cargarDashboardSeguros(
+                    document.getElementById('filtroTiempoGraficas')?.value || filtroTiempo,
+                    true
+                ));
+            }
         }
     }
 
@@ -2512,6 +2942,20 @@ let proyectoIdEnEdicion = null;
     function renderizarProximosPagos(proximosPagos) {
         const tablaBody = document.getElementById('tablaProximosPagosBody');
         if (!tablaBody) return;
+        if (!Array.isArray(proximosPagos)) throw new Error('La lista de próximos pagos no tiene el formato esperado.');
+        tablaBody.removeAttribute('aria-busy');
+        if (!proximosPagos.length) {
+            renderTableState(tablaBody, {
+                colspan: 5,
+                icon: 'bi-calendar2-check',
+                title: 'No hay próximos pagos',
+                message: 'Cuando haya pagos por vencer, aparecerán aquí.',
+                actionLabel: 'Ver pólizas',
+                actionKey: 'open-policies-upcoming',
+                onAction: () => mostrarSeccion('polizas')
+            });
+            return;
+        }
 
         const hoy = new Date();
         hoy.setHours(0, 0, 0, 0);
@@ -2648,22 +3092,22 @@ let proyectoIdEnEdicion = null;
     }
 
     async function obtenerProyectosDesdeCache() {
-        if (localCache.proyectos && localCache.proyectos.length > 0) {
+        if (Array.isArray(localCache.proyectos) && localCache.proyectos.length > 0) {
             return localCache.proyectos;
         }
         try {
             const stored = await leerDatoOffline('cache_proyectos');
-            if (Array.isArray(stored) && stored.length > 0) {
+            if (Array.isArray(stored)) {
                 localCache.proyectos = stored;
                 return stored;
             }
         } catch (e) {
             console.warn('[Dashboard] No se pudo leer cache_proyectos:', e);
         }
-        return [];
+        return null;
     }
 
-    async function obtenerProyectosDashboard() {
+    async function obtenerProyectosDashboard(onError = null) {
         try {
             const proyectos = await fetchAPI(`/api/proyectos?_=${Date.now()}`, { cache: 'no-store', silent: true });
             if (Array.isArray(proyectos)) {
@@ -2685,6 +3129,7 @@ let proyectoIdEnEdicion = null;
             }
         } catch (e) {
             console.warn('[Dashboard] No se pudo cargar proyectos desde servidor:', e);
+            if (typeof onError === 'function') onError(e);
         }
         return obtenerProyectosDesdeCache();
     }
@@ -2713,7 +3158,11 @@ let proyectoIdEnEdicion = null;
     }
 
     function renderDashboardListaVacia(mensaje) {
-        return `<li class="list-group-item text-muted small text-center py-3">${escapeHTML(mensaje)}</li>`;
+        return `<li class="list-group-item border-0 p-0">${createEmptyStateMarkup({
+            icon: 'bi-inbox',
+            title: mensaje,
+            message: 'Cuando haya actividad, aparecerá aquí.'
+        })}</li>`;
     }
 
     function renderDashboardMiniItem(titulo, subtitulo, montoHtml) {
@@ -2732,8 +3181,12 @@ let proyectoIdEnEdicion = null;
         const listaProyectos = document.getElementById('dashboard-proyectos-recientes');
         const listaPagos = document.getElementById('dashboard-pagos-pendientes');
         if (!listaProyectos || !listaPagos) return;
+        renderListSkeleton(listaProyectos, 3);
+        renderListSkeleton(listaPagos, 3);
 
         const renderizarProyectos = proyectos => {
+            listaProyectos.removeAttribute('aria-busy');
+            listaPagos.removeAttribute('aria-busy');
             const recientes = [...proyectos]
                 .filter((p) => p && !p.isDeleted && !p.deleted)
                 .sort((a, b) => fechaProyectoOrden(b) - fechaProyectoOrden(a))
@@ -2771,11 +3224,46 @@ let proyectoIdEnEdicion = null;
             }
         };
 
+        const mostrarError = mensaje => {
+            const markup = createEmptyStateMarkup({
+                icon: 'bi-wifi-off',
+                title: 'No se pudieron cargar los datos',
+                message: mensaje,
+                actionLabel: 'Reintentar',
+                actionKey: 'retry-dashboard-projects'
+            });
+            [listaProyectos, listaPagos].forEach(lista => {
+                lista.removeAttribute('aria-busy');
+                lista.innerHTML = `<li class="list-group-item border-0 p-0">${markup}</li>`;
+                bindEmptyStateAction(lista, 'retry-dashboard-projects', () => renderDashboardCommandCenter());
+            });
+        };
+
         const proyectosCacheados = await obtenerProyectosDesdeCache();
-        if (proyectosCacheados.length > 0) renderizarProyectos(proyectosCacheados);
-        if (!navigator.onLine) return;
-        const proyectos = await obtenerProyectosDashboard();
-        renderizarProyectos(proyectos);
+        if (Array.isArray(proyectosCacheados)) renderizarProyectos(proyectosCacheados);
+        if (!navigator.onLine) {
+            if (!Array.isArray(proyectosCacheados)) {
+                mostrarError('No hay datos guardados para mostrar sin conexión.');
+            }
+            return;
+        }
+        let errorCargaProyectos = null;
+        const proyectos = await obtenerProyectosDashboard(error => {
+            errorCargaProyectos = error;
+        });
+        if (Array.isArray(proyectos)) {
+            renderizarProyectos(proyectos);
+            if (errorCargaProyectos) {
+                [listaProyectos, listaPagos].forEach(lista => renderInlineRetryNotice(lista, {
+                    title: 'No se pudo actualizar la lista',
+                    message: 'Se muestran los datos guardados; vuelve a intentar para sincronizar.',
+                    actionKey: 'retry-dashboard-projects-refresh',
+                    onAction: () => renderDashboardCommandCenter()
+                }));
+            }
+        } else {
+            mostrarError('Revisa tu conexión y vuelve a intentarlo.');
+        }
     }
 
     // ==================================================================
@@ -3214,7 +3702,18 @@ let proyectoIdEnEdicion = null;
     async function actualizarHorarioProyecto() { const id = document.getElementById('modal-event-id').value; const newDateInput = document.getElementById('edit-event-date')._flatpickr.selectedDates[0]; const newTimeInput = document.getElementById('edit-event-time').value; if (!newDateInput) return showToast("Selecciona una nueva fecha", "error"); let finalDate = new Date(newDateInput); if (newTimeInput) { const [h, m] = newTimeInput.split(':'); finalDate.setHours(h); finalDate.setMinutes(m); } try { await cambiarAtributo(id, 'fecha', finalDate.toISOString()); showToast("Horario actualizado", "success"); const el = document.getElementById('event-modal'); const m = bootstrap.Modal.getInstance(el); if(m) m.hide(); cargarAgenda(); } catch (e) { showToast("Error al actualizar", "error"); } }
     async function cargarAgenda() { 
         const calendarEl = document.getElementById('calendario'); 
-        if (currentCalendar) { currentCalendar.destroy(); } 
+        if (!calendarEl) return;
+        if (currentCalendar) {
+            currentCalendar.destroy();
+            currentCalendar = null;
+        }
+        calendarEl.setAttribute('aria-busy', 'true');
+        calendarEl.innerHTML = `<div class="skeleton-card" aria-hidden="true">
+            <span class="skeleton skeleton-line w-25"></span>
+            <span class="skeleton skeleton-line w-100"></span>
+            <span class="skeleton skeleton-line w-100"></span>
+            <span class="skeleton skeleton-line w-75"></span>
+        </div>`;
         
         try { 
             // Verificar si es módulo de seguros
@@ -3226,6 +3725,7 @@ let proyectoIdEnEdicion = null;
             const endpoint = esDashboardSeguros ? '/api/polizas/agenda/eventos' : '/api/proyectos/agenda';
             const response = await fetchAPI(endpoint);
             const eventos = esDashboardSeguros ? (response.eventos || []) : response;
+            if (!Array.isArray(eventos)) throw new Error('El servidor devolvió eventos con un formato no válido.');
             
             const isMobile = window.innerWidth < 768;
             
@@ -3324,9 +3824,34 @@ let proyectoIdEnEdicion = null;
             
             currentCalendar = new FullCalendar.Calendar(calendarEl, calendarConfig);
             currentCalendar.render(); 
+            calendarEl.removeAttribute('aria-busy');
+            if (eventos.length === 0) {
+                const actionKey = 'agenda-empty-register';
+                const emptyMarkup = createEmptyStateMarkup({
+                    icon: 'bi-calendar2-x',
+                    title: esDashboardSeguros ? 'No hay próximos vencimientos' : 'Aún no hay proyectos agendados',
+                    message: esDashboardSeguros
+                        ? 'Cuando haya pagos o vencimientos próximos, aparecerán en este calendario.'
+                        : 'Selecciona una fecha para registrar o agendar un proyecto.',
+                    actionLabel: esDashboardSeguros ? null : 'Registrar proyecto',
+                    actionKey: esDashboardSeguros ? null : actionKey
+                });
+                calendarEl.insertAdjacentHTML('afterbegin', `<div class="agenda-empty-state">${emptyMarkup}</div>`);
+                if (!esDashboardSeguros) {
+                    bindEmptyStateAction(calendarEl, actionKey, () => mostrarSeccion('registrar-proyecto'));
+                }
+            }
         } catch (error) { 
-            calendarEl.innerHTML = '<p class="text-center text-danger">Error al cargar la agenda.</p>'; 
             console.error('[cargarAgenda] Error:', error);
+            calendarEl.removeAttribute('aria-busy');
+            calendarEl.innerHTML = createEmptyStateMarkup({
+                icon: 'bi-wifi-off',
+                title: 'No se pudo cargar la agenda',
+                message: 'Comprueba tu conexión e inténtalo de nuevo.',
+                actionLabel: 'Reintentar',
+                actionKey: 'retry-agenda'
+            });
+            bindEmptyStateAction(calendarEl, 'retry-agenda', () => cargarAgenda());
         } 
     }
     async function cambiarAtributo(id, campo, valor) { try { await fetchAPI(`/api/proyectos/${id}/${campo}`, { method: 'PUT', body: JSON.stringify({ [campo]: valor }) }); const proyecto = localCache.proyectos.find(p => p._id === id); if (proyecto) { proyecto[campo] = valor; await guardarDatoOffline('cache_proyectos', localCache.proyectos); } if (document.getElementById('flujo-trabajo').classList.contains('active')) { const filtroActual = document.querySelector('#filtrosFlujo button.active').textContent.trim(); filtrarFlujo(filtroActual); } } catch (e) { showToast(`Error: ${e.message}`, 'error'); } }
@@ -3544,6 +4069,17 @@ let proyectoIdEnEdicion = null;
     async function cargarFlujoDeTrabajo(filtroActivo = 'Todos', forzarRecarga = false) { 
         const board = document.getElementById('kanbanBoard'); 
         const filtros = document.getElementById('filtrosFlujo');
+        if (!board || !filtros) return;
+        if (!Array.isArray(localCache.proyectos) || localCache.proyectos.length === 0) {
+            board.setAttribute('aria-busy', 'true');
+            board.innerHTML = `<div class="row g-3 w-100" aria-hidden="true">${Array.from({ length: 3 }, () => `
+                <div class="col-md-4"><div class="skeleton-card">
+                    <span class="skeleton skeleton-line w-50"></span>
+                    <span class="skeleton skeleton-line w-75"></span>
+                    <span class="skeleton skeleton-line w-100"></span>
+                </div></div>
+            `).join('')}</div>`;
+        }
         
         // FASE 5: Determinar empresa con prioridad: empresaActiva > selected_empresa_id > 'all'
         const empresaId = localStorage.getItem('empresaActiva') || 
@@ -3571,27 +4107,22 @@ let proyectoIdEnEdicion = null;
             // FASE 5: Verificar que tenemos datos válidos
             if (!data || !Array.isArray(data)) {
                 console.error('[FlujoTrabajo] Datos inválidos recibidos del servidor:', data);
-                board.innerHTML = `
-                    <div class="alert alert-warning m-4" role="alert">
-                        <i class="bi bi-exclamation-circle me-2"></i>
-                        No se recibieron datos válidos del servidor.
-                    </div>
-                `;
+                board.removeAttribute('aria-busy');
+                board.innerHTML = createEmptyStateMarkup({
+                    icon: 'bi-exclamation-triangle',
+                    title: 'No se pudieron cargar los proyectos',
+                    message: 'El servidor devolvió datos no válidos. Inténtalo de nuevo.',
+                    actionLabel: 'Reintentar',
+                    actionKey: 'retry-kanban-invalid'
+                });
+                bindEmptyStateAction(board, 'retry-kanban-invalid', () => cargarFlujoDeTrabajo(filtroActivo, true));
                 return;
             }
-            
-            // DEBUG FASE 5: Analizar proyectos recibidos
-            data.map(p => ({ 
-                id: p._id, 
-                nombre: p.nombreProyecto || 'Sin nombre', 
-                empresaId: p.empresaId,
-                proceso: p.proceso,
-                estatus: p.estatus
-            }));
             
             // FASE 5: CRÍTICO - Asegurar que localCache.proyectos tenga los datos ANTES de filtrar
             // fetchAPI debería haberlo hecho, pero por seguridad lo hacemos síncrono aquí
             localCache.proyectos = data;
+            board.removeAttribute('aria-busy');
             // FASE 5: AHORA SÍ renderizar - los datos ya están listos, transición suave
             // Solo reemplazamos el contenido cuando tenemos los nuevos datos confirmados
             board.innerHTML = procesos.filter(p => p !== 'Completo' && p !== 'Solicitud')
@@ -3603,50 +4134,51 @@ let proyectoIdEnEdicion = null;
             
             } catch (e) { 
             console.error('[FlujoTrabajo] Error cargando flujo:', e);
-            board.innerHTML = `
-                <div class="alert alert-danger m-4" role="alert">
-                    <i class="bi bi-exclamation-triangle-fill me-2"></i>
-                    Error al cargar proyectos. <button class="btn btn-sm btn-outline-danger ms-2" onclick="app.cargarFlujoDeTrabajo()">Reintentar</button>
-                </div>
-            `;
+            board.removeAttribute('aria-busy');
+            board.innerHTML = createEmptyStateMarkup({
+                icon: 'bi-wifi-off',
+                title: 'No se pudo cargar el flujo de trabajo',
+                message: 'Comprueba la conexión e inténtalo nuevamente.',
+                actionLabel: 'Reintentar',
+                actionKey: 'retry-kanban'
+            });
+            bindEmptyStateAction(board, 'retry-kanban', () => cargarFlujoDeTrabajo(filtroActivo, true));
         } finally {
             // FASE 5: Siempre ocultar el overlay al finalizar (éxito o error)
             ocultarOverlayKanban();
         }
     }
     function filtrarFlujo(filtro) {
-        // DEBUG FASE 5: Verificar proyectos disponibles para dibujar
-        if (!localCache.proyectos || localCache.proyectos.length === 0) {
-            console.warn('[DEBUG Frontend] No hay proyectos en localCache');
+        const board = document.getElementById('kanbanBoard');
+        if (!board) return;
+        if (!Array.isArray(localCache.proyectos)) {
             return;
         }
         
-        // DEBUG FASE 5: Análisis de proyectos por estado
-        const porEstado = {
-            proceso: {},
-            estatus: {},
-            deleted: { "true": 0, "false": 0, "undefined": 0 }
-        };
-        localCache.proyectos.forEach(p => {
-            porEstado.proceso[p.proceso] = (porEstado.proceso[p.proceso] || 0) + 1;
-            porEstado.estatus[p.estatus] = (porEstado.estatus[p.estatus] || 0) + 1;
-            if (p.deleted === true) porEstado.deleted["true"]++;
-            else if (p.deleted === false) porEstado.deleted["false"]++;
-            else porEstado.deleted["undefined"]++;
-        });
         document.querySelectorAll('#filtrosFlujo button').forEach(b => b.classList.remove('active', 'btn-primary')); 
         const activeBtn = Array.from(document.querySelectorAll('#filtrosFlujo button')).find(b => b.textContent === filtro); 
         if (activeBtn) { activeBtn.classList.add('active', 'btn-primary'); } 
         document.querySelectorAll('.kanban-column').forEach(c => c.style.display = (filtro === 'Todos' || c.dataset.columna === filtro) ? 'flex' : 'none'); 
         procesos.forEach(col => { if (document.getElementById(`columna-${col}`)) document.getElementById(`columna-${col}`).innerHTML = '' }); 
+        board.querySelector('.kanban-empty-state')?.remove();
         
-        // DEBUG FASE 5: Contar proyectos que pasan el filtro
         const proyectosFiltrados = localCache.proyectos.filter(p => {
             const pasaFiltro = p.proceso !== 'Completo' && p.proceso !== 'Solicitud' && p.estatus !== 'Cancelado' && p.estatus !== 'Cotizacion' && !p.deleted;
             return pasaFiltro;
         });
         if (proyectosFiltrados.length === 0) {
-            console.warn('[DEBUG Frontend] Ningún proyecto pasó el filtro. Verificar estados arriba.');
+            const state = document.createElement('div');
+            state.className = 'kanban-empty-state w-100';
+            const actionKey = 'create-kanban-project';
+            state.innerHTML = createEmptyStateMarkup({
+                icon: 'bi-kanban',
+                title: 'Aún no hay proyectos activos',
+                message: 'Registra o agenda un proyecto para comenzar a organizar el trabajo.',
+                actionLabel: 'Registrar proyecto',
+                actionKey
+            });
+            board.appendChild(state);
+            bindEmptyStateAction(state, actionKey, () => mostrarSeccion('registrar-proyecto'));
         }
         
         proyectosFiltrados.forEach(p => { 
@@ -3716,7 +4248,7 @@ let proyectoIdEnEdicion = null;
         const tablaBody = document.getElementById('tablaHistorialBody');
         if (!tablaBody) return;
         
-        tablaBody.innerHTML = `<tr><td colspan="7" class="text-center">Cargando historial...</td></tr>`;
+        renderTableSkeleton(tablaBody, ['Fecha', 'Artista', 'Proyecto', 'Total', 'Pagado', 'Estado', 'Acciones'], 3);
         try {
             historialCacheados = await fetchAPI('/api/proyectos/completos');
             
@@ -3739,8 +4271,17 @@ let proyectoIdEnEdicion = null;
                 window.UIManager.renderHistorialTable(historialCacheados, typeof tablePagination !== 'undefined' ? tablePagination.historial : {page: 1, limit: 10});
             }
         } catch (error) {
-            console.error(error);
-            tablaBody.innerHTML = `<tr><td colspan="7" class="text-center text-danger">Error al cargar historial.</td></tr>`;
+            console.error('[cargarHistorial] Error:', error);
+            renderTableState(tablaBody, {
+                colspan: 7,
+                icon: 'bi-exclamation-triangle',
+                title: 'No se pudo cargar el historial',
+                message: error.message || 'Comprueba tu conexión e inténtalo nuevamente.',
+                actionLabel: 'Reintentar',
+                actionKey: 'retry-historial',
+                onAction: () => cargarHistorial(statusFilter),
+                variant: 'error'
+            });
         }
     }
 
@@ -3853,7 +4394,25 @@ let proyectoIdEnEdicion = null;
                 },
                 'vista-artista': () => { } 
             }; 
-            if(loadDataActions[id]) await loadDataActions[id](); 
+            if(loadDataActions[id]) {
+                try {
+                    let timeoutId;
+                    await Promise.race([
+                        Promise.resolve(loadDataActions[id]()),
+                        new Promise((_, reject) => {
+                            timeoutId = setTimeout(() => reject(new Error('La carga de la sección tardó demasiado')), 30000);
+                        })
+                    ]).finally(() => clearTimeout(timeoutId));
+                } catch (loadError) {
+                    console.error(`[Navegación] Error cargando "${id}":`, loadError);
+                    seccionActiva.innerHTML = `
+                        <div class="alert alert-danger d-flex align-items-center justify-content-between gap-3" role="alert">
+                            <span><strong>No se pudo cargar esta sección.</strong> ${escapeHTML(loadError.message || 'Intenta nuevamente.')}</span>
+                            <button type="button" class="btn btn-danger btn-sm" onclick="app.mostrarSeccion('${escapeHTML(id)}', false)">Reintentar</button>
+                        </div>
+                    `;
+                }
+            }
         } 
     }
 
@@ -5839,6 +6398,7 @@ let proyectoIdEnEdicion = null;
 
     async function generarReciboPDF(pagoEspecifico, proyecto) {
         try {
+            const jsPDF = await window.ensureLibrary('jspdf');
             const pdf = new jsPDF(); 
             const pago = pagoEspecifico || (proyecto.pagos && proyecto.pagos.length > 0 ? proyecto.pagos[proyecto.pagos.length - 1] : { monto: proyecto.montoPagado || 0, metodo: 'Varios' }); 
             if (!pago) return showToast('No hay pagos.', 'error'); 
@@ -5876,7 +6436,7 @@ let proyectoIdEnEdicion = null;
     async function generarCotizacionPDF(proyectoIdOrObject) { 
         try { 
             const proyecto = typeof proyectoIdOrObject === 'string' ? await fetchAPI(`/api/proyectos/${proyectoIdOrObject}`) : proyectoIdOrObject; 
-            const { jsPDF } = window.jspdf; 
+            const jsPDF = await window.ensureLibrary('jspdf');
             const pdf = new jsPDF(); 
 
             // 1. FORZAR LA VALIDACIÓN (Por si la DB lo guarda como texto o bool)
@@ -6039,7 +6599,7 @@ let proyectoIdEnEdicion = null;
             });
             
             // Generar PDF en memoria
-            const { jsPDF } = window.jspdf;
+            const jsPDF = await window.ensureLibrary('jspdf');
             const pdf = new jsPDF();
             
             const isPlan = proyecto.esPlanMensual === true || proyecto.esPlanMensual === 'true';
@@ -6171,7 +6731,7 @@ let proyectoIdEnEdicion = null;
                 return showToast('Pago no encontrado', 'error');
             }
 
-            const { jsPDF } = window.jspdf;
+            const jsPDF = await window.ensureLibrary('jspdf');
             const pdf = new jsPDF();
             const saldoRestante = proyecto.total - proyecto.montoPagado;
 
@@ -6229,7 +6789,7 @@ let proyectoIdEnEdicion = null;
                 await loadInitialConfig();
             }
 
-            const { jsPDF } = window.jspdf;
+            const jsPDF = await window.ensureLibrary('jspdf');
             const pdf = new jsPDF();
 
             await preloadLogoForPDF();
@@ -6403,7 +6963,8 @@ Fecha de firma: {{FECHA}}`;
                 uint8Array[i] = raw.charCodeAt(i);
             }
             // Cargar PDF con PDF.js
-            const pdf = await pdfjsLib.getDocument({ data: uint8Array }).promise;
+            const pdfjs = await window.ensureLibrary('pdfjs');
+            const pdf = await pdfjs.getDocument({ data: uint8Array }).promise;
             const page = await pdf.getPage(1);
             const viewport = page.getViewport({ scale: 1.5 });
             canvas.width = viewport.width;
@@ -6686,11 +7247,18 @@ Fecha de firma: {{FECHA}}`;
         const appWrapper = document.getElementById('app-wrapper');
         if (!hamburger || !sidebar || !appWrapper) return;
 
+        const sidebarStorageKey = 'fia_sidebar_collapsed';
+        const restoreCollapsed = localStorage.getItem(sidebarStorageKey) === 'true';
+        sidebar.classList.toggle('sidebar-collapsed', restoreCollapsed);
+        appWrapper.classList.toggle('sidebar-collapsed', restoreCollapsed);
+
         const setExpanded = expanded => {
             hamburger.setAttribute('aria-expanded', String(expanded));
             hamburger.setAttribute('aria-label', expanded ? 'Contraer menú' : 'Expandir menú');
         }; 
-        setExpanded(window.innerWidth > 1024 || sidebar.classList.contains('show'));
+        setExpanded(window.innerWidth > 1024
+            ? !sidebar.classList.contains('sidebar-collapsed')
+            : sidebar.classList.contains('show'));
 
         const closeMobileMenu = () => {
             sidebar.classList.remove('show');
@@ -6700,11 +7268,7 @@ Fecha de firma: {{FECHA}}`;
         const closeMenuForNavigation = () => {
             if (window.innerWidth <= 1024) {
                 closeMobileMenu();
-                return;
             }
-            sidebar.classList.add('sidebar-collapsed');
-            appWrapper.classList.add('sidebar-collapsed');
-            setExpanded(false);
         };
 
         if (!hamburger.dataset.listener) {
@@ -6719,6 +7283,7 @@ Fecha de firma: {{FECHA}}`;
 
                 const collapsed = sidebar.classList.toggle('sidebar-collapsed');
                 appWrapper.classList.toggle('sidebar-collapsed', collapsed);
+                localStorage.setItem(sidebarStorageKey, String(collapsed));
                 setExpanded(!collapsed);
             });
         }
@@ -6732,6 +7297,73 @@ Fecha de firma: {{FECHA}}`;
                 closeMenuForNavigation();
             }); 
         }); 
+
+        const globalSearch = document.getElementById('header-global-search');
+        if (globalSearch && !globalSearch.dataset.listener) {
+            globalSearch.dataset.listener = 'true';
+            globalSearch.addEventListener('keydown', event => {
+                if (event.key !== 'Enter') return;
+                event.preventDefault();
+                const activeSection = document.querySelector('main > .section-view.active');
+                const sectionFilters = {
+                    polizas: '#filtro-busqueda-polizas',
+                    'clientes-crm': '#filtro-busqueda-clientes',
+                    pagos: '#buscadorPagosLocal',
+                    'cobranza-diaria': '#buscadorCobranzaDiaria',
+                    'bandeja-entrada': '#buscarCorreo'
+                };
+                const target = activeSection
+                    ? activeSection.querySelector(sectionFilters[activeSection.id] || 'input[type="search"]')
+                    : null;
+                const value = globalSearch.value.trim();
+                if (!target || !value) {
+                    showToast(value ? 'Esta sección no tiene un filtro de búsqueda disponible.' : 'Escribe algo para buscar.', 'info');
+                    return;
+                }
+                target.value = value;
+                target.dispatchEvent(new Event('input', { bubbles: true }));
+                target.focus();
+            });
+        }
+
+        if (!document.documentElement.dataset.inlineValidationReady) {
+            document.documentElement.dataset.inlineValidationReady = 'true';
+            let validationId = 0;
+            const clearFieldFeedback = field => {
+                if (!(field instanceof HTMLElement) || !field.dataset.inlineValidationId || !field.validity?.valid) return;
+                const feedbackId = field.dataset.inlineValidationId;
+                document.getElementById(feedbackId)?.remove();
+                delete field.dataset.inlineValidationId;
+                const descriptions = (field.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== feedbackId);
+                if (descriptions.length) field.setAttribute('aria-describedby', descriptions.join(' '));
+                else field.removeAttribute('aria-describedby');
+                const form = field.form;
+                if (form && Array.from(form.elements).every(control => !control.willValidate || control.validity.valid)) {
+                    form.classList.remove('was-validated');
+                }
+            };
+            document.addEventListener('invalid', event => {
+                const field = event.target;
+                if (!(field instanceof HTMLElement) || !field.required || !field.form) return;
+                field.form.classList.add('was-validated');
+                if (field.dataset.inlineValidationId) return;
+                const feedback = document.createElement('span');
+                const feedbackId = `inline-field-error-${++validationId}`;
+                feedback.id = feedbackId;
+                feedback.className = 'inline-field-error';
+                feedback.setAttribute('role', 'alert');
+                feedback.textContent = field.validity.valueMissing
+                    ? 'Este campo es obligatorio.'
+                    : 'Revisa el formato de este campo.';
+                const group = field.closest('.input-group');
+                (group || field).insertAdjacentElement('afterend', feedback);
+                field.dataset.inlineValidationId = feedbackId;
+                const descriptions = (field.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+                field.setAttribute('aria-describedby', [...descriptions, feedbackId].join(' '));
+            }, true);
+            document.addEventListener('input', event => clearFieldFeedback(event.target), true);
+            document.addEventListener('change', event => clearFieldFeedback(event.target), true);
+        }
     }
     
     function showLogin() {
@@ -7043,7 +7675,35 @@ Fecha de firma: {{FECHA}}`;
             }); 
             configCache.datosBancarios = datos; bootstrap.Modal.getInstance(document.getElementById('modalDatosBancarios')).hide(); Swal.fire({ icon: 'success', title: 'Datos bancarios guardados', timer: 1500, showConfirmButton: false }); } catch (e) { showToast('Error al guardar', 'error'); } }
     async function cargarDatosBancariosEnModal() { try { if (!configCache || !configCache.datosBancarios) { await loadInitialConfig(); } const db = (configCache && configCache.datosBancarios) ? configCache.datosBancarios : {}; document.getElementById('banco').value = db.banco || ''; document.getElementById('titular').value = db.titular || ''; document.getElementById('tarjeta').value = db.tarjeta || ''; document.getElementById('clabe').value = db.clabe || ''; } catch (error) { console.error("Error al cargar datos bancarios:", error); } }
-    function generarDatosBancariosPDF() { if (!configCache || !configCache.datosBancarios) return showToast('Guarda los datos primero', 'warning'); const db = configCache.datosBancarios; const { jsPDF } = window.jspdf; const pdf = new jsPDF(); if (logoBase64) { dibujarLogoEnPDF(pdf, logoBase64); } pdf.setFontSize(18).setFont(undefined, 'bold').text("DATOS BANCARIOS", 105, 45, { align: 'center' }); const data = [['Banco:', db.banco || ''],['Titular:', db.titular || ''],['Número de Tarjeta:', db.tarjeta || ''],['CLABE Interbancaria:', db.clabe || '']]; pdf.autoTable({ startY: 60, body: data, theme: 'striped', styles: { fontSize: 14, cellPadding: 3 } }); pdf.save("FiaRecords_DatosBancarios.pdf"); }
+    async function generarDatosBancariosPDF() {
+        if (!configCache || !configCache.datosBancarios) {
+            return showToast('Guarda los datos primero', 'warning');
+        }
+
+        try {
+            const jsPDF = await window.ensureLibrary('jspdf');
+            const db = configCache.datosBancarios;
+            const pdf = new jsPDF();
+            if (logoBase64) dibujarLogoEnPDF(pdf, logoBase64);
+            pdf.setFontSize(18).setFont(undefined, 'bold').text('DATOS BANCARIOS', 105, 45, { align: 'center' });
+            const data = [
+                ['Banco:', db.banco || ''],
+                ['Titular:', db.titular || ''],
+                ['Número de Tarjeta:', db.tarjeta || ''],
+                ['CLABE Interbancaria:', db.clabe || '']
+            ];
+            pdf.autoTable({
+                startY: 60,
+                body: data,
+                theme: 'striped',
+                styles: { fontSize: 14, cellPadding: 3 }
+            });
+            pdf.save('FiaRecords_DatosBancarios.pdf');
+        } catch (error) {
+            console.error('[generarDatosBancariosPDF] Error:', error);
+            showToast('No se pudo cargar la librería para generar el PDF.', 'error');
+        }
+    }
     function compartirDatosBancariosWhatsApp() { if (!configCache || !configCache.datosBancarios) return showToast('Guarda los datos primero', 'warning'); const db = configCache.datosBancarios; const msg = `*Datos Bancarios FiaRecords*\n\n*Banco:* ${db.banco}\n*Titular:* ${db.titular}\n*Tarjeta:* ${db.tarjeta}\n*CLABE:* ${db.clabe}`; window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank'); }
     async function subirFirma(event) { 
         const file = event.target.files[0]; 
@@ -7448,13 +8108,24 @@ Fecha de firma: {{FECHA}}`;
 
     async function cargarCotizaciones() {
         const tablaBody = document.getElementById('tablaCotizacionesBody');
-        tablaBody.innerHTML = `<tr><td colspan="4">Cargando cotizaciones...</td></tr>`;
+        if (!tablaBody) return;
+        renderTableSkeleton(tablaBody, ['Artista', 'Total', 'Fecha', 'Acciones'], 3);
         try {
             cotizacionesCacheadas = await fetchAPI('/api/proyectos/cotizaciones');
             tablePagination.cotizaciones.page = 1;
             window.UIManager.renderCotizacionesTable(cotizacionesCacheadas, tablePagination.cotizaciones);
-        } catch (e) {
-            tablaBody.innerHTML = `<tr><td colspan="4" class="text-center text-danger">Error al cargar.</td></tr>`;
+        } catch (error) {
+            console.error('[cargarCotizaciones] Error:', error);
+            renderTableState(tablaBody, {
+                colspan: 4,
+                icon: 'bi-exclamation-triangle',
+                title: 'No se pudieron cargar las cotizaciones',
+                message: error.message || 'Comprueba tu conexión e inténtalo nuevamente.',
+                actionLabel: 'Reintentar',
+                actionKey: 'retry-cotizaciones',
+                onAction: () => cargarCotizaciones(),
+                variant: 'error'
+            });
         }
     }
     
@@ -7767,20 +8438,52 @@ Fecha de firma: {{FECHA}}`;
         const listId = `lista${endpoint.charAt(0).toUpperCase() + endpoint.slice(1)}`; 
         const listEl = document.getElementById(listId); 
         if(!listEl) return; 
+        let loadError = null;
+        if (!Array.isArray(localCache[endpoint]) || localCache[endpoint].length === 0) {
+            if (endpoint === 'artistas') renderCardSkeletons(listEl, 3);
+            else renderListSkeleton(listEl, 3);
+        }
         
         const userInfo = getUserRoleAndId(); 
         const isClient = (userInfo.role === 'cliente'); 
         
         if (navigator.onLine && filterText === null) {
             try { 
-                localCache[endpoint] = await fetchAPI(`/api/${endpoint}`); 
+                const response = await fetchAPI(`/api/${endpoint}`);
+                if (!Array.isArray(response)) throw new Error(`El servidor devolvió una lista inválida para ${endpoint}.`);
+                localCache[endpoint] = response;
                 await guardarDatoOffline(`cache_${endpoint}`, localCache[endpoint]);
-            } catch(e) { console.error("Error fetching " + endpoint); }
-        } else if (!localCache[endpoint] || localCache[endpoint].length === 0) {
-            try { localCache[endpoint] = await fetchAPI(`/api/${endpoint}`); } catch(e) {}
+            } catch(e) {
+                loadError = e;
+                console.error(`[renderPaginatedList] Error al cargar ${endpoint}:`, e);
+            }
+        } else if (!Array.isArray(localCache[endpoint]) || localCache[endpoint].length === 0) {
+            try {
+                const response = await fetchAPI(`/api/${endpoint}`);
+                if (!Array.isArray(response)) throw new Error(`El servidor devolvió una lista inválida para ${endpoint}.`);
+                localCache[endpoint] = response;
+            } catch(e) {
+                loadError = e;
+                console.error(`[renderPaginatedList] Error al cargar ${endpoint}:`, e);
+            }
         }
         
-        let data = localCache[endpoint] ||[];
+        let data = Array.isArray(localCache[endpoint]) ? localCache[endpoint] : [];
+        if (loadError && data.length === 0) {
+            const state = createEmptyStateMarkup({
+                icon: 'bi-wifi-off',
+                title: 'No se pudo cargar la información',
+                message: 'Comprueba tu conexión e inténtalo de nuevo.',
+                actionLabel: 'Reintentar',
+                actionKey: `retry-${endpoint}`
+            });
+            listEl.removeAttribute('aria-busy');
+            listEl.innerHTML = listEl.tagName === 'UL'
+                ? `<li class="list-group-item border-0 p-0">${state}</li>`
+                : state;
+            bindEmptyStateAction(listEl, `retry-${endpoint}`, () => renderPaginatedList(endpoint, null));
+            return;
+        }
         
         if (filterText !== null) { 
             paginationState[endpoint].filter = filterText.toLowerCase(); 
@@ -7814,6 +8517,7 @@ Fecha de firma: {{FECHA}}`;
         const totalPages = Math.ceil(filteredData.length / limit) || 1; 
 
         if (endpoint === 'artistas') {
+            listEl.removeAttribute('aria-busy');
             const getIniciales = (a) => {
                 const name = (a.nombreArtistico || a.nombre || '?').trim();
                 const parts = name.split(/\s+/).filter(Boolean);
@@ -7849,13 +8553,37 @@ Fecha de firma: {{FECHA}}`;
                     </div>
                 </div>`;
             };
-            listEl.innerHTML = paginatedItems.length
-                ? `<div class="row g-2">${paginatedItems.map(renderArtistaCard).join('')}</div>`
-                : '<div class="col-12"><p class="text-center text-muted py-4 mb-0">No hay resultados.</p></div>';
+            if (paginatedItems.length) {
+                listEl.innerHTML = `<div class="row g-2">${paginatedItems.map(renderArtistaCard).join('')}</div>`;
+            } else {
+                const sinRegistros = filteredData.length === 0 && !currentFilter;
+                const actionKey = sinRegistros ? 'create-artist' : 'clear-artists-search';
+                listEl.innerHTML = createEmptyStateMarkup({
+                    icon: sinRegistros ? 'bi-person-plus' : 'bi-search',
+                    title: sinRegistros ? 'Aún no hay artistas' : 'No hay coincidencias',
+                    message: sinRegistros
+                        ? 'Registra un artista para comenzar a organizar tus proyectos.'
+                        : 'Prueba con otro nombre o limpia la búsqueda.',
+                    actionLabel: sinRegistros ? 'Registrar artista' : 'Limpiar búsqueda',
+                    actionKey
+                });
+                bindEmptyStateAction(listEl, actionKey, sinRegistros
+                    ? () => bootstrap.Modal.getOrCreateInstance(document.getElementById('modalCrearArtista')).show()
+                    : () => renderPaginatedList('artistas', ''));
+            }
+            if (loadError && data.length > 0) {
+                renderInlineRetryNotice(listEl, {
+                    title: 'No se pudo actualizar la lista',
+                    message: 'Se muestran los datos guardados; vuelve a intentar para sincronizar.',
+                    actionKey: 'retry-artists-refresh',
+                    onAction: () => renderPaginatedList('artistas', null)
+                });
+            }
             renderPaginationControls(listEl, endpoint, page, totalPages);
             return;
         }
         
+        listEl.removeAttribute('aria-busy');
         listEl.innerHTML = paginatedItems.length ? paginatedItems.map(item => { 
             let displayName, editAction; 
             let viewButton = ''; 
@@ -7883,7 +8611,57 @@ Fecha de firma: {{FECHA}}`;
             } 
             
             return `<li class="${listItemClass}"><span>${displayName}</span>${buttonsHtml}</li>`; 
-        }).join('') : `<li class="list-group-item">No hay resultados.</li>`; 
+        }).join('') : (() => {
+            const sinRegistros = data.length === 0 && !currentFilter;
+            const tabUsuariosPendientes = endpoint === 'usuarios'
+                && paginationState.usuarios.estadoTab === 'pendientes';
+            const actions = {
+                servicios: { label: 'Crear servicio', key: 'create-service', modal: 'modalCrearServicio' },
+                usuarios: { label: 'Crear usuario', key: 'create-user', modal: 'modalCrearUsuario' }
+            };
+            const createAction = !isClient && sinRegistros ? actions[endpoint] : null;
+            const actionKey = currentFilter
+                ? `clear-${endpoint}-search`
+                : createAction?.key || null;
+            const title = currentFilter
+                ? 'No hay coincidencias'
+                : tabUsuariosPendientes
+                    ? 'No hay usuarios pendientes'
+                    : sinRegistros
+                        ? 'No hay registros todavía'
+                        : 'No hay elementos en esta vista';
+            const message = currentFilter
+                ? 'Prueba con otro término de búsqueda.'
+                : tabUsuariosPendientes
+                    ? 'Las solicitudes pendientes aparecerán aquí.'
+                    : 'Cuando registres información, aparecerá aquí.';
+            const markup = createEmptyStateMarkup({
+                icon: currentFilter ? 'bi-search' : 'bi-inbox',
+                title,
+                message,
+                actionLabel: currentFilter ? 'Limpiar búsqueda' : createAction?.label || null,
+                actionKey
+            });
+            return `<li class="list-group-item border-0 p-0">${markup}</li>`;
+        })();
+        if (currentFilter && !paginatedItems.length) {
+            bindEmptyStateAction(listEl, `clear-${endpoint}-search`, () => renderPaginatedList(endpoint, ''));
+        }
+        if (!paginatedItems.length && !currentFilter && data.length === 0 && !isClient) {
+            const modalId = endpoint === 'servicios' ? 'modalCrearServicio' : endpoint === 'usuarios' ? 'modalCrearUsuario' : null;
+            const actionKey = endpoint === 'servicios' ? 'create-service' : endpoint === 'usuarios' ? 'create-user' : null;
+            if (modalId && actionKey) {
+                bindEmptyStateAction(listEl, actionKey, () => bootstrap.Modal.getOrCreateInstance(document.getElementById(modalId)).show());
+            }
+        }
+        if (loadError && data.length > 0) {
+            renderInlineRetryNotice(listEl, {
+                title: 'No se pudo actualizar la lista',
+                message: 'Se muestran los datos guardados; vuelve a intentar para sincronizar.',
+                actionKey: `retry-${endpoint}-refresh`,
+                onAction: () => renderPaginatedList(endpoint, null)
+            });
+        }
         
         renderPaginationControls(listEl, endpoint, page, totalPages); 
     }
@@ -8451,7 +9229,7 @@ Fecha de firma: {{FECHA}}`;
         if (vistaHistorial) vistaHistorial.style.display = 'none';
 
         if (document.getElementById('tablaPendientesBody')) {
-            document.getElementById('tablaPendientesBody').innerHTML = '<tr><td colspan="5" class="text-center text-muted">Cargando...</td></tr>';
+            renderTableSkeleton(document.getElementById('tablaPendientesBody'), ['Cliente / Póliza', 'Prima total / recibo', 'Pagado', 'Restante', 'Acciones'], 3);
         }
 
         await mostrarSeccionPagos('pendientes', btnPendientes);
@@ -8470,13 +9248,13 @@ Fecha de firma: {{FECHA}}`;
             vistaPendientes.style.display = 'block';
             vistaHistorial.style.display = 'none';
             const tabla = document.getElementById('tablaPendientesBody');
-            if (tabla) tabla.innerHTML = '<tr><td colspan="5" class="text-center text-muted">Cargando...</td></tr>';
+            if (tabla) renderTableSkeleton(tabla, ['Cliente / Póliza', 'Prima total / recibo', 'Pagado', 'Restante', 'Acciones'], 3);
             await cargarPagosPendientes();
         } else {
             vistaPendientes.style.display = 'none';
             vistaHistorial.style.display = 'block';
             const tabla = document.getElementById('tablaPagosBody');
-            if (tabla) tabla.innerHTML = '<tr><td colspan="5" class="text-center text-muted">Cargando...</td></tr>';
+            if (tabla) renderTableSkeleton(tabla, ['Fecha', 'Cliente / Póliza', 'Monto', 'Método', 'Acciones'], 3);
             await cargarHistorialPagos();
         }
     }
@@ -8550,11 +9328,19 @@ Fecha de firma: {{FECHA}}`;
     function renderizarPaginaGestionPagos() {
         const tabla = document.getElementById('tablaPagosSegurosBody');
         if (!tabla) return;
+        tabla.removeAttribute('aria-busy');
 
         const polizasFiltradas = obtenerPagosSegurosFiltrados();
         if (polizasFiltradas.length === 0) {
-            const mensaje = filtroPagosSeguros ? 'No hay pólizas que coincidan con la búsqueda' : 'No hay pólizas registradas';
-            tabla.innerHTML = `<tr><td colspan="7" class="text-center text-muted">${mensaje}</td></tr>`;
+            const hayCoincidencias = Boolean(filtroPagosSeguros);
+            renderTableState(tabla, {
+                colspan: 7,
+                icon: hayCoincidencias ? 'bi-search' : 'bi-shield-plus',
+                title: hayCoincidencias ? 'No hay coincidencias' : 'No hay pólizas registradas',
+                message: hayCoincidencias
+                    ? 'Prueba con otros términos de búsqueda.'
+                    : 'Las pólizas registradas aparecerán en esta sección.'
+            });
             renderizarControlesGestionPagos();
             return;
         }
@@ -8620,14 +9406,55 @@ Fecha de firma: {{FECHA}}`;
             paginaActualVistaPagos = 1;
             renderizarPaginaGestionPagos();
         } else {
-            tabla.innerHTML = '<tr><td colspan="7" class="text-center">Cargando...</td></tr>';
+            renderTableSkeleton(tabla, ['Cliente', 'Póliza', 'Aseguradora', 'Prima Total', 'Pagado', 'Saldo Restante', 'Acciones'], 3);
         }
-        if (tieneCache && !navigator.onLine) return;
+        if (tieneCache && !navigator.onLine) {
+            if (pagosCacheados.length > 0) {
+                renderTableErrorNotice(tabla, {
+                    colspan: 7,
+                    title: 'Sin conexión: se muestran pagos guardados',
+                    message: 'Cuando vuelva la conexión, puedes actualizar esta lista.',
+                    actionKey: 'retry-insurance-payments-offline-cache',
+                    onAction: () => cargarPagosSeguros()
+                });
+            } else {
+                renderTableState(tabla, {
+                    colspan: 7,
+                    icon: 'bi-wifi-off',
+                    title: 'No hay pagos guardados localmente',
+                    message: 'Conéctate para cargar los pagos de pólizas.',
+                    actionLabel: 'Reintentar',
+                    actionKey: 'retry-insurance-payments-offline',
+                    onAction: () => cargarPagosSeguros(),
+                    variant: 'error'
+                });
+            }
+            return;
+        }
 
         try {
             const polizas = await obtenerTodasLasPolizas({ silent: tieneCache });
             if (polizas?.offline) {
-                tabla.innerHTML = '<tr><td colspan="7" class="text-center text-muted">No hay datos locales disponibles.</td></tr>';
+                if (tieneCache && pagosCacheados.length > 0) {
+                    renderTableErrorNotice(tabla, {
+                        colspan: 7,
+                        title: 'Sin conexión: se muestran pagos guardados',
+                        message: 'Cuando vuelva la conexión, puedes actualizar esta lista.',
+                        actionKey: 'retry-insurance-payments-offline-cache',
+                        onAction: () => cargarPagosSeguros()
+                    });
+                    return;
+                }
+                renderTableState(tabla, {
+                    colspan: 7,
+                    icon: 'bi-wifi-off',
+                    title: 'No hay datos locales disponibles',
+                    message: 'Conéctate para cargar los pagos de pólizas.',
+                    actionLabel: 'Reintentar',
+                    actionKey: 'retry-insurance-payments-offline',
+                    onAction: () => cargarPagosSeguros(),
+                    variant: 'error'
+                });
                 return;
             }
             vistaPagosGlobales = Array.isArray(polizas) ? polizas : [];
@@ -8636,11 +9463,26 @@ Fecha de firma: {{FECHA}}`;
             renderizarPaginaGestionPagos();
         } catch (error) {
             if (!esErrorOffline(error)) console.error('[cargarPagosSeguros] Error al cargar pagos:', error);
-            if (tieneCache) return;
-            vistaPagosGlobales = [];
-            paginaActualVistaPagos = 1;
-            renderizarPaginaGestionPagos();
-            tabla.innerHTML = '<tr><td colspan="7" class="text-center text-muted">No hay datos locales disponibles.</td></tr>';
+            if (tieneCache && pagosCacheados.length > 0) {
+                renderTableErrorNotice(tabla, {
+                    colspan: 7,
+                    title: 'No se pudieron actualizar los pagos',
+                    message: error.message || 'Se muestran los datos guardados; vuelve a intentar para sincronizar.',
+                    actionKey: 'retry-insurance-payments-refresh',
+                    onAction: () => cargarPagosSeguros()
+                });
+                return;
+            }
+            renderTableState(tabla, {
+                colspan: 7,
+                icon: 'bi-exclamation-triangle',
+                title: 'No se pudieron cargar los pagos',
+                message: error.message || 'Comprueba tu conexión e inténtalo nuevamente.',
+                actionLabel: 'Reintentar',
+                actionKey: 'retry-insurance-payments',
+                onAction: () => cargarPagosSeguros(),
+                variant: 'error'
+            });
         }
     }
     
@@ -8666,6 +9508,7 @@ Fecha de firma: {{FECHA}}`;
         const tabla = document.getElementById('tablaPendientesBody');
         const contenedor = document.getElementById('pagosPendientesControls');
         if (!tabla) return;
+        tabla.removeAttribute('aria-busy');
 
         const pagosFiltrados = ordenarPorFecha(
             window.pagosPendientesFiltrados,
@@ -8678,7 +9521,18 @@ Fecha de firma: {{FECHA}}`;
         const pedidos = pagosFiltrados.slice(inicio, inicio + window.itemsPorPagina);
 
         if (!pagosFiltrados.length) {
-            tabla.innerHTML = '<tr><td colspan="5" class="text-center text-muted">No hay pagos pendientes.</td></tr>';
+            const hayPendientes = window.pagosPendientesList.length > 0;
+            renderTableState(tabla, {
+                colspan: 5,
+                icon: hayPendientes ? 'bi-search' : 'bi-check-circle',
+                title: hayPendientes ? 'No hay coincidencias' : 'Sin cobros pendientes hoy',
+                message: hayPendientes
+                    ? 'Ajusta los filtros o la búsqueda.'
+                    : 'No hay recibos pendientes de cobro en este momento.',
+                actionLabel: hayPendientes ? null : 'Ver pólizas',
+                actionKey: hayPendientes ? null : 'open-policies-from-payments',
+                onAction: hayPendientes ? null : () => mostrarSeccion('polizas')
+            });
         } else {
             tabla.innerHTML = pedidos.map(item => `
             <tr>
@@ -8719,6 +9573,7 @@ Fecha de firma: {{FECHA}}`;
     window.renderizarHistorial = function() {
         const tablaBody = document.getElementById('tablaPagosBody');
         if (!tablaBody) return;
+        tablaBody.removeAttribute('aria-busy');
 
         const pagosFiltrados = window.pagosHistorialFiltrados;
         const totalPaginas = Math.max(1, Math.ceil(pagosFiltrados.length / window.itemsPorPagina));
@@ -8727,7 +9582,12 @@ Fecha de firma: {{FECHA}}`;
         const pagosPagina = pagosFiltrados.slice(inicio, inicio + window.itemsPorPagina);
 
         if (!pagosFiltrados.length) {
-            tablaBody.innerHTML = '<tr><td colspan="5" class="text-center text-muted">No hay pagos registrados.</td></tr>';
+            renderTableState(tablaBody, {
+                colspan: 5,
+                icon: 'bi-receipt',
+                title: 'Aún no hay pagos registrados',
+                message: 'Los pagos realizados aparecerán aquí.'
+            });
         } else {
             tablaBody.innerHTML = pagosPagina.map(item => `
                 <tr>
@@ -8824,11 +9684,12 @@ Fecha de firma: {{FECHA}}`;
 
     async function cargarPagosPendientes() {
         const tabla = document.getElementById('tablaPendientesBody');
-        if (tabla) tabla.innerHTML = '<tr><td colspan="5" class="text-center text-muted">Cargando...</td></tr>';
+        if (tabla) renderTableSkeleton(tabla, ['Cliente / Póliza', 'Prima total / recibo', 'Pagado', 'Restante', 'Acciones'], 3);
         window.paginaPendientes = 1;
 
         try {
             const polizas = await obtenerTodasLasPolizas({ silent: true });
+            if (polizas?.offline) throw new Error('No hay datos locales disponibles para mostrar los pagos.');
             const lista = Array.isArray(polizas) ? polizas : [];
             const pendientes = [];
 
@@ -8880,7 +9741,16 @@ Fecha de firma: {{FECHA}}`;
         } catch (error) {
             console.error('[cargarPagosPendientes] Error:', error);
             if (tabla) {
-                tabla.innerHTML = '<tr><td colspan="5" class="text-center text-muted">No hay datos disponibles.</td></tr>';
+                renderTableState(tabla, {
+                    colspan: 5,
+                    icon: 'bi-exclamation-triangle',
+                    title: 'No se pudieron cargar los pagos pendientes',
+                    message: error.message || 'Comprueba tu conexión e inténtalo nuevamente.',
+                    actionLabel: 'Reintentar',
+                    actionKey: 'retry-pagos-pendientes',
+                    onAction: () => cargarPagosPendientes(),
+                    variant: 'error'
+                });
                 const controles = document.getElementById('pagosPendientesControls');
                 if (controles) controles.innerHTML = '';
             }
@@ -8889,11 +9759,12 @@ Fecha de firma: {{FECHA}}`;
 
     async function cargarHistorialPagos() {
         const tablaBody = document.getElementById('tablaPagosBody');
-        if (tablaBody) tablaBody.innerHTML = '<tr><td colspan="5" class="text-center text-muted">Cargando...</td></tr>';
+        if (tablaBody) renderTableSkeleton(tablaBody, ['Fecha', 'Cliente / Póliza', 'Monto', 'Método', 'Acciones'], 3);
         window.paginaHistorial = 1;
 
         try {
             const polizas = await obtenerTodasLasPolizas({ silent: true });
+            if (polizas?.offline) throw new Error('No hay datos locales disponibles para mostrar el historial.');
             const lista = Array.isArray(polizas) ? polizas : [];
             const historial = [];
 
@@ -8930,7 +9801,16 @@ Fecha de firma: {{FECHA}}`;
         } catch (error) {
             console.error('[cargarHistorialPagos] Error:', error);
             if (tablaBody) {
-                tablaBody.innerHTML = '<tr><td colspan="5" class="text-center text-muted">No hay datos disponibles.</td></tr>';
+                renderTableState(tablaBody, {
+                    colspan: 5,
+                    icon: 'bi-exclamation-triangle',
+                    title: 'No se pudo cargar el historial de pagos',
+                    message: error.message || 'Comprueba tu conexión e inténtalo nuevamente.',
+                    actionLabel: 'Reintentar',
+                    actionKey: 'retry-pagos-historial',
+                    onAction: () => cargarHistorialPagos(),
+                    variant: 'error'
+                });
                 const controles = document.getElementById('pagosHistorialControls');
                 if (controles) controles.innerHTML = '';
             }
@@ -9506,17 +10386,14 @@ Fecha de firma: {{FECHA}}`;
                 }
                 if (e.currentTarget.dataset.seccion || e.currentTarget.id === 'btn-nuevo-proyecto-sidebar') {
                     const sidebar = document.querySelector('.sidebar');
-                    const wrapper = document.getElementById('app-wrapper');
                     const hamburger = document.getElementById('hamburger-menu');
                     const overlay = document.getElementById('sidebar-overlay');
                     sidebar?.classList.remove('show');
                     overlay?.classList.remove('show');
-                    if (window.innerWidth > 1024) {
-                        sidebar?.classList.add('sidebar-collapsed');
-                        wrapper?.classList.add('sidebar-collapsed');
+                    if (window.innerWidth <= 1024) {
+                        hamburger?.setAttribute('aria-expanded', 'false');
+                        hamburger?.setAttribute('aria-label', 'Expandir menú');
                     }
-                    hamburger?.setAttribute('aria-expanded', 'false');
-                    hamburger?.setAttribute('aria-label', 'Expandir menú');
                 }
             });
         });
@@ -11017,7 +11894,6 @@ Fecha de firma: {{FECHA}}`;
             // Verificar si es una renovación
             if (window.polizaARenovar) {
                 url = `/api/polizas/${window.polizaARenovar}/renovar`;
-                console.log('[mostrarFormularioPoliza] Modo renovación, enviando a:', url);
             }
 
             let responseBody;
@@ -11575,8 +12451,27 @@ Fecha de firma: {{FECHA}}`;
 
             const respuesta = await fetchAPI(`/api/polizas?${params.toString()}`, { silent: tieneCache });
             if (respuesta?.offline) {
-                tabla.removeAttribute('aria-busy');
-                tabla.innerHTML = '<tr><td colspan="7" data-label="Pólizas" class="text-center text-muted">No hay datos locales disponibles.</td></tr>';
+                if (tieneCache && polizasGlobales.length > 0) {
+                    renderTableErrorNotice(tabla, {
+                        colspan: 9,
+                        title: 'Sin conexión: se muestran pólizas guardadas',
+                        message: 'Cuando vuelva la conexión, puedes actualizar el listado.',
+                        actionKey: 'retry-policies-offline-cache',
+                        onAction: () => cargarPolizas(true)
+                    });
+                    showToast('Modo Offline: Mostrando pólizas guardadas.', 'info');
+                    return;
+                }
+                renderTableState(tabla, {
+                    colspan: 9,
+                    icon: 'bi-wifi-off',
+                    title: 'No hay pólizas guardadas localmente',
+                    message: 'Conéctate para cargar el listado actualizado.',
+                    actionLabel: 'Reintentar',
+                    actionKey: 'retry-policies-offline',
+                    onAction: () => cargarPolizas(true),
+                    variant: 'error'
+                });
                 return;
             }
             if (!respuesta?.success || !Array.isArray(respuesta.data)) {
@@ -11609,17 +12504,34 @@ Fecha de firma: {{FECHA}}`;
             polizasCacheCargada = false;
             polizasPaginacionServidor = null;
             if (!esErrorOffline(error)) console.error('[cargarPolizas] Error al cargar pólizas:', error);
-            if (tieneCache) return;
+            if (tieneCache && polizasGlobales.length > 0) {
+                renderTableErrorNotice(tabla, {
+                    colspan: 9,
+                    title: 'No se pudieron actualizar las pólizas',
+                    message: error.message || 'Se muestran los datos guardados; vuelve a intentar para sincronizar.',
+                    actionKey: 'retry-policies-refresh',
+                    onAction: () => cargarPolizas(true)
+                });
+                return;
+            }
             const respaldo = leerRespaldoOffline('backup_polizas', filtroAsesorCache || 'todos');
-            if (Array.isArray(respaldo)) {
+            if (Array.isArray(respaldo) && respaldo.length > 0) {
                 polizasGlobales = respaldo;
                 paginaActualPolizas = 1;
                 renderizarPaginaPolizas();
                 notificarDatosOffline();
                 return;
             }
-            tabla.innerHTML = '<tr><td colspan="7" data-label="Pólizas" class="text-center text-muted">No hay datos locales disponibles.</td></tr>';
-            tabla.removeAttribute('aria-busy');
+            renderTableState(tabla, {
+                colspan: 9,
+                icon: 'bi-exclamation-triangle',
+                title: 'No se pudieron cargar las pólizas',
+                message: error.message || 'Comprueba tu conexión e inténtalo nuevamente.',
+                actionLabel: 'Reintentar',
+                actionKey: 'retry-policies',
+                onAction: () => cargarPolizas(true),
+                variant: 'error'
+            });
             const paginacion = document.getElementById('paginacionPolizas');
             if (paginacion) paginacion.innerHTML = '';
         }
@@ -11711,7 +12623,7 @@ Fecha de firma: {{FECHA}}`;
             const message = sinRegistros
                 ? 'Registra una póliza para comenzar a dar seguimiento a tus asegurados.'
                 : 'Prueba ajustar los filtros o el texto de búsqueda.';
-            tabla.innerHTML = `<tr><td colspan="7" class="empty-state-cell">${createEmptyStateMarkup({
+            tabla.innerHTML = `<tr><td colspan="9" class="empty-state-cell">${createEmptyStateMarkup({
                 icon: sinRegistros ? 'bi-shield-plus' : 'bi-search',
                 title,
                 message,
@@ -12807,9 +13719,9 @@ Fecha de firma: {{FECHA}}`;
                 filtrosServidorCobranzaCargados = claveFiltrosServidorSolicitados;
                 estadoCobranza.fecha = datos.fecha || null;
                 estadoCobranza.totales = datos.totales || {
-                    vencidas: 0,
-                    cobrosHoy: 0,
-                    porVencer: 0
+                    vencidas: null,
+                    cobrosHoy: null,
+                    porVencer: null
                 };
                 const registrosCobranza = estadoCobranza.registros;
                 const aseguradorasDisponibles = Array.isArray(datos.filters?.aseguradoras)
@@ -12831,7 +13743,10 @@ Fecha de firma: {{FECHA}}`;
                 actualizarFiltrosDiasCobranza();
                 renderizarTablaCobranza(estadoCobranza.registros);
                 const kpiCobranzaHoy = document.getElementById('kpi-cobranza-hoy');
-                if (kpiCobranzaHoy) kpiCobranzaHoy.textContent = estadoCobranza.totales.cobrosHoy || 0;
+                if (kpiCobranzaHoy) {
+                    const cobrosHoy = estadoCobranza.totales.cobrosHoy;
+                    kpiCobranzaHoy.textContent = cobrosHoy == null ? '—' : cobrosHoy;
+                }
             };
 
             const filtrosServidor = obtenerFiltrosServidorCobranza();
@@ -12846,8 +13761,16 @@ Fecha de firma: {{FECHA}}`;
                     return true;
                 } catch (error) {
                     console.error('[cargarCobranzaDiaria] Error al renderizar la respuesta:', error);
-                    tabla.removeAttribute('aria-busy');
-                    tabla.innerHTML = '<tr><td colspan="7" class="text-center text-danger">No se pudo mostrar la cobranza por un error de renderizado.</td></tr>';
+                    renderTableState(tabla, {
+                        colspan: 7,
+                        icon: 'bi-exclamation-triangle',
+                        title: 'No se pudo mostrar la cobranza',
+                        message: 'Ocurrió un error al mostrar los datos recibidos.',
+                        actionLabel: 'Reintentar',
+                        actionKey: 'retry-cobranza-render',
+                        onAction: () => cargarCobranzaDiaria(true),
+                        variant: 'error'
+                    });
                     if (sinCobranza) sinCobranza.style.display = 'none';
                     registrosFiltradosCompletos = [];
                     paginaActualCobranza = 1;
@@ -12870,8 +13793,16 @@ Fecha de firma: {{FECHA}}`;
 
             if (!navigator.onLine) {
                 if (!cacheRenderizado || !cobranzaRegistrosCompletosDisponibles) {
-                    tabla.removeAttribute('aria-busy');
-                    tabla.innerHTML = '<tr><td colspan="7" class="text-center text-muted">Conéctate para cargar el listado completo de cobranza; no hay un respaldo completo disponible.</td></tr>';
+                    renderTableState(tabla, {
+                        colspan: 7,
+                        icon: 'bi-wifi-off',
+                        title: 'No hay datos locales disponibles',
+                        message: 'Conéctate a internet para cargar el listado completo de cobranza.',
+                        actionLabel: 'Reintentar',
+                        actionKey: 'retry-cobranza-offline',
+                        onAction: () => cargarCobranzaDiaria(true),
+                        variant: 'error'
+                    });
                 } else {
                     showToast('Modo Offline: Mostrando cobranza guardada.', 'info');
                 }
@@ -12889,8 +13820,16 @@ Fecha de firma: {{FECHA}}`;
                 if (asesorId) params.set('asesorId', asesorId);
                 const datos = await obtenerTodasLasPaginasCobranza(params, forzarRecarga, tieneCache);
                 if (datos?.offline) {
-                    tabla.removeAttribute('aria-busy');
-                    tabla.innerHTML = '<tr><td colspan="7" class="text-center text-muted">Conéctate para cargar el listado completo de cobranza; no hay un respaldo completo disponible.</td></tr>';
+                    renderTableState(tabla, {
+                        colspan: 7,
+                        icon: 'bi-wifi-off',
+                        title: 'No hay datos locales disponibles',
+                        message: 'Conéctate a internet para cargar el listado completo de cobranza.',
+                        actionLabel: 'Reintentar',
+                        actionKey: 'retry-cobranza-offline',
+                        onAction: () => cargarCobranzaDiaria(true),
+                        variant: 'error'
+                    });
                     return;
                 }
                 if (datos.registrosCompletos !== true) {
@@ -12904,6 +13843,17 @@ Fecha de firma: {{FECHA}}`;
                 console.error('[cargarCobranzaDiaria] Error al consultar Cobranza Diaria:', error);
                 if (tieneCache && cacheRenderizado) {
                     const errorOffline = esErrorOffline(error) || !navigator.onLine;
+                    renderTableErrorNotice(tabla, {
+                        colspan: 7,
+                        title: errorOffline
+                            ? 'Sin conexión: se muestran datos guardados'
+                            : 'No se pudo actualizar Cobranza Diaria',
+                        message: errorOffline
+                            ? 'Cuando vuelva la conexión, puedes reintentar la actualización.'
+                            : 'Se muestra el respaldo anterior; vuelve a intentar para sincronizar.',
+                        actionKey: 'retry-cobranza-refresh',
+                        onAction: () => cargarCobranzaDiaria(true)
+                    });
                     showToast(
                         errorOffline
                             ? 'Modo Offline: Mostrando cobranza guardada.'
@@ -12912,13 +13862,21 @@ Fecha de firma: {{FECHA}}`;
                     );
                     return;
                 }
-                tabla.removeAttribute('aria-busy');
                 const mensajeError = esErrorOffline(error)
                     ? 'No hay un respaldo completo disponible sin conexión.'
                     : error?.status
                         ? `No se pudo consultar Cobranza Diaria (HTTP ${error.status}).`
                         : 'No se pudo cargar el listado completo. Reintenta desde Actualizar.';
-                tabla.innerHTML = `<tr><td colspan="7" class="text-center text-danger">${escapeHTML(mensajeError)}</td></tr>`;
+                renderTableState(tabla, {
+                    colspan: 7,
+                    icon: 'bi-exclamation-triangle',
+                    title: 'No se pudo cargar Cobranza Diaria',
+                    message: mensajeError,
+                    actionLabel: 'Reintentar',
+                    actionKey: 'retry-cobranza',
+                    onAction: () => cargarCobranzaDiaria(true),
+                    variant: 'error'
+                });
                 registrosFiltradosCompletos = [];
                 paginaActualCobranza = 1;
                 if (paginacion) paginacion.innerHTML = '';
@@ -13212,7 +14170,7 @@ Fecha de firma: {{FECHA}}`;
                 const telefonoValido = telefonoLimpio.length >= 10 && /^\d+$/.test(telefonoLimpio);
                 const telefonoMostrar = telefonoValido
                     ? '<small class="d-block text-muted">' + escapeHTML(p.telefono) + ' <button type="button" class="btn btn-link btn-sm p-0 align-baseline" data-copiar-telefono-cobranza="' + escapeHTML(p.telefono) + '" aria-label="Copiar teléfono">Copiar</button></small>'
-                    : '<small class="d-block text-warning">Sin teléfono registrado</small>';
+                    : '<small class="d-block text-warning cobranza-no-phone">Sin teléfono registrado</small>';
 
                 // Construir mensaje de WhatsApp con enlace de pago si existe
                 const mensajeWhatsAppBase = crearMensajeCobranzaDiaria({
@@ -13322,16 +14280,31 @@ Fecha de firma: {{FECHA}}`;
                 const inicialTipoPoliza = Array.from(tipoPolizaTexto)[0]?.toLocaleUpperCase('es-MX') || '—';
                 const tipoPolizaNombre = tipoPolizaTexto ? escapeHTML(tipoPolizaTexto) : '—';
                 const tipoPolizaTooltip = escapeHTML(tipoPolizaTitulo);
+                const numeroPolizaMobile = String(p.numeroPoliza ?? '').trim();
                 const reciboVehiculoMobile = [
                     reciboPendiente?.numeroRecibo,
                     reciboPendiente?.periodoCobertura,
                     p.vehiculo || p.descripcionVehiculo || p.placas
-                ].filter(Boolean).map(escapeHTML).join(' · ') || 'Sin recibo o vehículo';
-                const datosPolizaMobile = '<div class="cobranza-mobile-meta"><span><strong>Póliza:</strong> '
-                    + escapeHTML(p.numeroPoliza || '—')
-                    + '</span><span><strong>Recibo / vehículo:</strong> '
-                    + reciboVehiculoMobile
-                    + '</span></div>';
+                ].filter(valor => valor !== null && valor !== undefined && String(valor).trim() !== '')
+                    .map(valor => escapeHTML(String(valor).trim()))
+                    .join(' · ');
+                const detallesPolizaMobile = [
+                    numeroPolizaMobile
+                        ? `<span><strong>Póliza:</strong> ${escapeHTML(numeroPolizaMobile)}</span>`
+                        : '',
+                    reciboVehiculoMobile
+                        ? `<span><strong>Recibo / vehículo:</strong> ${reciboVehiculoMobile}</span>`
+                        : ''
+                ].filter(Boolean).join('');
+                const datosPolizaMobile = detallesPolizaMobile
+                    ? `<div class="cobranza-mobile-meta">${detallesPolizaMobile}</div>`
+                    : '';
+                const claseVencimientoMobile = fechaMostrar === 'Sin fecha registrada'
+                    ? ' cobranza-mobile-empty'
+                    : '';
+                const claseDiasMobile = diaVencimiento === null || diasRestantes === null
+                    ? ' cobranza-mobile-empty'
+                    : '';
                 const detalleCliente = '<small class="d-block text-muted cobranza-client-policy">'
                     + escapeHTML(p.numeroPoliza || 'Sin número de póliza')
                     + (detalleRecibo
@@ -13348,9 +14321,9 @@ Fecha de firma: {{FECHA}}`;
                         </td>
                         <td data-label="Póliza / recibo" class="cobranza-type-cell cobranza-card-type">${datosPolizaMobile}<span class="tipo-poliza-pill" title="${tipoPolizaTooltip}">${escapeHTML(inicialTipoPoliza)}</span><span class="tipo-poliza-texto">${tipoPolizaNombre}</span></td>
                         <td data-label="Monto a pagar" class="fw-bold text-success currency-value cobranza-card-amount">${escapeHTML(montoFormateado)}${advertenciaMonto}</td>
-                        <td data-label="Vencimiento" class="date-value cobranza-card-due"><div class="cobranza-due-content"><div>${escapeHTML(fechaMostrar)}</div>${indicadorGracia}</div></td>
+                        <td data-label="Vencimiento" class="date-value cobranza-card-due${claseVencimientoMobile}"><div class="cobranza-due-content"><div>${escapeHTML(fechaMostrar)}</div>${indicadorGracia}</div></td>
                         <td data-label="Estado de póliza" class="cobranza-card-status"><span class="badge cobranza-status-badge ${estadoVisual.clase}">${escapeHTML(estadoVisual.texto)}</span></td>
-                        <td data-label="Días restantes" class="${diasClase} cobranza-card-days">${escapeHTML(diasTexto)}</td>
+                        <td data-label="Días restantes" class="${diasClase} cobranza-card-days${claseDiasMobile}">${escapeHTML(diasTexto)}</td>
                         <td data-label="Acciones" class="table-actions cobranza-actions-cell cobranza-card-actions"><div class="cobranza-actions-group" role="group" aria-label="Acciones de cobranza">${botonCorregirEnCeros}${whatsappButton}${botonCorreo}${botonDatosTarjeta}${botonEnlace}${botonesPago}${botonEditar}${botonRecibos}</div></td>
                     </tr>`;
             }).join('');
@@ -13359,12 +14332,36 @@ Fecha de firma: {{FECHA}}`;
         } else {
             tabla.innerHTML = '';
             if (sinCobranza) {
+                const existenRegistrosAntesDelFiltro = Array.isArray(estadoCobranza.registros)
+                    && estadoCobranza.registros.length > 0;
+                const hayFiltrosActivos = Boolean(
+                    document.getElementById('buscadorCobranzaDiaria')?.value
+                    || document.getElementById('filtro-aseguradora-cobranza')?.value
+                    || document.getElementById('filtro-asesor-cobranza')?.value
+                    || document.getElementById('numeroReciboCobranza')?.value
+                    || document.getElementById('fechaDesdeCobranza')?.value
+                    || document.getElementById('fechaHastaCobranza')?.value
+                    || document.getElementById('filtroCobranzaEnCeros')?.checked
+                    || filtroDiasCobranza !== 'todos'
+                    || filtroEstadoPolizaCobranza !== 'vigentes'
+                );
+                const sinFiltros = !existenRegistrosAntesDelFiltro && !hayFiltrosActivos;
+                const actionKey = 'open-policies-from-cobranza';
                 sinCobranza.innerHTML = createEmptyStateMarkup({
-                    title: 'Sin pólizas para este filtro',
-                    message: 'No hay pólizas que coincidan con el rango de días y los filtros seleccionados.',
-                    icon: 'bi-check-circle'
+                    title: !sinFiltros
+                        ? 'No hay cobros para estos filtros'
+                        : 'Sin cobros pendientes hoy',
+                    message: !sinFiltros
+                        ? 'Ajusta los filtros o el rango de fechas para ver otros recibos.'
+                        : 'No hay recibos pendientes de cobro en este momento.',
+                    icon: !sinFiltros ? 'bi-search' : 'bi-check-circle',
+                    actionLabel: sinFiltros ? 'Ver pólizas' : null,
+                    actionKey: sinFiltros ? actionKey : null
                 });
                 sinCobranza.style.display = 'block';
+                if (sinFiltros) {
+                    bindEmptyStateAction(sinCobranza, actionKey, () => mostrarSeccion('polizas'));
+                }
             }
         }
 
@@ -13543,12 +14540,8 @@ Fecha de firma: {{FECHA}}`;
             });
             return;
         }
-        const xlsx = window.XLSX;
-        if (!xlsx) {
-            await Swal.fire('Error', 'No se pudo cargar la librería para exportar a Excel.', 'error');
-            return;
-        }
         try {
+            const xlsx = await window.ensureLibrary('xlsx');
             const filas = crearFilasExcelCobranza(registros, obtenerTotalesExportacionCobranza(registros));
             const hoja = xlsx.utils.json_to_sheet(filas);
             filas.forEach((fila, indice) => {
@@ -13593,12 +14586,8 @@ Fecha de firma: {{FECHA}}`;
             });
             return;
         }
-        const jsPDFConstructor = window.jspdf?.jsPDF || window.jsPDF;
-        if (typeof jsPDFConstructor !== 'function') {
-            await Swal.fire('Error', 'No se pudo cargar la librería para generar PDF.', 'error');
-            return;
-        }
         try {
+            const jsPDFConstructor = await window.ensureLibrary('jspdf');
             const documento = new jsPDFConstructor({ orientation: 'landscape' });
             if (typeof documento.autoTable !== 'function') {
                 await Swal.fire('Error', 'No se pudo cargar la tabla para generar el PDF.', 'error');
@@ -14225,6 +15214,7 @@ Fecha de firma: {{FECHA}}`;
         const tbody = document.getElementById('tabla-reporte-cobranza-body');
         const paginacion = document.getElementById('paginacion-reporte-cobranza');
         if (!tbody || !paginacion) return;
+        tbody.removeAttribute('aria-busy');
 
         const estatus = document.getElementById('filtro-estatus-cobranza-exportacion')?.value || '';
         const filas = estatus
@@ -14242,7 +15232,24 @@ Fecha de firma: {{FECHA}}`;
         });
 
         if (!filasPagina.length) {
-            tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No hay recibos para el filtro seleccionado.</td></tr>';
+            const filtroActivo = document.getElementById('filtro-estatus-cobranza-exportacion')?.value || '';
+            const hayCoincidencias = filasReporteCobranza.length > 0;
+            renderTableState(tbody, {
+                colspan: 6,
+                icon: hayCoincidencias ? 'bi-search' : 'bi-inbox',
+                title: hayCoincidencias ? 'No hay recibos para este filtro' : 'Sin recibos registrados',
+                message: hayCoincidencias
+                    ? 'Prueba con otro estado o ajusta los filtros.'
+                    : 'Los recibos de las pólizas aparecerán aquí.',
+                actionLabel: hayCoincidencias && filtroActivo ? 'Mostrar todos' : null,
+                actionKey: hayCoincidencias && filtroActivo ? 'clear-cobranza-report-filter' : null,
+                onAction: hayCoincidencias && filtroActivo
+                    ? () => {
+                        document.getElementById('filtro-estatus-cobranza-exportacion').value = '';
+                        renderizarReporteCobranza();
+                    }
+                    : null
+            });
         } else {
             tbody.innerHTML = filasPagina.map(fila => {
                 const estado = ['pendiente', 'atrasado', 'pagado'].includes(fila.estadoRecibo)
@@ -14294,7 +15301,7 @@ Fecha de firma: {{FECHA}}`;
 
         vista.classList.remove('d-none');
         const solicitudId = ++solicitudReporteCobranzaId;
-        tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">Cargando recibos...</td></tr>';
+        renderTableSkeleton(tbody, ['Póliza', 'Cliente', 'Recibo', 'Fecha límite de pago', 'Monto', 'Estatus'], 3);
         try {
             const parametros = new URLSearchParams();
             const mes = document.getElementById('filtro-mes-cobranza-exportacion')?.value || '';
@@ -14323,7 +15330,16 @@ Fecha de firma: {{FECHA}}`;
         } catch (error) {
             if (solicitudId !== solicitudReporteCobranzaId) return;
             console.error('[cargarReporteCobranza] Error:', error);
-            tbody.innerHTML = `<tr><td colspan="6" class="text-center text-danger">${escapeHTML(error.message || 'Error al cargar el reporte de Cobranza.')}</td></tr>`;
+            renderTableState(tbody, {
+                colspan: 6,
+                icon: 'bi-exclamation-triangle',
+                title: 'No se pudo cargar el reporte',
+                message: error.message || 'Comprueba tu conexión e inténtalo nuevamente.',
+                actionLabel: 'Reintentar',
+                actionKey: 'retry-cobranza-report',
+                onAction: () => cargarReporteCobranza(),
+                variant: 'error'
+            });
         }
     }
 
@@ -14414,7 +15430,6 @@ Fecha de firma: {{FECHA}}`;
 
     async function exportarReporteExcel() {
         try {
-            console.log('[exportarReporteExcel] Iniciando exportación...');
             showToast('Generando reporte Excel...', 'info');
 
             const token = localStorage.getItem('token');
@@ -14425,8 +15440,6 @@ Fecha de firma: {{FECHA}}`;
                 headers: token ? { 'Authorization': `Bearer ${token}` } : {}
             });
 
-            console.log('[exportarReporteExcel] Response:', response);
-
             if (!response.ok) {
                 const errorText = await response.text();
                 console.error('[exportarReporteExcel] Error response:', errorText);
@@ -14434,7 +15447,6 @@ Fecha de firma: {{FECHA}}`;
             }
 
             const blob = await response.blob();
-            console.log('[exportarReporteExcel] Blob size:', blob.size);
 
             const url = window.URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -14455,7 +15467,6 @@ Fecha de firma: {{FECHA}}`;
 
     async function exportarReportePDF() {
         try {
-            console.log('[exportarReportePDF] Iniciando exportación...');
             showToast('Generando reporte PDF...', 'info');
 
             const token = localStorage.getItem('token');
@@ -14466,8 +15477,6 @@ Fecha de firma: {{FECHA}}`;
                 headers: token ? { 'Authorization': `Bearer ${token}` } : {}
             });
 
-            console.log('[exportarReportePDF] Response:', response);
-
             if (!response.ok) {
                 const errorText = await response.text();
                 console.error('[exportarReportePDF] Error response:', errorText);
@@ -14475,7 +15484,6 @@ Fecha de firma: {{FECHA}}`;
             }
 
             const blob = await response.blob();
-            console.log('[exportarReportePDF] Blob size:', blob.size);
 
             const url = window.URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -15623,9 +16631,13 @@ Fecha de firma: {{FECHA}}`;
         };
     }
 
-    function exportarUnidadesFlotillaExcel(poliza, unidades) {
-        if (!window.XLSX) {
-            Swal.fire('Error', 'No se pudo cargar la librería para exportar a Excel.', 'error');
+    async function exportarUnidadesFlotillaExcel(poliza, unidades) {
+        let XLSX;
+        try {
+            XLSX = await window.ensureLibrary('xlsx');
+        } catch (error) {
+            console.error('[exportarUnidadesFlotillaExcel] Error:', error);
+            await Swal.fire('Error', 'No se pudo cargar la librería para exportar a Excel.', 'error');
             return;
         }
         const monedaFormato = poliza.moneda === 'USD' ? '"USD "#,##0.00' : '"MXN "#,##0.00';
@@ -15726,9 +16738,12 @@ Fecha de firma: {{FECHA}}`;
     }
 
     async function exportarUnidadesFlotillaPDF(poliza, unidades) {
-        const jsPDFConstructor = window.jspdf?.jsPDF || window.jsPDF;
-        if (typeof jsPDFConstructor !== 'function') {
-            Swal.fire('Error', 'No se pudo cargar la librería para generar PDF.', 'error');
+        let jsPDFConstructor;
+        try {
+            jsPDFConstructor = await window.ensureLibrary('jspdf');
+        } catch (error) {
+            console.error('[exportarUnidadesFlotillaPDF] Error:', error);
+            await Swal.fire('Error', 'No se pudo cargar la librería para generar PDF.', 'error');
             return;
         }
         const logoData = await cargarLogoParaPDF();
@@ -16099,9 +17114,13 @@ Fecha de firma: {{FECHA}}`;
         }
     }
 
-    function importarUnidadesFlotillaExcel(polizaId) {
-        if (!window.XLSX) {
-            Swal.fire('Error', 'No se pudo cargar la librería para leer archivos Excel.', 'error');
+    async function importarUnidadesFlotillaExcel(polizaId) {
+        let XLSX;
+        try {
+            XLSX = await window.ensureLibrary('xlsx');
+        } catch (error) {
+            console.error('[importarUnidadesFlotillaExcel] Error al cargar XLSX:', error);
+            await Swal.fire('Error', 'No se pudo cargar la librería para leer archivos Excel.', 'error');
             return;
         }
 
@@ -18005,16 +19024,45 @@ Fecha de firma: {{FECHA}}`;
         }
 
         if (!tieneCache) {
-            tabla.innerHTML = '<tr><td colspan="5" data-label="Clientes" class="text-center text-muted">Cargando...</td></tr>';
+            renderTableSkeleton(tabla, ['Nombre', 'Teléfono', 'Correo', 'Pólizas Activas', 'Acciones'], 3);
         }
         const paginacion = document.getElementById('paginacionClientes');
         if (!tieneCache && paginacion) paginacion.innerHTML = '';
 
         if (!navigator.onLine) {
             if (tieneCache) {
+                if (clientesGlobales.length > 0) {
+                    renderTableErrorNotice(tabla, {
+                        colspan: 5,
+                        title: 'Sin conexión: se muestran clientes guardados',
+                        message: 'Cuando vuelva la conexión, puedes actualizar el directorio.',
+                        actionKey: 'retry-clientes-offline-cache',
+                        onAction: () => cargarClientesCrm(true)
+                    });
+                } else {
+                    renderTableState(tabla, {
+                        colspan: 5,
+                        icon: 'bi-wifi-off',
+                        title: 'No hay clientes guardados localmente',
+                        message: 'Conéctate para cargar el directorio.',
+                        actionLabel: 'Reintentar',
+                        actionKey: 'retry-clientes-offline',
+                        onAction: () => cargarClientesCrm(true),
+                        variant: 'error'
+                    });
+                }
                 showToast('Modo Offline: Mostrando clientes guardados localmente.', 'info');
             } else {
-                tabla.innerHTML = '<tr><td colspan="5" data-label="Clientes" class="text-center text-muted">No hay datos offline disponibles para esta empresa.</td></tr>';
+                renderTableState(tabla, {
+                    colspan: 5,
+                    icon: 'bi-wifi-off',
+                    title: 'No hay datos locales disponibles',
+                    message: 'Conéctate para cargar el directorio de clientes.',
+                    actionLabel: 'Reintentar',
+                    actionKey: 'retry-clientes-offline',
+                    onAction: () => cargarClientesCrm(true),
+                    variant: 'error'
+                });
             }
             return;
         }
@@ -18022,7 +19070,26 @@ Fecha de firma: {{FECHA}}`;
         try {
             const data = await fetchAPI('/api/clientes', { silent: tieneCache });
             if (data?.offline) {
-                tabla.innerHTML = '<tr><td colspan="5" data-label="Clientes" class="text-center text-muted">No hay datos locales disponibles para esta empresa.</td></tr>';
+                if (tieneCache && clientesGlobales.length > 0) {
+                    renderTableErrorNotice(tabla, {
+                        colspan: 5,
+                        title: 'Sin conexión: se muestran clientes guardados',
+                        message: 'Cuando vuelva la conexión, puedes actualizar el directorio.',
+                        actionKey: 'retry-clientes-offline-cache',
+                        onAction: () => cargarClientesCrm(true)
+                    });
+                    return;
+                }
+                renderTableState(tabla, {
+                    colspan: 5,
+                    icon: 'bi-wifi-off',
+                    title: 'No hay datos locales disponibles',
+                    message: 'Conéctate para cargar el directorio de clientes.',
+                    actionLabel: 'Reintentar',
+                    actionKey: 'retry-clientes-offline',
+                    onAction: () => cargarClientesCrm(true),
+                    variant: 'error'
+                });
                 return;
             }
             clientesGlobales = Array.isArray(data.clientes) ? data.clientes : [];
@@ -18033,7 +19100,14 @@ Fecha de firma: {{FECHA}}`;
             renderizarPaginaClientes();
         } catch (error) {
             clientesCacheCargada = false;
-            if (tieneCache) {
+            if (tieneCache && clientesGlobales.length > 0) {
+                renderTableErrorNotice(tabla, {
+                    colspan: 5,
+                    title: 'No se pudo actualizar el directorio',
+                    message: error.message || 'Se muestran los datos guardados; vuelve a intentar para sincronizar.',
+                    actionKey: 'retry-clientes-refresh',
+                    onAction: () => cargarClientesCrm(true)
+                });
                 showToast('Modo Offline: Mostrando clientes guardados localmente.', 'info');
                 return;
             }
@@ -18041,7 +19115,7 @@ Fecha de firma: {{FECHA}}`;
             const respaldo = Array.isArray(backupEmpresa?.clientes)
                 ? backupEmpresa.clientes
                 : leerRespaldoOffline('backup_clientes');
-            if (Array.isArray(respaldo)) {
+            if (Array.isArray(respaldo) && respaldo.length > 0) {
                 clientesGlobales = respaldo;
                 clientesCacheScope = scopeOffline;
                 paginaActualClientes = 1;
@@ -18049,7 +19123,16 @@ Fecha de firma: {{FECHA}}`;
                 showToast('Modo Offline: Mostrando clientes guardados localmente.', 'info');
                 return;
             }
-            tabla.innerHTML = '<tr><td colspan="5" data-label="Clientes" class="text-center text-muted">No hay datos offline disponibles para esta empresa.</td></tr>';
+            renderTableState(tabla, {
+                colspan: 5,
+                icon: 'bi-exclamation-triangle',
+                title: 'No se pudo cargar el directorio',
+                message: error.message || 'Comprueba tu conexión e inténtalo nuevamente.',
+                actionLabel: 'Reintentar',
+                actionKey: 'retry-clientes',
+                onAction: () => cargarClientesCrm(true),
+                variant: 'error'
+            });
             const paginacion = document.getElementById('paginacionClientes');
             if (paginacion) paginacion.innerHTML = '';
         }
@@ -18058,9 +19141,18 @@ Fecha de firma: {{FECHA}}`;
     function renderizarPaginaClientes() {
         const tabla = document.getElementById('tablaClientesBody');
         if (!tabla) return;
+        tabla.removeAttribute('aria-busy');
 
         if (clientesGlobales.length === 0) {
-            tabla.innerHTML = '<tr><td colspan="5" data-label="Clientes" class="text-center text-muted">No hay clientes registrados</td></tr>';
+            renderTableState(tabla, {
+                colspan: 5,
+                icon: 'bi-person-plus',
+                title: 'Sin clientes todavía',
+                message: 'Registra el primer cliente para comenzar a administrar sus pólizas.',
+                actionLabel: 'Registrar cliente',
+                actionKey: 'create-client',
+                onAction: () => abrirModalNuevoCliente()
+            });
             const paginacion = document.getElementById('paginacionClientes');
             if (paginacion) paginacion.innerHTML = '';
             return;
@@ -18068,7 +19160,19 @@ Fecha de firma: {{FECHA}}`;
 
         const clientesFiltrados = obtenerClientesFiltrados();
         if (clientesFiltrados.length === 0) {
-            tabla.innerHTML = '<tr><td colspan="5" data-label="Clientes" class="text-center text-muted">No se encontraron clientes que coincidan con la búsqueda</td></tr>';
+            renderTableState(tabla, {
+                colspan: 5,
+                icon: 'bi-search',
+                title: 'No hay coincidencias',
+                message: 'Prueba con otros términos o limpia la búsqueda.',
+                actionLabel: 'Limpiar búsqueda',
+                actionKey: 'clear-client-search',
+                onAction: () => {
+                    const input = document.getElementById('filtro-busqueda-clientes');
+                    if (input) input.value = '';
+                    filtrarClientesUI('');
+                }
+            });
             const paginacion = document.getElementById('paginacionClientes');
             if (paginacion) paginacion.innerHTML = '';
             return;
@@ -18081,11 +19185,14 @@ Fecha de firma: {{FECHA}}`;
 
         tabla.innerHTML = clientesPagina.map(cliente => {
             const polizasActivas = cliente.polizas ? cliente.polizas.filter(poliza => poliza.estado === 'Activa').length : 0;
+            const renderDato = (valor, label) => valor
+                ? escapeHTML(String(valor))
+                : `<button type="button" class="missing-client-data" title="Completar ${escapeHTML(label)}" aria-label="Completar ${escapeHTML(label)}" onclick="app.abrirModalEditarCliente('${escapeHTML(String(cliente._id))}')">Completar dato</button>`;
             return `
                 <tr>
-                    <td data-label="Nombre">${escapeHTML(cliente.nombre)}</td>
-                    <td data-label="Teléfono">${escapeHTML(cliente.telefono || '-')}</td>
-                    <td data-label="Correo">${escapeHTML(cliente.email || '-')}</td>
+                    <td data-label="Nombre">${renderDato(cliente.nombre, 'nombre')}</td>
+                    <td data-label="Teléfono">${renderDato(cliente.telefono, 'teléfono')}</td>
+                    <td data-label="Correo">${renderDato(cliente.email, 'correo')}</td>
                     <td data-label="Pólizas activas"><span class="badge bg-primary">${polizasActivas}</span></td>
                     <td data-label="Acciones" class="table-actions">
                         <div class="btn-group btn-group-sm">
@@ -18172,11 +19279,14 @@ Fecha de firma: {{FECHA}}`;
             document.getElementById('modalPerfilCliente').dataset.clienteNombre = cliente.nombre || '';
 
             // Llenar datos del cliente
-            document.getElementById('perfil-cliente-nombre').textContent = cliente.nombre || '-';
-            document.getElementById('perfil-cliente-telefono').textContent = cliente.telefono || '-';
-            document.getElementById('perfil-cliente-email').textContent = cliente.email || '-';
-            document.getElementById('perfil-cliente-rfc').textContent = cliente.rfc || '-';
-            document.getElementById('perfil-cliente-direccion').textContent = cliente.direccion || '-';
+            const renderDatoPerfil = (valor, etiqueta) => valor
+                ? escapeHTML(String(valor))
+                : `<button type="button" class="missing-client-data" title="Completar ${escapeHTML(etiqueta)}" aria-label="Completar ${escapeHTML(etiqueta)}" onclick="app.abrirModalEditarCliente('${escapeHTML(String(cliente._id))}')">Completar dato</button>`;
+            document.getElementById('perfil-cliente-nombre').innerHTML = renderDatoPerfil(cliente.nombre, 'nombre');
+            document.getElementById('perfil-cliente-telefono').innerHTML = renderDatoPerfil(cliente.telefono, 'teléfono');
+            document.getElementById('perfil-cliente-email').innerHTML = renderDatoPerfil(cliente.email, 'correo');
+            document.getElementById('perfil-cliente-rfc').innerHTML = renderDatoPerfil(cliente.rfc, 'RFC');
+            document.getElementById('perfil-cliente-direccion').innerHTML = renderDatoPerfil(cliente.direccion, 'dirección');
 
             // Llenar tabla de pólizas
             const tablaPolizas = document.getElementById('tablaPolicasClienteBody');
@@ -19091,7 +20201,7 @@ Fecha de firma: {{FECHA}}`;
                 await loadInitialConfig();
             }
 
-            const { jsPDF } = window.jspdf;
+            const jsPDF = await window.ensureLibrary('jspdf');
             const pdf = new jsPDF();
 
             await preloadLogoForPDF();
@@ -20381,16 +21491,12 @@ Fecha de firma: {{FECHA}}`;
             badge.textContent = whatsappUnreadTotal > 99 ? '99+' : String(whatsappUnreadTotal);
             badge.classList.toggle('d-none', whatsappUnreadTotal === 0);
         }
-        document.title = whatsappUnreadTotal
-            ? `(${whatsappUnreadTotal}) Nuevo mensaje WhatsApp`
-            : whatsappTituloBase;
+        document.title = whatsappTituloBase;
     }
 
     window.actualizarTituloBaseWhatsApp = function(titulo) {
         whatsappTituloBase = String(titulo || document.title);
-        document.title = whatsappUnreadTotal
-            ? `(${whatsappUnreadTotal}) Nuevo mensaje WhatsApp`
-            : whatsappTituloBase;
+        document.title = whatsappTituloBase;
     };
 
     function inicialesWhatsApp(nombre) {

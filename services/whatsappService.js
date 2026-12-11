@@ -1609,6 +1609,11 @@ async function conectarSocket(miConexionId, waVersion) {
 }
 
 async function inicializarWhatsApp(socketIo) {
+    if (process.env.DISABLE_WHATSAPP === 'true') {
+        console.log('⚠️ WhatsApp deshabilitado localmente (DISABLE_WHATSAPP=true)');
+        return;
+    }
+
     if (inicializando && inicializacionPromise) return inicializacionPromise;
     inicializando = true;
     const tarea = (async () => {

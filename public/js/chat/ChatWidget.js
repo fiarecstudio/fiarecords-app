@@ -364,6 +364,8 @@
          * Crea la estructura DOM del widget
          */
         createDOM() {
+            document.querySelectorAll('#chat-widget, .chat-widget').forEach(root => root.remove());
+
             // Contenedor principal
             const container = document.createElement('div');
             container.className = 'chat-widget';
@@ -559,9 +561,6 @@
 
         _notifyIncomingMessage(message) {
             try {
-                console.log('[DEBUG NOTIFICACION] Evaluando mensaje:', message);
-                console.log('[DEBUG NOTIFICACION] Estado: isOpen =', this.isOpen, '| hidden =', typeof document !== 'undefined' ? document.hidden : 'no-document');
-
                 const currentUserId = this._getCurrentUserId();
                 const senderId = message?.senderId || message?.sender?._id || message?.sender;
                 const isOwnMessage = currentUserId && senderId && currentUserId.toString() === senderId.toString();
@@ -572,31 +571,25 @@
                 const shouldNotify = !isOwnMessage;
                 const shouldShowBadge = !isOwnMessage && (isChatClosed || isPageHidden);
 
-                console.log('[DEBUG NOTIFICACION] isOwnMessage =', isOwnMessage, '| isChatClosed =', isChatClosed, '| isPageHidden =', isPageHidden, '| shouldNotify =', shouldNotify, '| shouldShowBadge =', shouldShowBadge);
-
                 if (shouldNotify) {
-                    console.log('[DEBUG NOTIFICACION] Reproduciendo sonido...');
-
                     if (typeof window?.reproducirSonidoChat === 'function') {
                         window.reproducirSonidoChat();
                     } else {
-                        console.error('[DEBUG NOTIFICACION] Fallo crítico: window.reproducirSonidoChat no está definida.');
+                        console.error('[ChatWidget] No está disponible la función para reproducir el sonido.');
                     }
                 }
 
                 if (shouldShowBadge) {
-                    console.log('[DEBUG NOTIFICACION] Activando punto rojo...');
-
                     const badge = document?.getElementById?.('global-unread-badge');
                     if (badge) {
                         badge.classList.remove('d-none');
                     } else {
-                        console.error('[DEBUG NOTIFICACION] No se encontró el elemento #global-unread-badge en el DOM.');
+                        console.error('[ChatWidget] No se encontró el elemento #global-unread-badge en el DOM.');
                     }
                 }
 
             } catch (error) {
-                console.error('[DEBUG NOTIFICACION] Error de ejecución en notificaciones:', error);
+                console.error('[ChatWidget] Error de ejecución en notificaciones:', error);
             }
         }
 

@@ -371,12 +371,6 @@
         delete requestOptions.isFormData;
         const fetchOptions = { ...requestOptions, headers };
 
-        // DEBUG FASE 5: Verificar headers antes de enviar
-        if (url === '/api/proyectos') {
-            console.log('[DEBUG fetchAPI] Headers a enviar:', fetchOptions.headers);
-            console.log('[DEBUG fetchAPI] X-Empresa-Id en headers:', fetchOptions.headers['X-Empresa-Id']);
-        }
-
         if (token && window.EmpresaContext && window.EmpresaContext.isSuperAdmin() && window.EmpresaContext.getSelected()) {
             fetchOptions.cache = 'no-store';
             // También agregar timestamp para bypassar Service Worker

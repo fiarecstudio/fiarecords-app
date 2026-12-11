@@ -418,10 +418,7 @@ const supportEmpresaId = sessionStorage.getItem('support_empresa_id');
         createDOM() {
             this._readAuthFromStorage();
 
-            const existingRoot = document.getElementById('support-widget');
-            if (existingRoot) {
-                existingRoot.remove();
-            }
+            document.querySelectorAll('#support-widget, .support-widget').forEach(root => root.remove());
 
             // Contenedor principal
             const container = document.createElement('div');
