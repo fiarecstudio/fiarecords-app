@@ -9834,8 +9834,6 @@ Fecha de firma: {{FECHA}}`;
                     icon: 'error',
                     title: 'Pago no encontrado',
                     text: 'No se encontró el pago asociado a este recibo.',
-                    background: '#1f1f1f',
-                    color: '#fff',
                     confirmButtonColor: '#d33'
                 });
                 return;
@@ -9850,8 +9848,6 @@ Fecha de firma: {{FECHA}}`;
                 icon: 'error',
                 title: 'No se pudo abrir WhatsApp',
                 text: 'Error al abrir la ventana de WhatsApp.',
-                background: '#1f1f1f',
-                color: '#fff',
                 confirmButtonColor: '#d33'
             });
         }
@@ -16095,22 +16091,24 @@ Fecha de firma: {{FECHA}}`;
                 .sort((a, b) => new Date(b.recibo.fechaPago || 0) - new Date(a.recibo.fechaPago || 0));
             const tablaComentarios = comentarios.length
                 ? `<h6 class="text-start mt-3">Comentarios y seguimiento</h6>
-                    <table style="width: 100%; border-collapse: collapse; color: #e5e7eb; text-align: left;">
+                    <div class="table-responsive">
+                    <table class="table table-sm table-striped align-middle text-start swal-history-table">
                         <thead><tr>
-                            <th style="padding: 10px; border-bottom: 1px solid #495057; color: #fff;">Fecha</th>
-                            <th style="padding: 10px; border-bottom: 1px solid #495057; color: #fff;">Tipo</th>
-                            <th style="padding: 10px; border-bottom: 1px solid #495057; color: #fff;">Comentario</th>
+                            <th>Fecha</th>
+                            <th>Tipo</th>
+                            <th>Comentario</th>
                         </tr></thead>
                         <tbody>${comentarios.map(item => `
                             <tr>
-                                <td style="padding: 10px; border-bottom: 1px solid #343a40; white-space: nowrap; color: #ced4da;">${item.fecha ? escapeHTML(new Date(item.fecha).toLocaleString('es-MX')) : 'Sin fecha'}</td>
-                                <td style="padding: 10px; border-bottom: 1px solid #343a40; color: #ced4da;">${escapeHTML(item.tipo || 'nota')}${item.recibo ? `<div style="font-size: 12px; color: #adb5bd;">Recibo ${escapeHTML(item.recibo)}</div>` : ''}</td>
-                                <td style="padding: 10px; border-bottom: 1px solid #343a40; white-space: pre-wrap; color: #e5e7eb;">${escapeHTML(item.texto || '')}</td>
+                                <td class="text-nowrap">${item.fecha ? escapeHTML(new Date(item.fecha).toLocaleString('es-MX')) : 'Sin fecha'}</td>
+                                <td>${escapeHTML(item.tipo || 'nota')}${item.recibo ? `<div class="small text-muted">Recibo ${escapeHTML(item.recibo)}</div>` : ''}</td>
+                                <td class="text-break">${escapeHTML(item.texto || '')}</td>
                             </tr>
                         `).join('')}</tbody>
                     </table>
+                    </div>
                 `
-                : '<p style="color: #ced4da;">Esta póliza todavía no tiene comentarios registrados.</p>';
+                : '<p class="text-muted">Esta póliza todavía no tiene comentarios registrados.</p>';
             const tablaHistorialPagos = recibosConHistorialPago.length
                 ? `<h6 class="text-start mt-4">Historial de pagos y comprobantes</h6>
                     <div class="table-responsive">
@@ -16138,8 +16136,8 @@ Fecha de firma: {{FECHA}}`;
                             }).join('')}</tbody>
                         </table>
                     </div>`
-                : '<p style="color: #ced4da;">No hay pagos con fecha, notas o comprobantes registrados.</p>';
-            const html = `<div style="max-height: 65vh; overflow: auto; color: #e5e7eb; text-align: left;">
+                : '<p class="text-muted">No hay pagos con fecha, notas o comprobantes registrados.</p>';
+            const html = `<div class="swal-history-content swal-history-content--large">
                 ${tablaComentarios}
                 ${tablaHistorialPagos}
             </div>`;
@@ -17329,10 +17327,8 @@ Fecha de firma: {{FECHA}}`;
             const { isConfirmed, isDenied } = await Swal.fire({
                 title: `Endosos - Póliza ${escapeHTML(poliza.numeroPoliza || '')}`,
                 width: 'min(95vw, 1000px)',
-                background: '#212529',
-                color: '#f8f9fa',
                 html: `<div class="table-responsive text-start">
-                    <table class="table table-sm table-dark table-bordered align-middle mb-0">
+                    <table class="table table-sm table-bordered align-middle mb-0">
                         <thead><tr><th>Concepto</th><th>Prima Total</th><th>Prima Neta</th><th>Vencimiento</th><th>Estado</th><th>Acciones</th></tr></thead>
                         <tbody>${filas}</tbody>
                     </table>
@@ -17438,18 +17434,18 @@ Fecha de firma: {{FECHA}}`;
         const { value: endoso } = await Swal.fire({
             title: 'Agregar Endoso',
             html: `
-                <div style="text-align: left; color: #e9ecef;">
-                    <label for="swal-periodo" style="color: #fff; font-weight: bold; font-size: 14px; margin-bottom: 5px; display: block;">Concepto / Periodo</label>
-                    <input id="swal-periodo" class="swal2-input" maxlength="200" placeholder="Ej. Endoso Alta Vehículos Noviembre" style="width: 100%; box-sizing: border-box; margin: 0 0 15px 0; background: #2b3035; color: #fff; border-color: #6c757d;">
+                <div class="swal-endoso-fields">
+                    <label for="swal-periodo" class="swal-endoso-label">Concepto / Periodo</label>
+                    <input id="swal-periodo" class="swal2-input" maxlength="200" placeholder="Ej. Endoso Alta Vehículos Noviembre">
 
-                    <label for="swal-prima-total" style="color: #fff; font-weight: bold; font-size: 14px; margin-bottom: 5px; display: block;">Prima Total (A pagar)</label>
-                    <input id="swal-prima-total" type="number" min="0.01" step="0.01" class="swal2-input" placeholder="0.00" style="width: 100%; box-sizing: border-box; margin: 0 0 15px 0; background: #2b3035; color: #fff; border-color: #6c757d;">
+                    <label for="swal-prima-total" class="swal-endoso-label">Prima Total (A pagar)</label>
+                    <input id="swal-prima-total" type="number" min="0.01" step="0.01" class="swal2-input" placeholder="0.00">
 
-                    <label for="swal-prima-neta" style="color: #fff; font-weight: bold; font-size: 14px; margin-bottom: 5px; display: block;">Prima Neta (Base comisión)</label>
-                    <input id="swal-prima-neta" type="number" min="0" step="0.01" class="swal2-input" placeholder="0.00" style="width: 100%; box-sizing: border-box; margin: 0 0 15px 0; background: #2b3035; color: #fff; border-color: #6c757d;">
+                    <label for="swal-prima-neta" class="swal-endoso-label">Prima Neta (Base comisión)</label>
+                    <input id="swal-prima-neta" type="number" min="0" step="0.01" class="swal2-input" placeholder="0.00">
 
-                    <label for="swal-vencimiento" style="color: #fff; font-weight: bold; font-size: 14px; margin-bottom: 5px; display: block;">Fecha de Vencimiento</label>
-                    <input id="swal-vencimiento" type="date" class="swal2-input" style="width: 100%; box-sizing: border-box; margin: 0; background: #2b3035; color: #fff; border-color: #6c757d;">
+                    <label for="swal-vencimiento" class="swal-endoso-label">Fecha de Vencimiento</label>
+                    <input id="swal-vencimiento" type="date" class="swal2-input">
                 </div>
             `,
             focusConfirm: false,
@@ -21289,8 +21285,8 @@ Fecha de firma: {{FECHA}}`;
             const { value: nuevaNota } = await Swal.fire({
                 title: 'Historial de Gestión',
                 html: `
-                    <div style="max-height: 120px; overflow-y: auto; text-align: left; font-size: 0.8rem; background: rgba(0,0,0,0.1); padding: 8px; border-radius: 5px; margin-bottom: 15px; white-space: pre-wrap;">${escapeHTML(historialDecodificado || 'Sin historial previo.')}</div>
-                    <textarea id="swal-nueva-nota" class="swal2-textarea" placeholder="Escribe un nuevo comentario o promesa de pago..." style="font-size: 0.9rem; height: 70px; margin: 0;"></textarea>
+                    <div class="swal-cobranza-history">${escapeHTML(historialDecodificado || 'Sin historial previo.')}</div>
+                    <textarea id="swal-nueva-nota" class="swal2-textarea" placeholder="Escribe un nuevo comentario o promesa de pago..."></textarea>
                 `,
                 showCancelButton: true,
                 confirmButtonText: 'Guardar Nota',
