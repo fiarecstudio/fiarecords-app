@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { Readable } = require('stream');
 const Poliza = require('../models/Poliza');
 const Usuario = require('../models/Usuario');
 const Cliente = require('../models/Cliente');
@@ -9,7 +10,6 @@ const Empresa = require('../models/Empresa');
 const Configuracion = require('../models/Configuracion');
 const PlantillaCorreo = require('../models/PlantillaCorreo');
 const ExcelJS = require('exceljs');
-const XLSX = require('xlsx');
 const PDFDocument = require('pdfkit');
 const financialCalculator = require('../services/financialCalculator');
 const pdfPolizaExtractor = require('../services/pdfPolizaExtractor');
@@ -21,6 +21,86 @@ const {
 } = require('../services/plantillaCorreoService');
 const DIAS_GRACIA_RECIBO_MS = 30 * 24 * 60 * 60 * 1000;
 const REFERENCIA_TARJETA_MASCARADA = '••••••••';
+
+const leerFilasExcel = async (buffer, nombreArchivo, mimetype) => {
+    const extension = path.extname(nombreArchivo || '').toLowerCase();
+    const errorArchivo = message => Object.assign(new Error(message), { statusCode: 415 });
+    if (!['.xlsx', '.xls', '.csv'].includes(extension)) {
+        throw errorArchivo('El archivo debe ser .xlsx o .csv.');
+    }
+    if (extension === '.xls') {
+        throw errorArchivo('Los archivos .xls heredados no son compatibles; guarda el archivo como .xlsx o .csv.');
+    }
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+        throw errorArchivo('El archivo está vacío o no es válido.');
+    }
+    if (extension === '.xlsx' && (buffer[0] !== 0x50 || buffer[1] !== 0x4b)) {
+        throw errorArchivo('El contenido no corresponde a un archivo .xlsx válido.');
+    }
+    if (extension === '.csv' && buffer.includes(0)) {
+        throw errorArchivo('El contenido no corresponde a un archivo CSV de texto válido.');
+    }
+    const tiposExcel = new Set([
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/octet-stream'
+    ]);
+    const tiposCsv = new Set([
+        'text/csv',
+        'application/csv',
+        'text/plain',
+        'application/vnd.ms-excel',
+        'application/octet-stream'
+    ]);
+    if (extension === '.xlsx' && !tiposExcel.has(mimetype)) {
+        throw errorArchivo('El tipo MIME no corresponde a un archivo .xlsx.');
+    }
+    if (extension === '.csv' && !tiposCsv.has(mimetype)) {
+        throw errorArchivo('El tipo MIME no corresponde a un archivo CSV.');
+    }
+
+    const workbook = new ExcelJS.Workbook();
+    try {
+        if (extension === '.xlsx') {
+            await workbook.xlsx.load(buffer);
+        } else {
+            await workbook.csv.read(Readable.from([buffer.toString('utf8')]));
+        }
+    } catch (error) {
+        throw Object.assign(new Error('No se pudo leer el archivo; revisa que el formato coincida con su extensión.'), { statusCode: 400 });
+    }
+    const sheet = workbook.worksheets[0];
+    if (!sheet) throw new Error('El archivo no contiene hojas de cálculo.');
+
+    const filas = [];
+    sheet.eachRow({ includeEmpty: true }, row => {
+        const values = [];
+        for (let column = 1; column <= row.cellCount; column += 1) {
+            let value = row.getCell(column).value;
+            if (value && typeof value === 'object' && !(value instanceof Date)) {
+                if (Object.prototype.hasOwnProperty.call(value, 'result')) value = value.result;
+                else if (Array.isArray(value.richText)) value = value.richText.map(part => part.text).join('');
+                else if (typeof value.text === 'string') value = value.text;
+            }
+            values[column - 1] = value == null ? '' : value;
+        }
+        filas[row.number - 1] = values;
+    });
+    return filas;
+};
+
+const convertirNumeroSerialExcel = value => {
+    if (!Number.isFinite(value)) return null;
+    const serialDate = new Date(Date.UTC(1899, 11, 30) + value * 24 * 60 * 60 * 1000);
+    if (Number.isNaN(serialDate.getTime())) return null;
+    return new Date(
+        serialDate.getUTCFullYear(),
+        serialDate.getUTCMonth(),
+        serialDate.getUTCDate(),
+        serialDate.getUTCHours(),
+        serialDate.getUTCMinutes(),
+        serialDate.getUTCSeconds()
+    );
+};
 
 function obtenerFechaFinGraciaRecibo(recibo, fechaVencimientoFallback = null) {
     const fechaVencimiento = recibo?.fechaVencimientoRecibo
@@ -568,6 +648,9 @@ function normalizarUnidadFlotilla(entrada, indice = 0) {
     const primaTotal = entrada.primaTotal === '' || entrada.primaTotal == null
         ? 0
         : Number(entrada.primaTotal);
+    const recargoPagoFraccionado = entrada.recargoPagoFraccionado == null || entrada.recargoPagoFraccionado === ''
+        ? 0
+        : Number(entrada.recargoPagoFraccionado);
     const otrosDescuentos = entrada.otrosDescuentos == null || entrada.otrosDescuentos === ''
         ? 0
         : Number(entrada.otrosDescuentos);
@@ -593,7 +676,7 @@ function normalizarUnidadFlotilla(entrada, indice = 0) {
     if (!Number.isFinite(primaNeta) || primaNeta < 0
         || !Number.isFinite(primaTotal) || primaTotal < 0
         || primaNeta > primaTotal
-        || [otrosDescuentos, financiamiento, gastosExpedicion, iva]
+        || [recargoPagoFraccionado, otrosDescuentos, financiamiento, gastosExpedicion, iva]
             .some(importe => !Number.isFinite(importe) || importe < 0)) {
         throw new Error(`Las primas de la fila ${fila} no son válidas.`);
     }
@@ -605,6 +688,7 @@ function normalizarUnidadFlotilla(entrada, indice = 0) {
         placas: placas.trim(),
         modelo: modelo.trim(),
         primaNeta: financialCalculator.roundMoney(primaNeta),
+        recargoPagoFraccionado: financialCalculator.roundMoney(recargoPagoFraccionado),
         primaTotal: financialCalculator.roundMoney(primaTotal),
         otrosDescuentos: financialCalculator.roundMoney(otrosDescuentos),
         financiamiento: financialCalculator.roundMoney(financiamiento),
@@ -678,9 +762,13 @@ function recalcularPrimaGlobalFlotilla(poliza, {
     const recargoParaTotal = financialCalculator.roundMoney(primaNeta * Math.max(0, rate));
     const derechosDevengados = (poliza.endosos || []).reduce((total, endoso) => {
         const movimiento = endoso.movimientoUnidad;
-        return total + (movimiento?.tipo === 'Baja' && movimiento.derechoDevengado === true
-            ? Number(movimiento.derechoUnidad) || 0
-            : 0);
+        if (movimiento?.tipo !== 'Baja') return total;
+        const derechoConservado = Number(movimiento.derechoConservado);
+        return total + (derechoConservado > 0
+            ? derechoConservado
+            : movimiento.derechoDevengado === true
+                ? Number(movimiento.derechoUnidad) || 0
+                : 0);
     }, 0);
     const derecho = financialCalculator.roundMoney(
         sumarPrimaUnidadesFlotilla(unidadesActivas, 'gastosExpedicion')
@@ -740,7 +828,7 @@ function recalcularPrimaGlobalFlotilla(poliza, {
         derechoEnSiguientePendiente,
         otrosServiciosContratados: poliza.otrosServiciosContratados || 0,
         gastosExpedicion: poliza.gastosExpedicion || 0,
-        emisionEnPrimerPago: poliza.emisionEnPrimerPago === true
+        emisionEnPrimerPago: poliza.emisionEnPrimerPago !== false
     });
 
     const sumaRecibos = financialCalculator.roundMoney(poliza.recibos.reduce(
@@ -762,8 +850,13 @@ function recalcularPrimaGlobalFlotilla(poliza, {
     const recibosSubsecuentes = poliza.recibos.filter(recibo =>
         /^REC-(?!1$)\d+$/i.test(String(recibo.numeroRecibo || ''))
     );
-    if (primerRecibo) poliza.primerPago = Number(primerRecibo.montoRecibo) || 0;
-    if (recibosSubsecuentes.length) poliza.montoAbono = Number(recibosSubsecuentes[0].montoRecibo) || 0;
+    if (primerRecibo && !esReciboPagado(primerRecibo)) {
+        poliza.primerPago = Number(primerRecibo.montoRecibo) || 0;
+    }
+    const subsecuentePendiente = recibosSubsecuentes.find(recibo =>
+        ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || '').toLowerCase())
+    );
+    if (subsecuentePendiente) poliza.montoAbono = Number(subsecuentePendiente.montoRecibo) || 0;
     const pendientes = [...poliza.recibos, ...(poliza.endosos || [])].filter(recibo =>
         ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || '').toLowerCase())
     );
@@ -777,6 +870,7 @@ function recalcularPrimaGlobalFlotilla(poliza, {
         ),
         0
     ));
+    poliza.saldoPendiente = financialCalculator.roundMoney(Math.max(0, primaTotal - sumaPagada));
     poliza.estadoPago = pendientes.length === 0
         ? 'pagado_completo'
         : hayPagos ? 'al_corriente' : 'pendiente';
@@ -845,7 +939,13 @@ function obtenerIndiceSiguienteReciboPendiente(poliza) {
     );
 }
 
-function calcularAjusteMovimientoFlotilla(poliza, { tipo, unidad, tasaRecargo, derechoPorUnidad }) {
+function calcularAjusteMovimientoFlotilla(poliza, {
+    tipo,
+    unidad,
+    tasaRecargo,
+    derechoPorUnidad,
+    montoEndosoManual
+}) {
     const factorPendiente = obtenerFraccionPendientePoliza(poliza);
     const hayPagos = (poliza.recibos || []).some(recibo =>
         esReciboPagado(recibo) || Number(recibo.montoPagado) > 0
@@ -878,9 +978,140 @@ function calcularAjusteMovimientoFlotilla(poliza, { tipo, unidad, tasaRecargo, d
         derecho: derechoPendiente,
         monto: tipo === 'Alta' && Number.isFinite(Number(unidad.primaTotal))
             ? financialCalculator.roundMoney(Number(unidad.primaTotal))
-            : desglose.total,
+            : tipo === 'Baja' && montoEndosoManual !== undefined
+                ? financialCalculator.roundMoney(Number(montoEndosoManual))
+                : desglose.total,
         factorPendiente
     };
+}
+
+function redistribuirRecibosPendientesMovimiento(poliza, {
+    tipo,
+    derechoUnidadNueva = 0
+} = {}) {
+    const recibos = poliza.recibos || [];
+    const recibosPlan = recibos.filter(recibo =>
+        /^REC-\d+$/i.test(String(recibo.numeroRecibo || ''))
+    );
+    const pagados = recibosPlan.filter(esReciboPagado);
+    if (!pagados.length) return;
+
+    const pendientes = recibosPlan.filter(recibo =>
+        ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || '').toLowerCase())
+    ).sort((a, b) => {
+        const numeroA = Number(String(a.numeroRecibo || '').match(/\d+/)?.[0]) || 0;
+        const numeroB = Number(String(b.numeroRecibo || '').match(/\d+/)?.[0]) || 0;
+        return numeroA - numeroB;
+    });
+    const totalPagado = financialCalculator.roundMoney(pagados.reduce(
+        (total, recibo) => total + (Number(recibo.montoRecibo) || 0),
+        0
+    ));
+    const saldoPendiente = financialCalculator.roundMoney(
+        Number(poliza.primaTotal) - totalPagado
+    );
+    if (saldoPendiente < -0.01) {
+        throw Object.assign(
+            new Error(`El total pagado excede la prima vigente por $${Math.abs(saldoPendiente).toFixed(2)}.`),
+            { statusCode: 409 }
+        );
+    }
+    if (!pendientes.length) {
+        if (Math.abs(saldoPendiente) > 0.02) {
+            throw Object.assign(
+                new Error(`No hay recibos pendientes para distribuir el saldo de $${saldoPendiente.toFixed(2)}.`),
+                { statusCode: 409 }
+            );
+        }
+        poliza.saldoPendiente = Math.max(0, saldoPendiente);
+        return;
+    }
+
+    const derechoConIVA = tipo === 'Alta' && poliza.emisionEnPrimerPago !== false
+        ? financialCalculator.roundMoney((Number(derechoUnidadNueva) || 0) * 1.16)
+        : 0;
+    const saldoBase = financialCalculator.roundMoney(saldoPendiente - derechoConIVA);
+    if (saldoBase < -0.01) {
+        throw Object.assign(
+            new Error('El saldo pendiente no alcanza para cobrar el derecho de la unidad agregada.'),
+            { statusCode: 409 }
+        );
+    }
+    const cuotaBase = financialCalculator.roundMoney(Math.max(0, saldoBase) / pendientes.length);
+    pendientes.forEach(recibo => {
+        recibo.montoEsperado = undefined;
+        recibo.montoRecibo = cuotaBase;
+    });
+
+    if (derechoConIVA > 0) {
+        const siguiente = pendientes[0];
+        siguiente.montoRecibo = financialCalculator.roundMoney(cuotaBase + derechoConIVA);
+        siguiente.montoEsperado = siguiente.montoRecibo;
+    }
+    const diferenciaFinal = financialCalculator.roundMoney(
+        saldoPendiente - pendientes.reduce((total, recibo) => total + (Number(recibo.montoRecibo) || 0), 0)
+    );
+    if (Math.abs(diferenciaFinal) > 0.10) {
+        throw Object.assign(
+            new Error(`El ajuste de redondeo de los recibos excede $0.10: $${diferenciaFinal.toFixed(2)}.`),
+            { statusCode: 409 }
+        );
+    }
+    const ultimo = pendientes[pendientes.length - 1];
+    ultimo.montoRecibo = financialCalculator.roundMoney(
+        Number(ultimo.montoRecibo) + diferenciaFinal
+    );
+    if (derechoConIVA > 0 && ultimo === pendientes[0]) {
+        ultimo.montoEsperado = ultimo.montoRecibo;
+    }
+
+    poliza.montoAbono = cuotaBase;
+    const reciboUno = recibosPlan.find(recibo => /^REC-1$/i.test(String(recibo.numeroRecibo || '')));
+    if (reciboUno && !esReciboPagado(reciboUno)) {
+        poliza.primerPago = Number(reciboUno.montoRecibo) || 0;
+    }
+    poliza.saldoPendiente = saldoPendiente;
+
+    const sumaPagados = pagados.reduce((total, recibo) => total + (Number(recibo.montoRecibo) || 0), 0);
+    const sumaPendientes = pendientes.reduce((total, recibo) => total + (Number(recibo.montoRecibo) || 0), 0);
+    const diferenciaCuadre = financialCalculator.roundMoney(
+        sumaPagados + sumaPendientes - Number(poliza.primaTotal)
+    );
+    if (Math.abs(diferenciaCuadre) > 0.02) {
+        throw Object.assign(
+            new Error(`Los recibos no cuadran con la prima total; diferencia exacta: $${diferenciaCuadre.toFixed(2)}.`),
+            { statusCode: 409 }
+        );
+    }
+    const reciboEspecial = derechoConIVA > 0 ? pendientes[0] : null;
+    const importeBase = cuotaBase;
+    const fueraDeRango = pendientes.find(recibo =>
+        recibo !== reciboEspecial
+        && Math.abs((Number(recibo.montoRecibo) || 0) - importeBase) > 1
+    );
+    if (fueraDeRango) {
+        throw Object.assign(
+            new Error(`El recibo ${fueraDeRango.numeroRecibo} difiere más de $1.00 de la cuota vigente.`),
+            { statusCode: 409 }
+        );
+    }
+    poliza.markModified?.('recibos');
+}
+
+function contarRecibosPagados(poliza) {
+    return (poliza.recibos || []).filter(recibo =>
+        /^REC-\d+$/i.test(String(recibo.numeroRecibo || '')) && esReciboPagado(recibo)
+    ).length;
+}
+
+function obtenerDerechoDevengadoEnBaja(poliza, unidad) {
+    const derecho = Number(unidad?.gastosExpedicion) || 0;
+    if (poliza.emisionEnPrimerPago !== false) {
+        return (poliza.recibos || []).some(recibo =>
+            /^REC-1$/i.test(String(recibo.numeroRecibo || '')) && esReciboPagado(recibo)
+        ) ? derecho : 0;
+    }
+    return financialCalculator.roundMoney(derecho * (1 - obtenerFraccionPendientePoliza(poliza)));
 }
 
 function agregarRegistroMovimientoFlotilla(poliza, {
@@ -890,7 +1121,8 @@ function agregarRegistroMovimientoFlotilla(poliza, {
     ajuste,
     primaTotalAntes,
     primaTotalDespues,
-    derechoDevengado = false
+    derechoDevengado = false,
+    derechoConservado = 0
 }) {
     const endososPrevios = [
         ...(poliza.endosos || []),
@@ -918,6 +1150,7 @@ function agregarRegistroMovimientoFlotilla(poliza, {
             primaNetaUnidad: Number(unidad.primaNetaOriginal ?? unidad.primaNeta) || 0,
             derechoUnidad: Number(unidad.gastosExpedicion) || 0,
             derechoDevengado,
+            derechoConservado: financialCalculator.roundMoney(derechoConservado),
             montoAjuste: ajuste.monto,
             primaTotalAntes,
             primaTotalDespues
@@ -935,10 +1168,25 @@ function crearVistaPreviaMovimientoFlotilla(poliza, {
     tipo,
     unidadNueva,
     unidadExistente,
-    fechaEfecto = new Date()
+    fechaEfecto = new Date(),
+    montoEndosoManual,
+    prorrateoAplicado
 }) {
     const simulacion = JSON.parse(JSON.stringify(poliza));
     const polizaAntes = Number(simulacion.primaTotal) || 0;
+    const recibosAntes = simulacion.recibos || [];
+    const recibosPlanAntes = recibosAntes.filter(recibo =>
+        /^REC-\d+$/i.test(String(recibo.numeroRecibo || ''))
+    );
+    const recibosPagados = contarRecibosPagados(simulacion);
+    const pendientesAntes = recibosPlanAntes.filter(recibo =>
+        ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || '').toLowerCase())
+    );
+    const totalPagado = financialCalculator.roundMoney(recibosPlanAntes.reduce(
+        (total, recibo) => total + (esReciboPagado(recibo) ? Number(recibo.montoRecibo) || 0 : 0),
+        0
+    ));
+    const saldoPendienteAntes = financialCalculator.roundMoney(polizaAntes - totalPagado);
     const derechoDevengado = tipo === 'Baja'
         && simulacion.emisionEnPrimerPago !== false
         && (simulacion.recibos || []).some(recibo =>
@@ -955,9 +1203,13 @@ function crearVistaPreviaMovimientoFlotilla(poliza, {
         : derechoPorUnidadPredeterminado;
     const derechosDevengadosAntes = (simulacion.endosos || []).reduce((total, endoso) => {
         const movimiento = endoso.movimientoUnidad;
-        return total + (movimiento?.tipo === 'Baja' && movimiento.derechoDevengado === true
-            ? Number(movimiento.derechoUnidad) || 0
-            : 0);
+        if (movimiento?.tipo !== 'Baja') return total;
+        const conservado = Number(movimiento.derechoConservado);
+        return total + (conservado > 0
+            ? conservado
+            : movimiento.derechoDevengado === true
+                ? Number(movimiento.derechoUnidad) || 0
+                : 0);
     }, 0);
     const derechoAntes = Number(simulacion.gastosExpedicion)
         || financialCalculator.roundMoney(
@@ -972,6 +1224,9 @@ function crearVistaPreviaMovimientoFlotilla(poliza, {
     const unidad = tipo === 'Alta'
         ? unidadNueva
         : simulacion.unidadesFlotilla.find(item => String(item._id) === String(unidadExistente._id));
+    const derechoConservado = tipo === 'Baja' && recibosPagados > 0
+        ? obtenerDerechoDevengadoEnBaja(simulacion, unidad)
+        : 0;
     if (tipo === 'Alta') {
         simulacion.unidadesFlotilla.push(unidad);
     } else {
@@ -982,26 +1237,35 @@ function crearVistaPreviaMovimientoFlotilla(poliza, {
         tipo,
         unidad,
         tasaRecargo,
-        derechoPorUnidad
+        derechoPorUnidad,
+        montoEndosoManual: recibosPagados > 0 ? montoEndosoManual : undefined
     });
     const hayPagos = (simulacion.recibos || []).some(recibo =>
         esReciboPagado(recibo) || Number(recibo.montoPagado) > 0
     );
-    const primaTotalOverride = hayPagos
-        ? polizaAntes + (tipo === 'Alta' ? ajuste.monto : -ajuste.monto)
-        : undefined;
+    const primaTotalOverride = tipo === 'Alta'
+        ? polizaAntes + ajuste.monto
+        : hayPagos
+            ? polizaAntes - ajuste.monto
+            : undefined;
     recalcularPrimaGlobalFlotilla(simulacion, {
         recargoRate: tasaRecargo,
         primaTotalOverride,
-        derechoDevengadoAdicional: derechoDevengado ? Number(unidad.gastosExpedicion) || 0 : 0,
+        derechoDevengadoAdicional: tipo === 'Baja' && recibosPagados > 0
+            ? derechoConservado
+            : 0,
         derechoEnSiguientePendiente: tipo === 'Alta'
             && simulacion.emisionEnPrimerPago !== false
-            && (simulacion.recibos || []).some(recibo =>
-                /^REC-1$/i.test(String(recibo.numeroRecibo || '')) && esReciboPagado(recibo)
-            )
+            && recibosPagados > 0
             ? Number(unidad.gastosExpedicion) || 0
             : 0
     });
+    if (recibosPagados > 0) {
+        redistribuirRecibosPendientesMovimiento(simulacion, {
+            tipo,
+            derechoUnidadNueva: tipo === 'Alta' ? Number(unidad.gastosExpedicion) || 0 : 0
+        });
+    }
     ajuste.monto = financialCalculator.roundMoney(Math.abs(polizaAntes - simulacion.primaTotal));
     agregarRegistroMovimientoFlotilla(simulacion, {
         tipo,
@@ -1010,23 +1274,69 @@ function crearVistaPreviaMovimientoFlotilla(poliza, {
         ajuste,
         primaTotalAntes: polizaAntes,
         primaTotalDespues: simulacion.primaTotal,
-        derechoDevengado
+        derechoDevengado,
+        derechoConservado
     });
+    const recibosDespues = simulacion.recibos || [];
+    const primerReciboAntes = recibosAntes.find(recibo => /^REC-1$/i.test(String(recibo.numeroRecibo || '')));
+    const primerReciboDespues = recibosDespues.find(recibo => /^REC-1$/i.test(String(recibo.numeroRecibo || '')));
+    const subsecuenteAntes = recibosAntes.find(recibo =>
+        /^REC-(?!1$)\d+$/i.test(String(recibo.numeroRecibo || ''))
+    );
+    const subsecuenteDespues = recibosDespues.find(recibo =>
+        /^REC-(?!1$)\d+$/i.test(String(recibo.numeroRecibo || ''))
+    );
+    const pendientesDespues = recibosDespues.filter(recibo =>
+        /^REC-\d+$/i.test(String(recibo.numeroRecibo || ''))
+        && ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || '').toLowerCase())
+    ).sort((a, b) => {
+        const numeroA = Number(String(a.numeroRecibo || '').match(/\d+/)?.[0]) || 0;
+        const numeroB = Number(String(b.numeroRecibo || '').match(/\d+/)?.[0]) || 0;
+        return numeroA - numeroB;
+    });
+    const primeraPendiente = pendientesDespues[0];
+    const demasPendientes = pendientesDespues.slice(1);
+    const primerReciboPagado = recibosAntes.find(recibo =>
+        /^REC-1$/i.test(String(recibo.numeroRecibo || '')) && esReciboPagado(recibo)
+    );
+    const derechoDespues = Number(simulacion.gastosExpedicion) || 0;
     return {
         primaTotalAntes: polizaAntes,
         primaTotalDespues: simulacion.primaTotal,
-        primerReciboAntes: poliza.recibos?.find(recibo => /^REC-1$/i.test(String(recibo.numeroRecibo || '')))?.montoRecibo ?? null,
-        primerReciboDespues: simulacion.recibos?.find(recibo => /^REC-1$/i.test(String(recibo.numeroRecibo || '')))?.montoRecibo ?? null,
-        subsecuenteAntes: poliza.recibos?.find(recibo => /^REC-(?!1$)\d+$/i.test(String(recibo.numeroRecibo || '')))?.montoRecibo ?? null,
-        subsecuenteDespues: simulacion.recibos?.find(recibo => /^REC-(?!1$)\d+$/i.test(String(recibo.numeroRecibo || '')))?.montoRecibo ?? null,
+        primerReciboAntes: primerReciboAntes?.montoRecibo ?? null,
+        primerReciboDespues: primerReciboDespues?.montoRecibo ?? null,
+        primerPagoAntes: Number(poliza.primerPago) || Number(primerReciboAntes?.montoRecibo) || 0,
+        primerPagoDespues: Number(simulacion.primerPago) || Number(primerReciboDespues?.montoRecibo) || 0,
+        primerPagoYaPagado: primerReciboPagado
+            ? `REC-1 ya pagado ($${Number(primerReciboPagado.montoRecibo || 0).toFixed(2)})`
+            : null,
+        subsecuenteAntes: Number(poliza.montoAbono) || Number(subsecuenteAntes?.montoRecibo) || 0,
+        subsecuenteDespues: Number(simulacion.montoAbono) || Number(subsecuenteDespues?.montoRecibo) || 0,
         montoAjuste: ajuste.monto,
+        montoEndoso: ajuste.monto,
         derechoAntes,
-        derechoDespues: Number(simulacion.gastosExpedicion) || 0,
+        derechoDespues,
         derechoDelta: financialCalculator.roundMoney(
-            (Number(simulacion.gastosExpedicion) || 0) - derechoAntes
+            derechoDespues - derechoAntes
         ),
         modoDerecho,
-        derechoDevengado
+        derechoDevengado,
+        derechoUnidadNueva: tipo === 'Alta' ? Number(unidad.gastosExpedicion) || 0 : 0,
+        derechoCobroRecibo: tipo === 'Alta' && simulacion.emisionEnPrimerPago !== false
+            ? primeraPendiente?.numeroRecibo || null
+            : null,
+        siguienteReciboPendiente: primeraPendiente
+            ? `${primeraPendiente.numeroRecibo}: $${Number(primeraPendiente.montoRecibo || 0).toFixed(2)}`
+            : null,
+        demasRecibosPendientes: demasPendientes.length
+            ? `${demasPendientes[0].numeroRecibo} a ${demasPendientes[demasPendientes.length - 1].numeroRecibo}: $${Number(demasPendientes[0].montoRecibo || 0).toFixed(2)} c/u`
+            : null,
+        saldoPendienteAntes,
+        saldoPendienteDespues: Number(simulacion.saldoPendiente) || 0,
+        recibosPagados,
+        prorrateoAplicado: prorrateoAplicado || (tipo === 'Alta'
+            ? '100% según PDF'
+            : `${pendientesAntes.length}/${recibosPlanAntes.length || 0} recibos pendientes`)
     };
 }
 
@@ -1835,12 +2145,8 @@ const normalizarFormaPagoEmision = value => {
     return '';
 };
 
-const analizarEmisionesExcel = buffer => {
-    const workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true });
-    const sheet = workbook.Sheets[workbook.SheetNames[0]];
-    if (!sheet) throw new Error('El archivo no contiene hojas de cálculo.');
-
-    const filas = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '' });
+const analizarEmisionesExcel = async (buffer, nombreArchivo, mimetype) => {
+    const filas = await leerFilasExcel(buffer, nombreArchivo, mimetype);
     const normalizarEncabezado = value => String(value ?? '')
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
@@ -1894,8 +2200,7 @@ const analizarEmisionesExcel = buffer => {
     const convertirFecha = value => {
         if (value instanceof Date && !Number.isNaN(value.getTime())) return value;
         if (typeof value === 'number') {
-            const parts = XLSX.SSF.parse_date_code(value);
-            return parts ? new Date(parts.y, parts.m - 1, parts.d, 12) : null;
+            return convertirNumeroSerialExcel(value);
         }
         const valueText = texto(value);
         const localDate = valueText.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
@@ -1981,12 +2286,12 @@ const previsualizarEmisionesExcel = async (req, res) => {
         const empresaId = req.user?.empresaId || req.tenantFilter?.empresaId;
         if (!empresaId) return res.status(403).json({ ok: false, error: 'No se pudo determinar la empresa.' });
         if (!req.file?.buffer) {
-            return res.status(400).json({ ok: false, error: 'Selecciona un archivo Excel .xlsx.' });
+            return res.status(400).json({ ok: false, error: 'Selecciona un archivo Excel .xlsx o CSV.' });
         }
 
         let filas;
         try {
-            filas = analizarEmisionesExcel(req.file.buffer);
+            filas = await analizarEmisionesExcel(req.file.buffer, req.file.originalname, req.file.mimetype);
         } catch (error) {
             return res.status(400).json({ ok: false, error: error.message });
         }
@@ -2073,7 +2378,10 @@ const previsualizarEmisionesExcel = async (req, res) => {
         });
     } catch (error) {
         console.error('[previsualizarEmisionesExcel] Error:', error);
-        res.status(500).json({ ok: false, error: 'No se pudo previsualizar el Excel de emisiones.', details: error.message });
+        res.status(error.statusCode || 500).json({
+            ok: false,
+            error: error.statusCode ? error.message : 'No se pudo previsualizar el archivo de emisiones.'
+        });
     }
 };
 
@@ -2278,16 +2586,10 @@ const importarPolizasExcel = async (req, res) => {
             return res.status(403).json({ success: false, error: 'No se pudo determinar la empresa o el asesor.' });
         }
         if (!req.file?.buffer) {
-            return res.status(400).json({ success: false, error: 'Selecciona un archivo Excel .xlsx.' });
+            return res.status(400).json({ success: false, error: 'Selecciona un archivo Excel .xlsx o un CSV.' });
         }
 
-        const workbook = XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true });
-        const sheet = workbook.Sheets[workbook.SheetNames[0]];
-        if (!sheet) {
-            return res.status(400).json({ success: false, error: 'El archivo no contiene hojas de cálculo.' });
-        }
-
-        const filas = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '' });
+        const filas = await leerFilasExcel(req.file.buffer, req.file.originalname, req.file.mimetype);
         const normalizarEncabezado = value => String(value ?? '')
             .normalize('NFD')
             .replace(/[\u0300-\u036f]/g, '')
@@ -2370,8 +2672,7 @@ const importarPolizasExcel = async (req, res) => {
         const convertirFecha = value => {
             if (value instanceof Date && !Number.isNaN(value.getTime())) return value;
             if (typeof value === 'number') {
-                const parts = XLSX.SSF.parse_date_code(value);
-                return parts ? new Date(parts.y, parts.m - 1, parts.d, parts.H, parts.M, parts.S) : null;
+                return convertirNumeroSerialExcel(value);
             }
             const valueText = texto(value);
             const localDate = valueText.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
@@ -2857,7 +3158,10 @@ const importarPolizasExcel = async (req, res) => {
         });
     } catch (error) {
         console.error('[importarPolizasExcel] Error:', error);
-        res.status(500).json({ success: false, error: 'Error al importar pólizas desde Excel', details: error.message });
+        res.status(error.statusCode || 500).json({
+            success: false,
+            error: error.statusCode ? error.message : 'Error al importar pólizas desde Excel'
+        });
     }
 };
 
@@ -6283,6 +6587,10 @@ const obtenerCobranzaDiaria = async (req, res) => {
 
         const calcularMontoCalculadoPorRecibo = poliza => {
             const recibo = poliza.reciboPendiente;
+            const montoEsperadoRecibo = Number(recibo?.montoEsperado);
+            if (Number.isFinite(montoEsperadoRecibo) && montoEsperadoRecibo > 0) {
+                return montoEsperadoRecibo;
+            }
             const montoCalculadoExistente = Number(poliza.montoCalculado);
             const montoCalculadoFallback = Number.isFinite(montoCalculadoExistente)
                 && montoCalculadoExistente > 0
@@ -6413,6 +6721,7 @@ const obtenerCobranzaDiaria = async (req, res) => {
                     tipoCobranza: reciboPendiente._tipoCobranza,
                     numeroRecibo: reciboPendiente.numeroRecibo,
                     periodoCobertura: reciboPendiente.periodoCobertura,
+                    montoEsperado: reciboPendiente.montoEsperado,
                     referenciaPago: reciboPendiente.referenciaPago || '',
                     convenio: reciboPendiente.convenio || '',
                     cuentaPago: reciboPendiente.cuentaPago || '',
@@ -9627,7 +9936,9 @@ const agregarUnidadFlotilla = async (req, res) => {
             motor = '',
             placas = '',
             primaNeta = 0,
-            primaTotal = 0,
+            primaTotal: primaTotalEntrada = req.body?.primaTotalUnidad ?? 0,
+            recargo: recargoEntrada,
+            iva: ivaEntrada,
             gastosExpedicion: gastosExpedicionEntrada,
             fechaEfecto: fechaEfectoEntrada,
             prorratearPrima: prorratearPrimaEntrada = false,
@@ -9658,6 +9969,12 @@ const agregarUnidadFlotilla = async (req, res) => {
             || gastosExpedicionEntrada === ''
             ? null
             : Number(gastosExpedicionEntrada);
+        const recargoCapturado = recargoEntrada === undefined || recargoEntrada === null || recargoEntrada === ''
+            ? null
+            : Number(recargoEntrada);
+        const ivaCapturado = ivaEntrada === undefined || ivaEntrada === null || ivaEntrada === ''
+            ? null
+            : Number(ivaEntrada);
         if (req.body?.previewOnly !== undefined && typeof req.body.previewOnly !== 'boolean'
             || req.body?.confirmarMovimiento !== undefined && typeof req.body.confirmarMovimiento !== 'boolean') {
             return res.status(400).json({ success: false, error: 'La confirmación del movimiento no es válida.' });
@@ -9665,7 +9982,7 @@ const agregarUnidadFlotilla = async (req, res) => {
         const incisoNormalizado = typeof inciso === 'string' ? inciso.trim() : '';
         const vehiculoNormalizado = typeof vehiculo === 'string' ? vehiculo.trim() : '';
         const primaNetaNumero = Number(primaNeta);
-        const primaTotalNumero = Number(primaTotal);
+        const primaTotalNumero = Number(primaTotalEntrada);
         if (!incisoNormalizado || !vehiculoNormalizado) {
             return res.status(400).json({ success: false, error: 'El inciso y el vehículo son obligatorios.' });
         }
@@ -9676,6 +9993,10 @@ const agregarUnidadFlotilla = async (req, res) => {
             || !Number.isFinite(primaTotalNumero) || primaTotalNumero < 0
             || gastosExpedicionNumero !== null
                 && (!Number.isFinite(gastosExpedicionNumero) || gastosExpedicionNumero < 0)
+            || recargoCapturado !== null
+                && (!Number.isFinite(recargoCapturado) || recargoCapturado < 0)
+            || ivaCapturado !== null
+                && (!Number.isFinite(ivaCapturado) || ivaCapturado < 0)
             || primaNetaNumero > primaTotalNumero) {
             return res.status(400).json({
                 success: false,
@@ -9721,20 +10042,35 @@ const agregarUnidadFlotilla = async (req, res) => {
         const primaNetaUnidad = prorratearPrima
             ? financialCalculator.roundMoney(primaNetaCapturada * factorProrrateo)
             : primaNetaCapturada;
-        const recargoUnidad = financialCalculator.roundMoney(primaNetaUnidad * tasaRecargo);
+        const recargoAnualCapturado = recargoCapturado === null
+            ? financialCalculator.roundMoney(primaNetaCapturada * tasaRecargo)
+            : financialCalculator.roundMoney(recargoCapturado);
+        const recargoUnidad = prorratearPrima
+            ? financialCalculator.roundMoney(recargoAnualCapturado * factorProrrateo)
+            : recargoAnualCapturado;
         const derechoUnidad = prorratearPrima && poliza.emisionEnPrimerPago === false
             ? financialCalculator.roundMoney(derechoUnitarioAnual * factorProrrateo)
             : financialCalculator.roundMoney(derechoUnitarioAnual);
-        const primaTotalCalculada = financialCalculator.calcularDesglosePrima({
+        const desgloseCalculado = financialCalculator.calcularDesglosePrima({
             primaNeta: primaNetaUnidad,
             recargo: recargoUnidad,
             derechoEmision: derechoUnidad,
             ivaPct: 16
-        }).total;
+        });
+        const ivaUnidad = prorratearPrima
+            ? desgloseCalculado.iva
+            : ivaCapturado === null
+                ? desgloseCalculado.iva
+                : financialCalculator.roundMoney(ivaCapturado);
+        const primaTotalCalculada = financialCalculator.roundMoney(
+            primaNetaUnidad + recargoUnidad + derechoUnidad + ivaUnidad
+        );
         const primaTotalCapturada = financialCalculator.roundMoney(primaTotalNumero);
-        const primaTotalUnidad = !prorratearPrima && primaTotalCapturada === primaTotalCalculada
-            ? primaTotalCapturada
-            : primaTotalCalculada;
+        const primaTotalUnidad = prorratearPrima
+            ? primaTotalCalculada
+            : req.body?.primaTotalUnidad !== undefined || req.body?.primaTotal !== undefined
+                ? primaTotalCapturada
+                : primaTotalCalculada;
         const unidad = {
             inciso: incisoNormalizado,
             vehiculo: vehiculoNormalizado,
@@ -9743,8 +10079,10 @@ const agregarUnidadFlotilla = async (req, res) => {
             placas: placas.trim(),
             primaNeta: primaNetaUnidad,
             primaNetaOriginal: primaNetaCapturada,
+            recargoPagoFraccionado: recargoUnidad,
             primaTotal: primaTotalUnidad,
             gastosExpedicion: derechoUnidad,
+            iva: ivaUnidad,
             estado: 'activa',
             fechaAlta: fechaEfecto,
             fechaBaja: null
@@ -9755,7 +10093,10 @@ const agregarUnidadFlotilla = async (req, res) => {
                 preview: crearVistaPreviaMovimientoFlotilla(poliza, {
                     tipo: 'Alta',
                     unidadNueva: unidad,
-                    fechaEfecto
+                    fechaEfecto,
+                    prorrateoAplicado: prorratearPrima
+                        ? `${Math.round(factorProrrateo * 10000) / 100}% según fecha de efecto`
+                        : '100% según PDF'
                 })
             });
         }
@@ -9766,6 +10107,7 @@ const agregarUnidadFlotilla = async (req, res) => {
             });
         }
         const primaTotalAntes = Number(poliza.primaTotal) || 0;
+        const recibosPagados = contarRecibosPagados(poliza);
         const derechoPorUnidad = Number.isFinite(Number(unidad.gastosExpedicion))
             ? Number(unidad.gastosExpedicion)
             : derechoUnitarioPredeterminado;
@@ -9775,22 +10117,21 @@ const agregarUnidadFlotilla = async (req, res) => {
             tasaRecargo,
             derechoPorUnidad
         });
-        const hayPagos = (poliza.recibos || []).some(recibo =>
-            esReciboPagado(recibo) || Number(recibo.montoPagado) > 0
-        );
         poliza.unidadesFlotilla.push(unidad);
         recalcularPrimaGlobalFlotilla(poliza, {
             recargoRate: tasaRecargo,
-            primaTotalOverride: hayPagos
-                ? primaTotalAntes + ajuste.monto
-                : undefined,
+            primaTotalOverride: primaTotalAntes + ajuste.monto,
             derechoEnSiguientePendiente: poliza.emisionEnPrimerPago !== false
-                && (poliza.recibos || []).some(recibo =>
-                    /^REC-1$/i.test(String(recibo.numeroRecibo || '')) && esReciboPagado(recibo)
-                )
+                && recibosPagados > 0
                 ? Number(unidad.gastosExpedicion) || 0
                 : 0
         });
+        if (recibosPagados > 0) {
+            redistribuirRecibosPendientesMovimiento(poliza, {
+                tipo: 'Alta',
+                derechoUnidadNueva: Number(unidad.gastosExpedicion) || 0
+            });
+        }
         ajuste.monto = financialCalculator.roundMoney(Math.abs(primaTotalAntes - poliza.primaTotal));
         agregarRegistroMovimientoFlotilla(poliza, {
             tipo: 'Alta',
@@ -10034,6 +10375,15 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
             && typeof req.body.descontarPrimaGlobal !== 'boolean') {
             return res.status(400).json({ success: false, error: 'La opción de descuento de prima debe ser booleana.' });
         }
+        const montoEndosoManual = req.body?.montoEndosoManual === undefined
+            || req.body?.montoEndosoManual === null
+            || req.body?.montoEndosoManual === ''
+            ? undefined
+            : Number(req.body.montoEndosoManual);
+        if (montoEndosoManual !== undefined
+            && (!Number.isFinite(montoEndosoManual) || montoEndosoManual < 0)) {
+            return res.status(400).json({ success: false, error: 'El monto manual del endoso debe ser un importe válido mayor o igual a cero.' });
+        }
         if (req.body?.previewOnly !== undefined && typeof req.body.previewOnly !== 'boolean'
             || req.body?.confirmarMovimiento !== undefined && typeof req.body.confirmarMovimiento !== 'boolean') {
             return res.status(400).json({ success: false, error: 'La confirmación del movimiento no es válida.' });
@@ -10059,7 +10409,8 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
                 success: true,
                 preview: crearVistaPreviaMovimientoFlotilla(poliza, {
                     tipo: 'Baja',
-                    unidadExistente: unidad
+                    unidadExistente: unidad,
+                    montoEndosoManual
                 })
             });
         }
@@ -10071,6 +10422,7 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
         }
 
         const primaTotalAntes = Number(poliza.primaTotal) || 0;
+        const recibosPagados = contarRecibosPagados(poliza);
         const tasaRecargo = getTasaRecargoPoliza(poliza);
         const derechoPorUnidad = prepararDerechoUnidadesFlotilla(poliza);
         if (!(Number(unidad.gastosExpedicion) > 0)) unidad.gastosExpedicion = derechoPorUnidad;
@@ -10078,7 +10430,8 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
             tipo: 'Baja',
             unidad,
             tasaRecargo,
-            derechoPorUnidad: Number(unidad.gastosExpedicion) || 0
+            derechoPorUnidad: Number(unidad.gastosExpedicion) || 0,
+            montoEndosoManual: recibosPagados > 0 ? montoEndosoManual : undefined
         });
         const derechoDevengado = poliza.emisionEnPrimerPago !== false
             && (poliza.recibos || []).some(recibo =>
@@ -10087,6 +10440,9 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
         const hayPagos = (poliza.recibos || []).some(recibo =>
             esReciboPagado(recibo) || Number(recibo.montoPagado) > 0
         );
+        const derechoConservado = recibosPagados > 0
+            ? obtenerDerechoDevengadoEnBaja(poliza, unidad)
+            : 0;
         unidad.estado = 'baja';
         unidad.fechaBaja = new Date();
         actualizarCantidadUnidadesActivas(poliza);
@@ -10095,10 +10451,11 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
             primaTotalOverride: hayPagos
                 ? primaTotalAntes - ajuste.monto
                 : undefined,
-            derechoDevengadoAdicional: derechoDevengado
-                ? Number(unidad.gastosExpedicion) || 0
-                : 0
+            derechoDevengadoAdicional: derechoConservado
         });
+        if (recibosPagados > 0) {
+            redistribuirRecibosPendientesMovimiento(poliza, { tipo: 'Baja' });
+        }
         ajuste.monto = financialCalculator.roundMoney(Math.abs(primaTotalAntes - poliza.primaTotal));
         agregarRegistroMovimientoFlotilla(poliza, {
             tipo: 'Baja',
@@ -10107,7 +10464,8 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
             ajuste,
             primaTotalAntes,
             primaTotalDespues: poliza.primaTotal,
-            derechoDevengado
+            derechoDevengado,
+            derechoConservado
         });
         try {
             await poliza.save();

@@ -22,7 +22,7 @@ const upload = multer({
 router.get('/public/logo', async (req, res) => {
     try {
         // FASE 5: Usar función de utilidad para limpiar el empresaId
-        let empresaId = limpiarEmpresaId(req.query.empresaId || req.headers['x-empresa-id']);
+        let empresaId = limpiarEmpresaId(req.query.empresaId);
         
         // Si no hay empresaId válido, usar fallback automático a empresa principal
         if (!empresaId) {
@@ -83,8 +83,22 @@ router.get('/public/logo', async (req, res) => {
 // --- REQUIERE LOGIN ---
 router.use(auth);
 
+router.use((req, res, next) => {
+    const headerEmpresaId = req.headers['x-empresa-id'];
+    const usuario = req.user;
+    const superAdmin = Boolean(usuario?.isSuperAdmin || usuario?.role === 'superadmin');
+    if (
+        headerEmpresaId &&
+        !superAdmin &&
+        (!usuario?.empresaId || headerEmpresaId.toString() !== usuario.empresaId.toString())
+    ) {
+        return res.status(403).json({ error: 'No autorizado para acceder a la configuración de otra empresa.' });
+    }
+    return next();
+});
+
 const isAdmin = (req, res, next) => {
-    if (req.user && req.user.role === 'admin') next();
+    if (req.user && (req.user.role === 'admin' || req.user.role === 'superadmin' || req.user.isSuperAdmin)) next();
     else return res.status(403).json({ error: 'Acceso denegado.' });
 };
 

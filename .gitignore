@@ -3,6 +3,8 @@
 
 # Archivos de entorno - ¡MUY IMPORTANTE PARA LA SEGURIDAD!
 .env
+backup/
+*.bak
 
 # Archivos del sistema operativo
 .DS_Store

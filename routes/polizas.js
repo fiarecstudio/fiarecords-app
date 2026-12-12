@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
+const path = require('path');
 
 const auth = require('../middleware/auth');
 const { applyTenantFilter } = require('../middleware/tenantFilter');
@@ -43,6 +44,45 @@ const upload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 10 * 1024 * 1024 } // 10MB
 });
+const tiposImportacion = {
+    '.xlsx': new Set([
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/octet-stream'
+    ]),
+    '.xls': new Set(['application/vnd.ms-excel', 'application/octet-stream']),
+    '.csv': new Set([
+        'text/csv',
+        'application/csv',
+        'text/plain',
+        'application/vnd.ms-excel',
+        'application/octet-stream'
+    ])
+};
+const uploadExcel = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+    fileFilter: (req, file, callback) => {
+        const extension = path.extname(file.originalname || '').toLowerCase();
+        const allowedMimeTypes = tiposImportacion[extension];
+        if (!allowedMimeTypes || !allowedMimeTypes.has(file.mimetype.toLowerCase())) {
+            return callback(Object.assign(
+                new Error('El archivo debe ser un .xlsx, .xls o .csv con su tipo MIME correspondiente.'),
+                { statusCode: 415 }
+            ));
+        }
+        return callback(null, true);
+    }
+});
+const manejarCargaExcel = (req, res, next) => {
+    uploadExcel.single('archivo')(req, res, error => {
+        if (!error) return next();
+        const statusCode = error.code === 'LIMIT_FILE_SIZE' ? 413 : (error.statusCode || 400);
+        return res.status(statusCode).json({
+            success: false,
+            error: statusCode === 413 ? 'El archivo no debe exceder 10 MB.' : error.message
+        });
+    });
+};
 const uploadComprobantesPago = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 10 * 1024 * 1024, files: 10 }
@@ -51,9 +91,9 @@ const uploadComprobantesPago = multer({
 // ==========================================
 // RUTAS DE PÓLIZAS
 // ==========================================
-router.post('/previsualizar-emisiones', auth, applyTenantFilter, upload.single('archivo'), polizaController.previsualizarEmisionesExcel);
+router.post('/previsualizar-emisiones', auth, applyTenantFilter, manejarCargaExcel, polizaController.previsualizarEmisionesExcel);
 router.post('/confirmar-emisiones', auth, applyTenantFilter, polizaController.confirmarEmisionesExcel);
-router.post('/importar-excel', auth, applyTenantFilter, upload.single('archivo'), polizaController.importarPolizasExcel);
+router.post('/importar-excel', auth, applyTenantFilter, manejarCargaExcel, polizaController.importarPolizasExcel);
 router.post('/calcular-vista-previa', auth, applyTenantFilter, polizaController.calcularVistaPreviaPoliza);
 router.post('/', auth, applyTenantFilter, polizaController.crearPoliza);
 router.get('/', auth, applyTenantFilter, polizaController.obtenerPolizas);

@@ -6,6 +6,16 @@ const auth = require('../middleware/auth');
 const { applyTenantFilter, buildQueryFilter, hasTenantAccess } = require('../middleware/tenantFilter');
 const bcrypt = require('bcryptjs');
 
+const CAMPOS_SENSIBLES_USUARIO = '-password -resetPasswordToken -resetPasswordExpires -refreshToken';
+const esSuperAdmin = usuario => Boolean(usuario?.isSuperAdmin || usuario?.role === 'superadmin');
+const tienePermisoAdmin = usuario => esSuperAdmin(usuario) || usuario?.role === 'admin';
+const requireAdmin = (req, res, next) => {
+    if (!tienePermisoAdmin(req.user)) {
+        return res.status(403).json({ error: 'Solo administradores pueden gestionar usuarios.' });
+    }
+    return next();
+};
+
 router.use(auth);
 router.use(applyTenantFilter); // FASE 3: Aplicar filtro de empresa automáticamente
 
@@ -15,7 +25,7 @@ router.use(applyTenantFilter); // FASE 3: Aplicar filtro de empresa automáticam
 router.get('/asesores', async (req, res) => {
     try {
         const filtro = buildQueryFilter(req, { role: { $in: ['asesor', 'admin'] }, isDeleted: false });
-        const asesores = await Usuario.find(filtro).select('-password').sort({ createdAt: -1 });
+        const asesores = await Usuario.find(filtro).select(CAMPOS_SENSIBLES_USUARIO).sort({ createdAt: -1 });
         res.json({ asesores });
     } catch (err) {
         res.status(500).json({ error: 'Error al obtener asesores' });
@@ -25,14 +35,15 @@ router.get('/asesores', async (req, res) => {
 // ==========================================
 // CREAR ASESOR (Solo admins pueden crear asesores)
 // ==========================================
-router.post('/asesores', async (req, res) => {
+router.post('/asesores', requireAdmin, async (req, res) => {
     try {
-        // Verificar que sea admin
-        if (req.user.role !== 'admin') {
-            return res.status(403).json({ error: 'Solo administradores pueden crear asesores' });
+        const { username, email, password, empresaId } = req.body;
+        const empresaIdFinal = esSuperAdmin(req.user)
+            ? (empresaId || req.tenantFilter?.empresaId || req.user.empresaId)
+            : req.user.empresaId;
+        if (!empresaIdFinal || (!esSuperAdmin(req.user) && empresaId && empresaId.toString() !== req.user.empresaId?.toString())) {
+            return res.status(403).json({ error: 'No autorizado para crear usuarios en otra empresa.' });
         }
-
-        const { username, email, password } = req.body;
 
         if (!username || !password) {
             return res.status(400).json({ error: 'Usuario y contraseña son obligatorios' });
@@ -41,30 +52,30 @@ router.post('/asesores', async (req, res) => {
         // Verificar si el usuario ya existe
         const existeUsuario = await Usuario.findOne({
             username: username.trim(),
-            empresaId: req.user.empresaId,
+            empresaId: empresaIdFinal,
             isDeleted: false
-        });
+        }).select(CAMPOS_SENSIBLES_USUARIO);
 
         if (existeUsuario) {
             return res.status(400).json({ error: 'El usuario ya existe' });
         }
 
         // Crear asesor con role 'asesor'
-        const salt = await bcrypt.genSalt(10);
-        const hashedPassword = await bcrypt.hash(password, salt);
-
         const nuevoAsesor = new Usuario({
             username: username.trim(),
             email: email ? email.trim() : undefined,
-            password: hashedPassword,
+            password,
             role: 'asesor',
-            empresaId: req.user.empresaId,
+            empresaId: empresaIdFinal,
             estado: 'activo',
             permisos: ['polizas']
         });
 
         await nuevoAsesor.save();
-        res.status(201).json({ message: 'Asesor creado exitosamente', asesor: nuevoAsesor });
+        res.status(201).json({
+            message: 'Asesor creado exitosamente',
+            asesor: await Usuario.findById(nuevoAsesor._id).select(CAMPOS_SENSIBLES_USUARIO)
+        });
     } catch (err) {
         console.error('[POST /api/usuarios/asesores] Error:', err);
         res.status(500).json({ error: 'Error al crear asesor: ' + err.message });
@@ -77,7 +88,7 @@ router.post('/asesores', async (req, res) => {
 router.get('/', async (req, res) => {
     try {
         const filtro = buildQueryFilter(req, { isDeleted: false });
-        const usuarios = await Usuario.find(filtro).select('-password').sort({ createdAt: -1 });
+        const usuarios = await Usuario.find(filtro).select(CAMPOS_SENSIBLES_USUARIO).sort({ createdAt: -1 });
         res.json(usuarios);
     } catch (err) {
         res.status(500).json({ error: 'Error al obtener usuarios' });
@@ -91,7 +102,7 @@ router.get('/', async (req, res) => {
 router.get('/papelera/all', async (req, res) => {
     try {
         const filtro = buildQueryFilter(req, { isDeleted: true });
-        const usuarios = await Usuario.find(filtro).select('-password').sort({ createdAt: -1 });
+        const usuarios = await Usuario.find(filtro).select(CAMPOS_SENSIBLES_USUARIO).sort({ createdAt: -1 });
         res.json(usuarios);
     } catch (err) {
         res.status(500).json({ error: 'Error al obtener papelera de usuarios' });
@@ -101,27 +112,32 @@ router.get('/papelera/all', async (req, res) => {
 // ==========================================
 // CREAR USUARIO
 // ==========================================
-router.post('/', async (req, res) => {
+router.post('/', requireAdmin, async (req, res) => {
     try {
         let { username, email, password, role, permisos, artistaId, empresaId } = req.body;
+        const superAdmin = esSuperAdmin(req.user);
+        if (!superAdmin && role && String(role).toLowerCase() === 'superadmin') {
+            return res.status(403).json({ error: 'No puedes asignar el rol superadmin.' });
+        }
+        if (!superAdmin && req.body.isSuperAdmin === true) {
+            return res.status(403).json({ error: 'No puedes asignar privilegios de superadmin.' });
+        }
+        if (!superAdmin && empresaId && empresaId.toString() !== req.user.empresaId?.toString()) {
+            return res.status(403).json({ error: 'No autorizado para crear usuarios en otra empresa.' });
+        }
         
         // Limpiar email vacío para que sparse index lo ignore
         if (email === "" || (email && email.trim() === "")) {
             email = undefined;
         }
         
-        console.log("Datos recibidos en el servidor:", req.body);
-        console.log('[POST /api/usuarios] Usuario creador:', req.user);
-        
         // FASE 4: Determinar empresaId según rol del creador (ANTES de validar email)
-        let empresaIdFinal;
-        if (req.user.isSuperAdmin && empresaId) {
+        let empresaIdFinal = req.user.empresaId;
+        if (superAdmin && empresaId) {
             // Super Admin puede asignar a cualquier empresa
             empresaIdFinal = empresaId;
-        } else {
-            // Admin estándar obligado a heredar su empresa
-            empresaIdFinal = req.user.empresaId;
         }
+        if (!empresaIdFinal) return res.status(400).json({ error: 'Se requiere una empresa para crear el usuario.' });
         
         // Validar correo único por empresa (solo si se proporcionó email válido)
         if (email && email.trim() !== '') {
@@ -129,7 +145,7 @@ router.post('/', async (req, res) => {
                 email: email.trim(), 
                 empresaId: empresaIdFinal,
                 isDeleted: false 
-            });
+            }).select(CAMPOS_SENSIBLES_USUARIO);
             if (existeEmail) {
                 return res.status(400).json({ error: 'El correo ya está en uso en esta empresa' });
             }
@@ -151,12 +167,10 @@ router.post('/', async (req, res) => {
         }
         
         const nuevoUsuario = new Usuario(userData);
-        
         await nuevoUsuario.save();
-        res.status(201).json(nuevoUsuario);
+        res.status(201).json(await Usuario.findById(nuevoUsuario._id).select(CAMPOS_SENSIBLES_USUARIO));
     } catch (err) {
         console.error("[Error crear usuario]", err.message);
-        console.error("[Error detalle]", err);
         res.status(400).json({ error: 'Error al crear usuario: ' + err.message });
     }
 });
@@ -164,14 +178,33 @@ router.post('/', async (req, res) => {
 // ==========================================
 // ACTUALIZAR USUARIO
 // ==========================================
-router.put('/:id', async (req, res) => {
+router.put('/:id', requireAdmin, async (req, res) => {
     try {
         const { username, email, role, permisos, password, artistaId, empresaId, estado } = req.body;
         const usuarioId = req.params.id;
+        const usuarioExistente = await Usuario.findById(usuarioId).select(CAMPOS_SENSIBLES_USUARIO);
+        if (!usuarioExistente) return res.status(404).json({ error: 'Usuario no encontrado' });
+        if (!hasTenantAccess(req, usuarioExistente)) {
+            return res.status(403).json({ error: 'No autorizado: El usuario no pertenece a tu empresa.' });
+        }
+        if (!esSuperAdmin(req.user) && esSuperAdmin(usuarioExistente)) {
+            return res.status(403).json({ error: 'No autorizado para modificar una cuenta superadmin.' });
+        }
+        if (!esSuperAdmin(req.user) && role && String(role).toLowerCase() === 'superadmin') {
+            return res.status(403).json({ error: 'No puedes asignar el rol superadmin.' });
+        }
+        if (!esSuperAdmin(req.user) && req.body.isSuperAdmin === true) {
+            return res.status(403).json({ error: 'No puedes asignar privilegios de superadmin.' });
+        }
 
         // 1. Validar si el email nuevo ya existe
         if (email) {
-            const emailOcupado = await Usuario.findOne({ email: email, _id: { $ne: usuarioId } });
+            const emailOcupado = await Usuario.findOne({
+                email: email,
+                empresaId: usuarioExistente.empresaId,
+                _id: { $ne: usuarioId },
+                isDeleted: false
+            }).select(CAMPOS_SENSIBLES_USUARIO);
             if (emailOcupado) {
                 return res.status(400).json({ error: 'El correo ya está siendo usado por otro usuario.' });
             }
@@ -190,17 +223,17 @@ router.put('/:id', async (req, res) => {
 
         // FASE 4: Manejo de empresaId (asignación / aprobación de empresa)
         if (empresaId !== undefined && empresaId !== null && empresaId !== '') {
-            if (req.user.isSuperAdmin) {
+            if (esSuperAdmin(req.user)) {
                 datosActualizar.empresaId = empresaId;
             } else if (req.user.empresaId && empresaId.toString() === req.user.empresaId.toString()) {
-                datosActualizar.empresaId = empresaId;
+                // Los administradores de empresa no reasignan cuentas a otro tenant.
             } else {
                 return res.status(403).json({ error: 'No autorizado para asignar otra empresa.' });
             }
         }
 
         if (estado !== undefined && ['activo', 'pendiente'].includes(estado)) {
-            if (req.user.isSuperAdmin || req.user.role === 'admin') {
+            if (tienePermisoAdmin(req.user)) {
                 datosActualizar.estado = estado;
             } else {
                 return res.status(403).json({ error: 'No autorizado para cambiar el estado del usuario.' });
@@ -216,17 +249,11 @@ router.put('/:id', async (req, res) => {
 
         // 4. Actualizar Usuario
         // FASE 3: Verificar que el usuario a actualizar pertenece a la empresa (si no es Super Admin)
-        const usuarioExistente = await Usuario.findById(usuarioId);
-        if (!usuarioExistente) return res.status(404).json({ error: 'Usuario no encontrado' });
-        if (!hasTenantAccess(req, usuarioExistente)) {
-            return res.status(403).json({ error: 'No autorizado: El usuario no pertenece a tu empresa.' });
-        }
-
         const usuarioActualizado = await Usuario.findByIdAndUpdate(
             usuarioId,
             { $set: datosActualizar },
             { new: true }
-        ).select('-password');
+        ).select(CAMPOS_SENSIBLES_USUARIO);
 
         res.json(usuarioActualizado);
 
@@ -239,12 +266,12 @@ router.put('/:id', async (req, res) => {
 // ==========================================
 // MOVER A PAPELERA (Soft Delete)
 // ==========================================
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', requireAdmin, async (req, res) => {
     try {
-        const usuario = await Usuario.findById(req.params.id);
+        const usuario = await Usuario.findById(req.params.id).select(CAMPOS_SENSIBLES_USUARIO);
         if (!usuario) return res.status(404).json({ error: 'Usuario no encontrado' });
         if (!hasTenantAccess(req, usuario)) return res.status(403).json({ error: 'No autorizado' });
-        await Usuario.findByIdAndUpdate(req.params.id, { isDeleted: true });
+        await Usuario.findByIdAndUpdate(req.params.id, { isDeleted: true }).select(CAMPOS_SENSIBLES_USUARIO);
         res.status(204).send();
     } catch (err) { res.status(500).json({ error: 'Error al eliminar' }); }
 });
@@ -252,12 +279,12 @@ router.delete('/:id', async (req, res) => {
 // ==========================================
 // RESTAURAR USUARIO (NUEVO PARA FUNCIONALIDAD COMPLETA)
 // ==========================================
-router.put('/:id/restaurar', async (req, res) => {
+router.put('/:id/restaurar', requireAdmin, async (req, res) => {
     try {
-        const usuario = await Usuario.findById(req.params.id);
+        const usuario = await Usuario.findById(req.params.id).select(CAMPOS_SENSIBLES_USUARIO);
         if (!usuario) return res.status(404).json({ error: 'Usuario no encontrado' });
         if (!hasTenantAccess(req, usuario)) return res.status(403).json({ error: 'No autorizado' });
-        await Usuario.findByIdAndUpdate(req.params.id, { isDeleted: false });
+        await Usuario.findByIdAndUpdate(req.params.id, { isDeleted: false }).select(CAMPOS_SENSIBLES_USUARIO);
         res.json({ message: 'Usuario restaurado' });
     } catch (err) { res.status(500).json({ error: 'Error al restaurar' }); }
 });
@@ -265,12 +292,12 @@ router.put('/:id/restaurar', async (req, res) => {
 // ==========================================
 // ELIMINAR PERMANENTE
 // ==========================================
-router.delete('/:id/permanente', async (req, res) => {
+router.delete('/:id/permanente', requireAdmin, async (req, res) => {
     try {
-        const usuario = await Usuario.findById(req.params.id);
+        const usuario = await Usuario.findById(req.params.id).select(CAMPOS_SENSIBLES_USUARIO);
         if (!usuario) return res.status(404).json({ error: 'Usuario no encontrado' });
         if (!hasTenantAccess(req, usuario)) return res.status(403).json({ error: 'No autorizado' });
-        await Usuario.findByIdAndDelete(req.params.id);
+        await Usuario.findByIdAndDelete(req.params.id).select(CAMPOS_SENSIBLES_USUARIO);
         res.status(204).send();
     } catch (err) { res.status(500).json({ error: 'Error eliminar permanente' }); }
 });

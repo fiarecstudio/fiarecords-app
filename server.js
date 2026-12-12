@@ -20,6 +20,18 @@ try {
 }
 
 const app = express();
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  if (process.env.NODE_ENV === 'production' && req.headers['x-forwarded-proto'] !== 'https') {
+    const host = req.get('host');
+    if (!host || !/^[a-z0-9.-]+(?::\d+)?$/i.test(host)) {
+      return res.status(400).send('Host no válido.');
+    }
+    return res.redirect(301, `https://${host}${req.originalUrl}`);
+  }
+  return next();
+});
 
 // CORS configurado de forma segura - solo permite el frontend autorizado
 const corsOptions = {
@@ -174,7 +186,7 @@ app.use('/api/deudas', require('./routes/deudas'));
 app.use('/api/backups', require('./routes/backups'));
 app.use('/api/empresas', require('./routes/empresas')); // FASE 4: Gestión de Empresas (Super Admin)
 app.use('/api/support/public', require('./routes/supportPublic')); // FASE 5: Soporte público (sin auth)
-app.use('/api/drive', require('./routes/drive')); // Subida de archivos a Google Drive
+app.use('/api/drive', require('./middleware/auth'), require('./routes/drive')); // Subida de archivos a Google Drive
 app.use('/api/chat', require('./routes/chat')); // FASE 2: Sistema de Chat
 app.use('/api/bandeja-entrada', require('./routes/bandejaEntrada'));
 app.use('/api/polizas', require('./routes/polizas')); // Módulo de Seguros

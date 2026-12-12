@@ -25,6 +25,11 @@ const reciboSchema = new mongoose.Schema({
         type: Number,
         min: [0, 'El pago neto del recibo debe ser mayor o igual a 0']
     },
+    montoEsperado: {
+        type: Number,
+        min: [0, 'El monto esperado debe ser mayor o igual a 0'],
+        default: null
+    },
     referenciaPago: {
         type: String,
         trim: true,
@@ -157,6 +162,7 @@ const reciboSchema = new mongoose.Schema({
         primaNetaUnidad: { type: Number, min: 0 },
         derechoUnidad: { type: Number, min: 0 },
         derechoDevengado: { type: Boolean, default: false },
+        derechoConservado: { type: Number, min: 0, default: 0 },
         montoAjuste: { type: Number, min: 0 },
         primaTotalAntes: { type: Number, min: 0 },
         primaTotalDespues: { type: Number, min: 0 }
@@ -212,6 +218,7 @@ const unidadFlotillaSchema = new mongoose.Schema({
     modelo: { type: String, default: '' },
     primaNeta: { type: Number, default: 0 },
     primaNetaOriginal: { type: Number, min: 0, default: null },
+    recargoPagoFraccionado: { type: Number, min: 0, default: 0 },
     primaTotal: { type: Number, default: 0 },
     otrosDescuentos: { type: Number, default: 0 },
     financiamiento: { type: Number, default: 0 },
@@ -471,6 +478,11 @@ const polizaSchema = new mongoose.Schema({
         type: Number,
         default: 0,
         min: [0, 'El saldo restante debe ser mayor o igual a 0']
+    },
+    saldoPendiente: {
+        type: Number,
+        default: 0,
+        min: [0, 'El saldo pendiente debe ser mayor o igual a 0']
     },
     diasAnticipacionAviso: {
         type: Number,

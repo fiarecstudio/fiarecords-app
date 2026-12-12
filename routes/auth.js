@@ -112,30 +112,46 @@ const enviarCorreoGmailAPI = async (emailDestino, asunto, htmlContent) => {
 // PASO 4: Validación con Joi antes de procesar
 router.post('/register', validate(registerSchema), async (req, res) => {
     try {
-        const { username, email, password, nombre, createArtist, empresaId } = req.body;
-        const tieneInvitacionEmpresa = Boolean(empresaId);
+        const { username, email, password, nombre, createArtist, empresaId, inviteToken } = req.body;
+        let empresaInvitadaId = null;
+        if (inviteToken) {
+            if (!process.env.JWT_SECRET) {
+                return res.status(503).json({ error: 'Las invitaciones de empresa no están configuradas.' });
+            }
+            let invitacion;
+            try {
+                invitacion = jwt.verify(inviteToken, process.env.JWT_SECRET);
+            } catch (error) {
+                return res.status(403).json({ error: 'La invitación de empresa no es válida o expiró.' });
+            }
+            const tipoInvitacion = invitacion.purpose || invitacion.type;
+            if (
+                !['tenant-invite', 'empresa-invite'].includes(tipoInvitacion) ||
+                !invitacion.empresaId ||
+                !invitacion.exp ||
+                invitacion.exp <= Math.floor(Date.now() / 1000) ||
+                !/^[0-9a-fA-F]{24}$/.test(String(invitacion.empresaId))
+            ) {
+                return res.status(403).json({ error: 'La invitación de empresa no es válida o expiró.' });
+            }
+            if (empresaId && empresaId.toLowerCase() !== String(invitacion.empresaId).toLowerCase()) {
+                return res.status(403).json({ error: 'La empresa no coincide con la invitación.' });
+            }
+            empresaInvitadaId = invitacion.empresaId;
+        } else {
+            return res.status(403).json({ error: 'Para registrarse se requiere una invitación válida de empresa.' });
+        }
         
         // Validar si existe
         const userExists = await Usuario.findOne({ $or: [{ username }, { email }] });
         if (userExists) return res.status(400).json({ error: 'Usuario o correo ya existe.' });
 
-        let empresaIdAsignar = empresaId;
-        let estadoUsuario = 'activo';
-
-        if (tieneInvitacionEmpresa) {
-            const empresaInvitacion = await Empresa.findById(empresaIdAsignar);
-            if (!empresaInvitacion) {
-                return res.status(400).json({ error: 'La empresa de la invitación no es válida.' });
-            }
-            estadoUsuario = 'activo';
-        } else {
-            const empresaDefault = await Empresa.findOne({ isDefault: true }) || await Empresa.findOne();
-            if (!empresaDefault) {
-                return res.status(500).json({ error: 'No hay empresa configurada en el sistema. Contacta al administrador.' });
-            }
-            empresaIdAsignar = empresaDefault._id;
-            estadoUsuario = 'pendiente';
+        const empresaInvitacion = await Empresa.findById(empresaInvitadaId);
+        if (!empresaInvitacion) {
+            return res.status(400).json({ error: 'La empresa de la invitación no es válida.' });
         }
+        const empresaIdAsignar = empresaInvitacion._id;
+        const estadoUsuario = 'activo';
 
         // Crear Usuario
         const newUser = new Usuario({
@@ -168,7 +184,9 @@ router.post('/register', validate(registerSchema), async (req, res) => {
         // Access Token: 15 minutos
         const accessToken = jwt.sign({
             id: savedUser._id,
+            username: savedUser.username,
             role: savedUser.role,
+            permisos: savedUser.permisos || [],
             // --- FASE 2: MULTI-TENANT - CONTEXTO DE SESIÓN ---
             empresaId: savedUser.empresaId ? savedUser.empresaId.toString() : null,
             isSuperAdmin: savedUser.isSuperAdmin || false
@@ -244,7 +262,7 @@ router.post('/login', validate(loginSchema), async (req, res) => {
         const user = await Usuario.findOne({ 
             $or: [{ username: username }, { email: username }],
             isDeleted: false 
-        });
+        }).select('+password');
         
         // B. Validar contraseña
         if (!user) return res.status(400).json({ error: 'Usuario no encontrado.' });
@@ -360,13 +378,13 @@ router.post('/forgot-password', validate(forgotPasswordSchema), async (req, res)
     
     try {
         const { email } = req.body;
-        const user = await Usuario.findOne({ email });
+        const user = await Usuario.findOne({ email }).select('+resetPasswordToken +resetPasswordExpires');
         
         if (!user) return res.status(404).json({ error: 'No existe cuenta con este correo.' });
 
-        const token = crypto.randomBytes(20).toString('hex');
-        user.resetPasswordToken = token;
-        user.resetPasswordExpires = Date.now() + 3600000; // 1 hora
+        const token = crypto.randomBytes(32).toString('hex');
+        user.resetPasswordToken = crypto.createHash('sha256').update(token).digest('hex');
+        user.resetPasswordExpires = Date.now() + 60 * 60 * 1000;
         await user.save();
 
         const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000'; 
@@ -409,10 +427,11 @@ const procesarResetPassword = async (req, res, token) => {
         if (!token) return res.status(400).json({ error: 'Token no proporcionado.' });
         if (!newPassword || newPassword.trim().length === 0) return res.status(400).json({ error: 'La contraseña es obligatoria.' });
 
+        const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
         const user = await Usuario.findOne({
-            resetPasswordToken: token,
+            resetPasswordToken: tokenHash,
             resetPasswordExpires: { $gt: Date.now() }
-        });
+        }).select('+resetPasswordToken +resetPasswordExpires');
 
         if (!user) return res.status(400).json({ error: 'Token inválido o expirado.' });
 
@@ -466,7 +485,7 @@ router.post('/refresh', async (req, res) => {
             refreshToken: refreshTokenHash,
             refreshTokenExpires: { $gt: Date.now() },
             isDeleted: false
-        });
+        }).select('+refreshToken');
 
         if (!user) {
             return res.status(403).json({ error: 'Refresh token no válido o revocado' });
@@ -518,7 +537,7 @@ const auth = require('../middleware/auth');
 router.post('/logout', auth, async (req, res) => {
     try {
         // Limpiar el refreshToken del usuario actual
-        const user = await Usuario.findById(req.user.id);
+        const user = await Usuario.findById(req.user.id).select('+refreshToken');
         if (user) {
             user.refreshToken = null;
             user.refreshTokenExpires = null;

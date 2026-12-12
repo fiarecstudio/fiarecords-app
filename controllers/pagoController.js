@@ -2,6 +2,13 @@ const Pago = require('../models/Pago');
 const Poliza = require('../models/Poliza');
 const comprobantePagoExtractor = require('../services/comprobantePagoExtractor');
 
+const obtenerEmpresaIdUsuario = req => req.user?.empresaId || req.tenantFilter?.empresaId || null;
+const buscarPolizaDeEmpresa = (polizaId, empresaId) => Poliza.findOne({
+    _id: polizaId,
+    empresaId,
+    deletedAt: null
+});
+
 // ==========================================
 // CRUD BÁSICO DE PAGOS
 // ==========================================
@@ -35,18 +42,19 @@ const extraerComprobantePago = async (req, res) => {
 
 const obtenerPagos = async (req, res) => {
     try {
-        const filtroEmpresa = req.tenantFilter || {};
+        const empresaId = obtenerEmpresaIdUsuario(req);
+        if (!empresaId) return res.status(403).json({ error: 'No se pudo determinar la empresa del usuario.' });
         const filtroPagos = {
-            ...filtroEmpresa,
+            empresaId,
             deletedAt: null
         };
 
         const pagos = await Pago.find(filtroPagos)
-            .populate('polizaId', 'numeroPoliza cliente aseguradora')
+            .populate({ path: 'polizaId', select: 'numeroPoliza cliente aseguradora', match: { empresaId } })
             .sort({ fechaPago: -1 })
             .lean();
 
-        res.json(pagos);
+        res.json(pagos.filter(pago => pago.polizaId));
     } catch (error) {
         console.error('Error al obtener pagos:', error);
         res.status(500).json({ error: 'Error al obtener pagos', details: error.message });
@@ -56,17 +64,19 @@ const obtenerPagos = async (req, res) => {
 const obtenerPagoPorId = async (req, res) => {
     try {
         const { id } = req.params;
-        const filtroEmpresa = req.tenantFilter || {};
+        const empresaId = obtenerEmpresaIdUsuario(req);
+        if (!empresaId) return res.status(403).json({ error: 'No se pudo determinar la empresa del usuario.' });
 
         const pago = await Pago.findOne({ 
-            _id: id, 
-            ...filtroEmpresa, 
+            _id: id,
+            empresaId,
             deletedAt: null 
-        }).populate('polizaId', 'numeroPoliza cliente aseguradora');
+        }).populate({ path: 'polizaId', select: 'numeroPoliza cliente aseguradora', match: { empresaId } });
 
         if (!pago) {
             return res.status(404).json({ error: 'Pago no encontrado' });
         }
+        if (!pago.polizaId) return res.status(404).json({ error: 'Póliza del pago no encontrada en tu empresa.' });
 
         res.json(pago);
     } catch (error) {
@@ -78,14 +88,19 @@ const obtenerPagoPorId = async (req, res) => {
 const crearPago = async (req, res) => {
     try {
         const { polizaId, monto, fechaPago, metodoPago, nota, estado } = req.body;
-        const empresaId = req.user.empresaId;
+        const empresaId = obtenerEmpresaIdUsuario(req);
+        const montoNumerico = Number(monto);
+        const fechaNumerica = fechaPago ? new Date(fechaPago) : new Date();
+        if (!empresaId) return res.status(403).json({ error: 'No se pudo determinar la empresa del usuario.' });
+        if (!Number.isFinite(montoNumerico) || montoNumerico <= 0) {
+            return res.status(400).json({ error: 'El monto debe ser un número mayor que cero.' });
+        }
+        if (Number.isNaN(fechaNumerica.getTime())) {
+            return res.status(400).json({ error: 'La fecha de pago no es válida.' });
+        }
 
         // Verificar que la póliza existe y pertenece a la empresa
-        const poliza = await Poliza.findOne({ 
-            _id: polizaId, 
-            empresaId, 
-            deletedAt: null 
-        });
+        const poliza = await buscarPolizaDeEmpresa(polizaId, empresaId);
 
         if (!poliza) {
             return res.status(404).json({ error: 'Póliza no encontrada o no pertenece a tu empresa' });
@@ -95,8 +110,8 @@ const crearPago = async (req, res) => {
         const nuevoPago = new Pago({
             empresaId,
             polizaId,
-            monto: parseFloat(monto),
-            fechaPago: fechaPago ? new Date(fechaPago) : new Date(),
+            monto: montoNumerico,
+            fechaPago: fechaNumerica,
             metodoPago: metodoPago || 'efectivo',
             nota: nota || '',
             estado: estado || 'pagado'
@@ -131,7 +146,8 @@ const actualizarPago = async (req, res) => {
     try {
         const { id } = req.params;
         const { monto, fechaPago, metodoPago, nota, estado } = req.body;
-        const empresaId = req.user.empresaId;
+        const empresaId = obtenerEmpresaIdUsuario(req);
+        if (!empresaId) return res.status(403).json({ error: 'No se pudo determinar la empresa del usuario.' });
 
         const pago = await Pago.findOne({ 
             _id: id, 
@@ -142,10 +158,25 @@ const actualizarPago = async (req, res) => {
         if (!pago) {
             return res.status(404).json({ error: 'Pago no encontrado' });
         }
+        if (!await buscarPolizaDeEmpresa(pago.polizaId, empresaId)) {
+            return res.status(404).json({ error: 'Póliza del pago no encontrada en tu empresa.' });
+        }
 
         // Actualizar campos
-        if (monto !== undefined) pago.monto = parseFloat(monto);
-        if (fechaPago !== undefined) pago.fechaPago = new Date(fechaPago);
+        if (monto !== undefined) {
+            const montoNumerico = Number(monto);
+            if (!Number.isFinite(montoNumerico) || montoNumerico < 0) {
+                return res.status(400).json({ error: 'El monto debe ser un número mayor o igual a cero.' });
+            }
+            pago.monto = montoNumerico;
+        }
+        if (fechaPago !== undefined) {
+            const fechaNumerica = new Date(fechaPago);
+            if (Number.isNaN(fechaNumerica.getTime())) {
+                return res.status(400).json({ error: 'La fecha de pago no es válida.' });
+            }
+            pago.fechaPago = fechaNumerica;
+        }
         if (metodoPago !== undefined) pago.metodoPago = metodoPago;
         if (nota !== undefined) pago.nota = nota;
         if (estado !== undefined) pago.estado = estado;
@@ -162,7 +193,8 @@ const actualizarPago = async (req, res) => {
 const eliminarPago = async (req, res) => {
     try {
         const { id } = req.params;
-        const empresaId = req.user.empresaId;
+        const empresaId = obtenerEmpresaIdUsuario(req);
+        if (!empresaId) return res.status(403).json({ error: 'No se pudo determinar la empresa del usuario.' });
 
         const pago = await Pago.findOne({ 
             _id: id, 
@@ -172,6 +204,9 @@ const eliminarPago = async (req, res) => {
 
         if (!pago) {
             return res.status(404).json({ error: 'Pago no encontrado' });
+        }
+        if (!await buscarPolizaDeEmpresa(pago.polizaId, empresaId)) {
+            return res.status(404).json({ error: 'Póliza del pago no encontrada en tu empresa.' });
         }
 
         // Soft delete
@@ -188,11 +223,15 @@ const eliminarPago = async (req, res) => {
 const obtenerPagosPorPoliza = async (req, res) => {
     try {
         const { polizaId } = req.params;
-        const filtroEmpresa = req.tenantFilter || {};
+        const empresaId = obtenerEmpresaIdUsuario(req);
+        if (!empresaId) return res.status(403).json({ error: 'No se pudo determinar la empresa del usuario.' });
+
+        const poliza = await buscarPolizaDeEmpresa(polizaId, empresaId);
+        if (!poliza) return res.status(404).json({ error: 'Póliza no encontrada en tu empresa.' });
 
         const pagos = await Pago.find({ 
             polizaId, 
-            ...filtroEmpresa, 
+            empresaId,
             deletedAt: null 
         }).sort({ fechaPago: -1 }).lean();
 

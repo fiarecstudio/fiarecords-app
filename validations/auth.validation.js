@@ -58,7 +58,11 @@ const registerSchema = Joi.object({
   empresaId: Joi.string()
     .pattern(/^[0-9a-fA-F]{24}$/)
     .optional()
-    .allow(null, '')
+    .allow(null, ''),
+
+  inviteToken: Joi.string()
+    .max(4096)
+    .optional()
 });
 
 /**

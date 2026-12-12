@@ -72,15 +72,14 @@ const sendErrorDev = (err, res) => {
  * Solo muestra errores operacionales amigables
  */
 const sendErrorProd = (err, res) => {
-  // Error operacional (esperado): enviar mensaje al cliente
-  if (err.isOperational) {
+  // Solo errores operacionales no internos y con estado cliente conservan su mensaje.
+  if (err.isOperational && err.statusCode < 500) {
     res.status(err.statusCode).json({
       status: err.status,
       message: err.message
     });
   } else {
-    // Error de programación (inesperado): no filtrar detalles
-    console.error('ERROR 💥', err);
+    console.error('ERROR 💥', err.message);
     res.status(500).json({
       status: 'error',
       message: 'Algo salió mal. Por favor intenta más tarde.'

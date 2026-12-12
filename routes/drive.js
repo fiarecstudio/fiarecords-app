@@ -4,6 +4,7 @@ const multer = require('multer');
 const { google } = require('googleapis');
 const fs = require('fs');
 const Empresa = require('../models/Empresa');
+const Proyecto = require('../models/Proyecto');
 
 // Configurar multer para archivos temporales
 const upload = multer({ dest: 'uploads/' });
@@ -86,13 +87,24 @@ router.post('/upload', upload.array('files'), async (req, res) => {
     
     try {
         const { empresaId, artistaNombre, proyectoNombre, proyectoId } = req.body;
+        const empresaUsuarioId = req.user?.empresaId;
+        if (!empresaUsuarioId) {
+            return res.status(403).json({ error: 'El usuario no tiene una empresa asignada.' });
+        }
         
         if (!req.files || req.files.length === 0) {
             return res.status(400).json({ error: 'No se proporcionaron archivos' });
         }
 
-        if (!empresaId) {
-            return res.status(400).json({ error: 'Se requiere el ID de la empresa' });
+        if (!empresaId || empresaId.toString() !== empresaUsuarioId.toString()) {
+            return res.status(403).json({ error: 'No autorizado para subir archivos en otra empresa.' });
+        }
+
+        if (proyectoId) {
+            const proyecto = await Proyecto.findOne({ _id: proyectoId, empresaId: empresaUsuarioId, isDeleted: { $ne: true } });
+            if (!proyecto) {
+                return res.status(404).json({ error: 'Proyecto no encontrado en tu empresa.' });
+            }
         }
 
         console.log(`[DRIVE] Iniciando subida para empresaId: ${empresaId}`);
@@ -103,7 +115,7 @@ router.post('/upload', upload.array('files'), async (req, res) => {
         // =========================================================================
         let nombreEmpresa;
         try {
-            const empresa = await Empresa.findById(empresaId);
+            const empresa = await Empresa.findById(empresaUsuarioId);
             if (empresa && empresa.nombre) {
                 nombreEmpresa = empresa.nombre;
                 console.log(`[DRIVE] Nombre real de empresa obtenido: "${nombreEmpresa}"`);
@@ -255,8 +267,6 @@ router.post('/upload', upload.array('files'), async (req, res) => {
 
 // TASK 2: ENDPOINT DE SINCRONIZACIÓN DE CARPETA
 // Sincroniza archivos de Drive con la base de datos local
-const Proyecto = require('../models/Proyecto');
-
 router.get('/sync/:proyectoId', async (req, res) => {
     const { proyectoId } = req.params;
     
@@ -264,7 +274,11 @@ router.get('/sync/:proyectoId', async (req, res) => {
         console.log(`[DRIVE SYNC] Iniciando sincronización para proyecto: ${proyectoId}`);
         
         // 1. Buscar el proyecto en la base de datos
-        const proyecto = await Proyecto.findById(proyectoId);
+        const empresaId = req.user?.empresaId;
+        if (!empresaId) {
+            return res.status(403).json({ error: 'El usuario no tiene una empresa asignada.' });
+        }
+        const proyecto = await Proyecto.findOne({ _id: proyectoId, empresaId, isDeleted: { $ne: true } });
         if (!proyecto) {
             return res.status(404).json({ error: 'Proyecto no encontrado' });
         }

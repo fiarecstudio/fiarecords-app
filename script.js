@@ -990,6 +990,10 @@ let proyectoIdEnEdicion = null;
     }
 
     function obtenerMontoCalculadoPoliza(recibo, poliza) {
+        const montoEsperadoRecibo = Number(recibo?.montoEsperado ?? poliza?.reciboPendiente?.montoEsperado);
+        if (Number.isFinite(montoEsperadoRecibo) && montoEsperadoRecibo > 0) {
+            return montoEsperadoRecibo;
+        }
         const numeroRecibo = String(recibo?.numeroRecibo || '').match(/REC(?:IBO)?[-\s#]*(\d+)/i);
         const numeroPeriodo = String(recibo?.periodoCobertura || '').match(/^\s*(\d+)\s*\//);
         const indiceRecibo = [numeroRecibo?.[1], numeroPeriodo?.[1]]
@@ -1041,7 +1045,7 @@ let proyectoIdEnEdicion = null;
         const montoPrincipal = obtenerMontoRecibo(recibo, poliza);
         const montoCalculadoPoliza = obtenerMontoCalculadoPoliza(recibo, poliza);
         if (montoCalculadoPoliza !== null) {
-            return Math.abs(montoCalculadoPoliza - montoPrincipal) > 0.05
+            return Math.abs(montoCalculadoPoliza - montoPrincipal) > 1
                 ? { monto: montoCalculadoPoliza, origen: 'monto calculado de póliza' }
                 : null;
         }
@@ -1053,7 +1057,7 @@ let proyectoIdEnEdicion = null;
         ];
         return montosAlternativos
             .map(item => ({ ...item, monto: item.monto === null || item.monto === undefined || item.monto === '' ? null : Number(item.monto) }))
-            .find(item => Number.isFinite(item.monto) && item.monto >= 0 && Math.abs(item.monto - montoPrincipal) > 0.05)
+            .find(item => Number.isFinite(item.monto) && item.monto >= 0 && Math.abs(item.monto - montoPrincipal) > 1)
             || null;
     }
 
@@ -16678,12 +16682,19 @@ Fecha de firma: {{FECHA}}`;
         const mostrar = (valor, currency = moneda) => valor === null || valor === undefined
             ? '—'
             : formatCurrency(Number(valor) || 0, currency);
+        const mostrarCambio = (antes, despues, currency = moneda) => {
+            if (antes === null || antes === undefined || despues === null || despues === undefined) {
+                return `${mostrar(antes, currency)} → <strong>${mostrar(despues, currency)}</strong>`;
+            }
+            if (Math.abs(Number(despues) - Number(antes)) < 0.01) return 'Sin cambio';
+            return `${mostrar(antes, currency)} → <strong>${mostrar(despues, currency)}</strong>`;
+        };
         const modoDerecho = preview.modoDerecho === 'Prorrateado'
             ? 'Prorrateado'
             : '100% en 1er pago';
         const derechoSinCambioDevengado = modoDerecho === '100% en 1er pago'
             && preview.derechoDevengado === true
-            && Math.abs(Number(preview.derechoDelta) || 0) < 0.005;
+            && Math.abs(Number(preview.derechoDelta) || 0) < 0.01;
         const notaDerechoDevengado = derechoSinCambioDevengado
             ? ' <span class="badge text-bg-secondary ms-2">Sin cambio · derecho ya devengado en 1er recibo</span>'
             : '';
@@ -16693,11 +16704,20 @@ Fecha de firma: {{FECHA}}`;
             html: `<div class="table-responsive text-start">
                 <table class="table table-sm table-bordered align-middle mb-0">
                     <tbody>
-                        <tr><th>Prima total (antes → después)</th><td>${mostrar(preview.primaTotalAntes)} → <strong>${mostrar(preview.primaTotalDespues)}</strong></td></tr>
-                        <tr><th>Primer recibo (REC-1)</th><td>${mostrar(preview.primerReciboAntes)} → <strong>${mostrar(preview.primerReciboDespues)}</strong></td></tr>
-                        <tr><th>Recibos subsecuentes</th><td>${mostrar(preview.subsecuenteAntes)} → <strong>${mostrar(preview.subsecuenteDespues)}</strong></td></tr>
-                        <tr><th>Derecho de póliza (${modoDerecho})</th><td>${mostrar(preview.derechoAntes, 'MXN')} → <strong>${mostrar(preview.derechoDespues, 'MXN')}</strong>${notaDerechoDevengado}</td></tr>
-                        <tr><th>Monto del endoso generado</th><td><strong>${mostrar(preview.montoAjuste)}</strong></td></tr>
+                        <tr><th>Prima total</th><td>${mostrarCambio(preview.primaTotalAntes, preview.primaTotalDespues)}</td></tr>
+                        <tr><th>Primer Pago</th><td>${preview.primerPagoYaPagado
+                            ? escapeHTML(preview.primerPagoYaPagado)
+                            : mostrarCambio(preview.primerPagoAntes, preview.primerPagoDespues)}</td></tr>
+                        <tr><th>Recibos subsecuentes</th><td>${mostrarCambio(preview.subsecuenteAntes, preview.subsecuenteDespues)}</td></tr>
+                        <tr><th>Derecho de póliza (${modoDerecho})</th><td>${mostrarCambio(preview.derechoAntes, preview.derechoDespues, 'MXN')}${notaDerechoDevengado}</td></tr>
+                        ${Number(preview.derechoUnidadNueva) > 0
+                            ? `<tr><th>Derecho de unidad nueva</th><td>${mostrar(preview.derechoUnidadNueva, 'MXN')}${preview.derechoCobroRecibo ? ` · se cobra en ${escapeHTML(preview.derechoCobroRecibo)}` : ''}</td></tr>`
+                            : ''}
+                        <tr><th>Siguiente recibo pendiente</th><td>${escapeHTML(preview.siguienteReciboPendiente || '—')}</td></tr>
+                        <tr><th>Demás recibos pendientes</th><td>${escapeHTML(preview.demasRecibosPendientes || '—')}</td></tr>
+                        <tr><th>Saldo pendiente</th><td>${mostrarCambio(preview.saldoPendienteAntes, preview.saldoPendienteDespues)}</td></tr>
+                        <tr><th>Monto del endoso</th><td><strong>${mostrar(preview.montoEndoso ?? preview.montoAjuste)}</strong></td></tr>
+                        <tr><th>Prorrateo</th><td>${escapeHTML(preview.prorrateoAplicado || '—')}</td></tr>
                     </tbody>
                 </table>
                 <p class="small text-muted mt-2 mb-0">Los recibos pagados permanecen intactos; el saldo se redistribuye entre los pendientes.</p>
@@ -17017,6 +17037,38 @@ Fecha de firma: {{FECHA}}`;
                             if (!vistaPrevia?.success || !vistaPrevia.preview) {
                                 throw new Error(vistaPrevia?.error || 'No se pudo calcular la vista previa de la baja.');
                             }
+                            let montoEndosoManual;
+                            if (Number(vistaPrevia.preview.recibosPagados) > 0) {
+                                const capturaMonto = await Swal.fire({
+                                    title: 'Monto del endoso de baja',
+                                    text: 'Opcional: captura el monto indicado por la aseguradora. Déjalo vacío para usar el cálculo prorrateado.',
+                                    input: 'number',
+                                    inputAttributes: { min: '0', step: '0.01', inputmode: 'decimal' },
+                                    inputPlaceholder: 'Cálculo automático',
+                                    showCancelButton: true,
+                                    confirmButtonText: 'Continuar',
+                                    cancelButtonText: 'Cancelar baja',
+                                    inputValidator: valor => valor !== ''
+                                        && (!Number.isFinite(Number(valor)) || Number(valor) < 0)
+                                        ? 'Captura un monto válido mayor o igual a cero.'
+                                        : undefined
+                                });
+                                if (!capturaMonto.isConfirmed) {
+                                    await abrirModalFlotilla(polizaId);
+                                    return;
+                                }
+                                if (capturaMonto.value !== '' && capturaMonto.value !== undefined) {
+                                    montoEndosoManual = Number(capturaMonto.value);
+                                    const previewManual = await fetchAPI(rutaBaja, {
+                                        method: 'PATCH',
+                                        body: JSON.stringify({ previewOnly: true, montoEndosoManual })
+                                    });
+                                    if (!previewManual?.success || !previewManual.preview) {
+                                        throw new Error(previewManual?.error || 'No se pudo calcular la vista previa con el monto manual.');
+                                    }
+                                    vistaPrevia.preview = previewManual.preview;
+                                }
+                            }
                             const unidadBaja = unidades.find(item => String(item._id) === String(unidadId));
                             const confirma = await confirmarVistaPreviaMovimiento(
                                 `Baja · inciso ${unidadBaja?.inciso || ''}`,
@@ -17029,7 +17081,10 @@ Fecha de firma: {{FECHA}}`;
                             }
                             const baja = await fetchAPI(rutaBaja, {
                                 method: 'PATCH',
-                                body: JSON.stringify({ confirmarMovimiento: true })
+                                body: JSON.stringify({
+                                    confirmarMovimiento: true,
+                                    ...(montoEndosoManual !== undefined ? { montoEndosoManual } : {})
+                                })
                             });
                             if (!baja?.success) throw new Error(baja?.error || 'No se pudo dar de baja la unidad.');
                             await cargarPolizaFrescaEndosos(polizaId);
@@ -17116,8 +17171,16 @@ Fecha de firma: {{FECHA}}`;
                         <input id="flotilla-prima-neta" type="number" min="0" step="0.01" class="swal2-input" value="0">
                     </div>
                     <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-recargo">Recargo</label>
+                        <input id="flotilla-recargo" type="number" min="0" step="0.01" class="swal2-input" value="0">
+                    </div>
+                    <div class="flotilla-add-unit-field">
                         <label class="form-label" for="flotilla-gastos-expedicion">Derecho de Póliza</label>
                         <input id="flotilla-gastos-expedicion" type="number" min="0" step="0.01" class="swal2-input" value="${derechoUnitarioInicial.toFixed(2)}">
+                    </div>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-iva">IVA</label>
+                        <input id="flotilla-iva" type="number" min="0" step="0.01" class="swal2-input" value="0">
                     </div>
                     <div class="flotilla-add-unit-field">
                         <label class="form-label" for="flotilla-prima-total">Prima Total</label>
@@ -17131,7 +17194,7 @@ Fecha de firma: {{FECHA}}`;
                     </div>
                     <label class="form-check flotilla-prorrateo-check" for="flotilla-prorratear-prima">
                         <input id="flotilla-prorratear-prima" type="checkbox" class="form-check-input">
-                        <span class="form-check-label">Prorratear prima anual por días restantes</span>
+                        <span class="form-check-label">Prorratear prima según fecha de efecto</span>
                     </label>
                     <div id="flotilla-prorrateo-preview" class="flotilla-prorrateo-preview" hidden></div>
                 </div>`,
@@ -17142,18 +17205,27 @@ Fecha de firma: {{FECHA}}`;
             didOpen: popup => {
                 limpiarFeedbackVacio(popup);
                 const primaNetaInput = popup.querySelector('#flotilla-prima-neta');
+                const recargoInput = popup.querySelector('#flotilla-recargo');
                 const derechoInput = popup.querySelector('#flotilla-gastos-expedicion');
+                const ivaInput = popup.querySelector('#flotilla-iva');
                 const primaTotalInput = popup.querySelector('#flotilla-prima-total');
                 const fechaEfectoInput = popup.querySelector('#flotilla-fecha-efecto');
                 const prorratearInput = popup.querySelector('#flotilla-prorratear-prima');
                 const prorrateoPreview = popup.querySelector('#flotilla-prorrateo-preview');
-                const actualizarPrimaTotal = () => {
+                const actualizarPrimaTotal = ({ recalcularRecargo = false, recalcularIva = true } = {}) => {
                     const roundMoney = monto => Math.round((monto + Number.EPSILON) * 100) / 100;
                     const primaNeta = roundMoney(Math.max(0, Number(primaNetaInput?.value) || 0));
                     const derecho = roundMoney(Math.max(0, Number(derechoInput?.value) || 0));
-                    const recargo = roundMoney(primaNeta * tasaRecargo);
+                    const recargo = recalcularRecargo
+                        ? roundMoney(primaNeta * tasaRecargo)
+                        : roundMoney(Math.max(0, Number(recargoInput?.value) || 0));
+                    if (recargoInput && recalcularRecargo) recargoInput.value = recargo.toFixed(2);
                     const subtotal = primaNeta + recargo + derecho;
-                    const iva = roundMoney(subtotal * 0.16);
+                    const ivaCalculado = roundMoney(subtotal * 0.16);
+                    const iva = recalcularIva
+                        ? ivaCalculado
+                        : roundMoney(Math.max(0, Number(ivaInput?.value) || 0));
+                    if (ivaInput && recalcularIva) ivaInput.value = iva.toFixed(2);
                     const primaTotal = roundMoney(subtotal + iva);
                     if (primaTotalInput) primaTotalInput.value = primaTotal.toFixed(2);
                 };
@@ -17171,7 +17243,7 @@ Fecha de firma: {{FECHA}}`;
                     const roundMoney = monto => Math.round((monto + Number.EPSILON) * 100) / 100;
                     const primaNetaAnual = roundMoney(Number(primaNetaInput?.value) || 0);
                     const primaNeta = roundMoney(primaNetaAnual * factor);
-                    const recargo = roundMoney(primaNeta * tasaRecargo);
+                    const recargo = roundMoney(Number(recargoInput?.value) * factor);
                     const derechoAnual = Number(derechoInput?.value) || 0;
                     const derecho = poliza.emisionEnPrimerPago === false
                         ? roundMoney(derechoAnual * factor)
@@ -17181,20 +17253,25 @@ Fecha de firma: {{FECHA}}`;
                     const primaTotal = roundMoney(subtotal + iva);
                     prorrateoPreview.textContent = `Factor por días: ${(factor * 100).toFixed(2)}% · Neta: $${primaNeta.toFixed(2)} · Recargo: $${recargo.toFixed(2)} · Derecho: $${derecho.toFixed(2)} · IVA: $${iva.toFixed(2)} · Total prorrateado: $${primaTotal.toFixed(2)} ${moneda}`;
                 };
-                primaNetaInput?.addEventListener('input', actualizarPrimaTotal);
-                derechoInput?.addEventListener('input', actualizarPrimaTotal);
+                primaNetaInput?.addEventListener('input', () => actualizarPrimaTotal({ recalcularRecargo: true }));
+                recargoInput?.addEventListener('input', () => actualizarPrimaTotal());
+                derechoInput?.addEventListener('input', () => actualizarPrimaTotal());
                 primaNetaInput?.addEventListener('input', actualizarVistaProrrateo);
+                recargoInput?.addEventListener('input', actualizarVistaProrrateo);
                 derechoInput?.addEventListener('input', actualizarVistaProrrateo);
+                ivaInput?.addEventListener('input', () => actualizarPrimaTotal({ recalcularIva: false }));
                 fechaEfectoInput?.addEventListener('input', actualizarVistaProrrateo);
                 fechaEfectoInput?.addEventListener('change', actualizarVistaProrrateo);
                 prorratearInput?.addEventListener('change', actualizarVistaProrrateo);
-                actualizarPrimaTotal();
+                actualizarPrimaTotal({ recalcularRecargo: true });
             },
             preConfirm: () => {
                 const inciso = document.getElementById('flotilla-inciso')?.value.trim() || '';
                 const vehiculo = document.getElementById('flotilla-vehiculo')?.value.trim() || '';
                 const primaNeta = Number(document.getElementById('flotilla-prima-neta')?.value);
+                const recargo = Number(document.getElementById('flotilla-recargo')?.value);
                 const gastosExpedicion = Number(document.getElementById('flotilla-gastos-expedicion')?.value);
+                const iva = Number(document.getElementById('flotilla-iva')?.value);
                 const primaTotal = Number(document.getElementById('flotilla-prima-total')?.value);
                 const fechaEfecto = document.getElementById('flotilla-fecha-efecto')?.value || '';
                 const prorratearPrima = Boolean(document.getElementById('flotilla-prorratear-prima')?.checked);
@@ -17211,7 +17288,9 @@ Fecha de firma: {{FECHA}}`;
                     return false;
                 }
                 if (!Number.isFinite(primaNeta) || primaNeta < 0
+                    || !Number.isFinite(recargo) || recargo < 0
                     || !Number.isFinite(gastosExpedicion) || gastosExpedicion < 0
+                    || !Number.isFinite(iva) || iva < 0
                     || !Number.isFinite(primaTotal) || primaTotal < 0
                     || primaNeta > primaTotal) {
                     Swal.showValidationMessage('Captura primas y derecho válidos; la prima neta no puede exceder la prima total.');
@@ -17224,7 +17303,9 @@ Fecha de firma: {{FECHA}}`;
                     motor: document.getElementById('flotilla-motor')?.value.trim() || '',
                     placas: document.getElementById('flotilla-placas')?.value.trim() || '',
                     primaNeta,
+                    recargo,
                     gastosExpedicion,
+                    iva,
                     primaTotal,
                     fechaEfecto,
                     prorratearPrima,

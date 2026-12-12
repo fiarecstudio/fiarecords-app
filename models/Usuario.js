@@ -22,7 +22,8 @@ const UsuarioSchema = new mongoose.Schema({
 
     password: { 
         type: String, 
-        required: true 
+        required: true,
+        select: false
     },
     
     role: { 
@@ -75,11 +76,11 @@ const UsuarioSchema = new mongoose.Schema({
     },
 
     // --- NUEVOS CAMPOS PARA RECUPERAR CONTRASEÑA ---
-    resetPasswordToken: { type: String },
-    resetPasswordExpires: { type: Date },
+    resetPasswordToken: { type: String, select: false },
+    resetPasswordExpires: { type: Date, select: false },
 
     // --- PASO 7: REFRESH TOKEN PARA ROTACIÓN DE SESIÓN ---
-    refreshToken: { type: String, default: null },
+    refreshToken: { type: String, default: null, select: false },
     refreshTokenExpires: { type: Date, default: null },
     // ----------------------------------------------------
 
