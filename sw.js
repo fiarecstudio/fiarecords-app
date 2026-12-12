@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "fia-cache-";
-const CACHE_NAME = "fia-cache-v13";
+const CACHE_NAME = "fia-cache-v26";
 const urlsToCache = [
   "/",
   "/index.html",
@@ -18,10 +18,10 @@ self.addEventListener("install", event => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then(cache => Promise.all(urlsToCache.map(async url => {
-      const request = new Request(url, { mode: url.startsWith('http') ? 'no-cors' : 'same-origin' });
+      const request = new Request(url, { mode: url.startsWith('http') ? 'cors' : 'same-origin' });
       try {
         const response = await fetch(request);
-        if (response.ok || response.type === 'opaque') {
+        if (response.ok && response.type !== 'opaque') {
           await cache.put(request, response);
         }
       } catch (error) {
@@ -78,7 +78,7 @@ self.addEventListener("fetch", event => {
 
   const cachePromise = caches.open(CACHE_NAME);
   const networkPromise = cachePromise.then(cache => fetch(event.request).then(async response => {
-      if ((response.ok || response.type === 'opaque') && response.status !== 206) {
+      if (response.ok && response.type !== 'opaque' && response.status !== 206) {
         await cache.put(event.request, response.clone()).catch(() => {});
       }
       return response;

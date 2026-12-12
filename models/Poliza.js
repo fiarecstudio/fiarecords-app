@@ -148,7 +148,19 @@ const reciboSchema = new mongoose.Schema({
             type: Boolean,
             default: false
         }
-    }]
+    }],
+    movimientoUnidad: {
+        tipo: { type: String, enum: ['Alta', 'Baja'] },
+        inciso: { type: String, trim: true },
+        vehiculo: { type: String, trim: true },
+        fechaEfecto: { type: Date },
+        primaNetaUnidad: { type: Number, min: 0 },
+        derechoUnidad: { type: Number, min: 0 },
+        derechoDevengado: { type: Boolean, default: false },
+        montoAjuste: { type: Number, min: 0 },
+        primaTotalAntes: { type: Number, min: 0 },
+        primaTotalDespues: { type: Number, min: 0 }
+    }
 }, { _id: true });
 
 // ==========================================
@@ -199,6 +211,7 @@ const unidadFlotillaSchema = new mongoose.Schema({
     placas: { type: String, default: '' },
     modelo: { type: String, default: '' },
     primaNeta: { type: Number, default: 0 },
+    primaNetaOriginal: { type: Number, min: 0, default: null },
     primaTotal: { type: Number, default: 0 },
     otrosDescuentos: { type: Number, default: 0 },
     financiamiento: { type: Number, default: 0 },
@@ -393,7 +406,7 @@ const polizaSchema = new mongoose.Schema({
     },
     emisionEnPrimerPago: {
         type: Boolean,
-        default: false
+        default: true
     },
     estado: {
         type: String,

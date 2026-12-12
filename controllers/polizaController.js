@@ -421,6 +421,7 @@ const distribuirMontoTotalPorRecibos = (montoTotal, cantidadRecibos) => {
 const calcularMontosRecibos = ({
     primaTotal,
     primaNeta,
+    recargos,
     otrosServiciosContratados,
     gastosExpedicion,
     montoAbono,
@@ -431,6 +432,7 @@ const calcularMontosRecibos = ({
     return financialCalculator.calcularMontosRecibos({
         primaTotal,
         primaNeta,
+        recargos,
         otrosServiciosContratados,
         gastosExpedicion,
         montoAbono,
@@ -655,59 +657,124 @@ function actualizarCantidadUnidadesActivas(poliza) {
     return cantidad;
 }
 
-function recalcularPrimaGlobalFlotilla(poliza, { incluirDerechoPoliza = true } = {}) {
+function recalcularPrimaGlobalFlotilla(poliza, {
+    recargoRate,
+    primaTotalOverride,
+    derechoDevengadoAdicional = 0,
+    derechoEnSiguientePendiente = 0,
+    confirmarCuadre = true
+} = {}) {
     actualizarCantidadUnidadesActivas(poliza);
-    let primaNetaCentavos = 0;
-    let primaTotalCentavos = 0;
-    for (const unidad of poliza.unidadesFlotilla || []) {
-        if (unidad.estado !== 'activa') continue;
-        primaNetaCentavos += Math.round((Number(unidad.primaNeta) || 0) * 100);
-        primaTotalCentavos += Math.round((Number(unidad.primaTotal) || 0) * 100);
-    }
-    const primaNeta = primaNetaCentavos / 100;
-    const primaTotal = (primaTotalCentavos / 100)
-        + (incluirDerechoPoliza
-            ? financialCalculator.roundMoney(poliza.gastosExpedicion || 0)
+    const unidadesActivas = (poliza.unidadesFlotilla || [])
+        .filter(unidad => unidad.estado === 'activa');
+    const primaNeta = financialCalculator.roundMoney(sumarPrimaUnidadesFlotilla(unidadesActivas, 'primaNeta'));
+    const rate = Number.isFinite(Number(recargoRate))
+        ? Number(recargoRate)
+        : (Number(poliza.primaNeta) > 0
+            ? (Number(poliza.recargoPagoFraccionado) || 0) / Number(poliza.primaNeta)
             : 0);
-    const recibosBase = poliza.recibos || [];
-    const montoBloqueado = recibosBase.reduce((total, recibo) => {
-        const estado = String(recibo.estadoRecibo || recibo.estado || '').toLowerCase();
-        return ['pendiente', 'atrasado'].includes(estado)
-            ? total
-            : total + (Number(recibo.montoRecibo) || 0);
+    const tasaRecargoRedondeada = Math.round(Math.max(0, rate) * 10000) / 10000;
+    const recargo = financialCalculator.roundMoney(primaNeta * tasaRecargoRedondeada);
+    const recargoParaTotal = financialCalculator.roundMoney(primaNeta * Math.max(0, rate));
+    const derechosDevengados = (poliza.endosos || []).reduce((total, endoso) => {
+        const movimiento = endoso.movimientoUnidad;
+        return total + (movimiento?.tipo === 'Baja' && movimiento.derechoDevengado === true
+            ? Number(movimiento.derechoUnidad) || 0
+            : 0);
     }, 0);
-    if (montoBloqueado - primaTotal > 0.01) {
+    const derecho = financialCalculator.roundMoney(
+        sumarPrimaUnidadesFlotilla(unidadesActivas, 'gastosExpedicion')
+        + derechosDevengados
+        + derechoDevengadoAdicional
+    );
+    const primaDesglosada = financialCalculator.calcularDesglosePrima({
+        primaNeta,
+        recargo,
+        derechoEmision: derecho,
+        otrosServicios: poliza.otrosServiciosContratados || 0,
+        ivaPct: 16
+    });
+    const totalConPrecisionRecargo = financialCalculator.calcularDesglosePrima({
+        primaNeta,
+        recargo: recargoParaTotal,
+        derechoEmision: derecho,
+        otrosServicios: poliza.otrosServiciosContratados || 0,
+        ivaPct: 16
+    });
+    const recibosBase = poliza.recibos || [];
+    const sumaPagada = financialCalculator.roundMoney(recibosBase.reduce((total, recibo) => {
+        const estado = String(recibo.estadoRecibo || recibo.estado || '').toLowerCase();
+        return total + (esReciboPagado(recibo)
+            ? Number(recibo.montoPagado ?? recibo.montoRecibo) || 0
+            : ['pendiente', 'atrasado'].includes(estado)
+                ? Number(recibo.montoPagado) || 0
+                : 0);
+    }, 0));
+    const primaTotal = financialCalculator.roundMoney(
+        primaTotalOverride === undefined ? totalConPrecisionRecargo.total : primaTotalOverride
+    );
+    if (confirmarCuadre && sumaPagada - primaTotal > 0.01) {
+        const diferencia = financialCalculator.roundMoney(sumaPagada - primaTotal);
         const error = new Error(
-            'La nueva prima global es menor que el importe de recibos no modificables; revisa pagos y cancelaciones antes de aplicar el ajuste.'
+            `El ajuste dejaría la prima total por debajo de lo ya pagado; diferencia exacta: $${diferencia.toFixed(2)}.`
         );
         error.statusCode = 409;
         throw error;
     }
 
-    poliza.primaNeta = financialCalculator.roundMoney(primaNeta);
-    poliza.primaTotal = financialCalculator.roundMoney(primaTotal);
+    poliza.primaNeta = primaNeta;
+    poliza.recargoPagoFraccionado = recargo;
+    poliza.gastosExpedicion = derecho;
+    poliza.iva = primaDesglosada.iva;
+    poliza.primaTotal = primaTotal;
     poliza.recibos = regenerarRecibosPendientes({
         recibosActuales: recibosBase,
         primaTotal: poliza.primaTotal,
         fechaInicio: poliza.fechas?.inicio,
         tipoPago: poliza.tipoPago,
         duracionMeses: poliza.duracionMeses || 12,
-        primerPago: poliza.primerPago,
-        montoAbono: poliza.montoAbono,
+        primerPago: 0,
+        montoAbono: 0,
         primaNeta: poliza.primaNeta,
+        recargos: poliza.recargoPagoFraccionado,
+        derechoEnSiguientePendiente,
         otrosServiciosContratados: poliza.otrosServiciosContratados || 0,
         gastosExpedicion: poliza.gastosExpedicion || 0,
         emisionEnPrimerPago: poliza.emisionEnPrimerPago === true
     });
 
+    const sumaRecibos = financialCalculator.roundMoney(poliza.recibos.reduce(
+        (total, recibo) => total + (esReciboPagado(recibo)
+            || ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || '').toLowerCase())
+            ? Number(recibo.montoRecibo) || 0
+            : 0),
+        0
+    ));
+    const diferenciaCuadre = financialCalculator.roundMoney(primaTotal - sumaRecibos);
+    if (confirmarCuadre && Math.abs(diferenciaCuadre) > 0.01) {
+        const error = new Error(
+            `Los recibos no cuadran con la prima total; diferencia exacta: $${diferenciaCuadre.toFixed(2)}.`
+        );
+        error.statusCode = 409;
+        throw error;
+    }
+    const primerRecibo = poliza.recibos.find(recibo => /^REC-1$/i.test(String(recibo.numeroRecibo || '')));
+    const recibosSubsecuentes = poliza.recibos.filter(recibo =>
+        /^REC-(?!1$)\d+$/i.test(String(recibo.numeroRecibo || ''))
+    );
+    if (primerRecibo) poliza.primerPago = Number(primerRecibo.montoRecibo) || 0;
+    if (recibosSubsecuentes.length) poliza.montoAbono = Number(recibosSubsecuentes[0].montoRecibo) || 0;
     const pendientes = [...poliza.recibos, ...(poliza.endosos || [])].filter(recibo =>
         ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || '').toLowerCase())
     );
     const hayPagos = [...poliza.recibos, ...(poliza.endosos || [])].some(recibo =>
-        String(recibo.estadoRecibo || '').toLowerCase() === 'pagado'
+        esReciboPagado(recibo) || Number(recibo.montoPagado) > 0
     );
     poliza.saldoRestante = financialCalculator.roundMoney(pendientes.reduce(
-        (total, recibo) => total + (Number(recibo.montoRecibo) || 0),
+        (total, recibo) => total + Math.max(
+            0,
+            (Number(recibo.montoRecibo) || 0) - (Number(recibo.montoPagado) || 0)
+        ),
         0
     ));
     poliza.estadoPago = pendientes.length === 0
@@ -717,6 +784,250 @@ function recalcularPrimaGlobalFlotilla(poliza, { incluirDerechoPoliza = true } =
         .map(recibo => recibo.fechaVencimientoRecibo)
         .filter(Boolean)
         .sort((a, b) => new Date(a) - new Date(b))[0] || null;
+}
+
+function getTasaRecargoPoliza(poliza) {
+    const neta = Number(poliza.primaNeta) || 0;
+    return neta > 0 ? Math.max(0, (Number(poliza.recargoPagoFraccionado) || 0) / neta) : 0;
+}
+
+function prepararDerechoUnidadesFlotilla(poliza, { nuevaUnidad } = {}) {
+    const activas = (poliza.unidadesFlotilla || []).filter(unidad => unidad.estado === 'activa');
+    const derechoActual = Number(poliza.gastosExpedicion) || 0;
+    const unidadesConDerecho = activas.filter(unidad => Number(unidad.gastosExpedicion) > 0);
+    const derechoPorUnidad = unidadesConDerecho.length
+        ? sumarPrimaUnidadesFlotilla(unidadesConDerecho, 'gastosExpedicion') / unidadesConDerecho.length
+        : activas.length > 0 ? derechoActual / activas.length : derechoActual;
+    activas.forEach(unidad => {
+        if (!(Number(unidad.gastosExpedicion) > 0)) unidad.gastosExpedicion = derechoPorUnidad;
+    });
+    if (nuevaUnidad && !(Number(nuevaUnidad.gastosExpedicion) >= 0)) {
+        nuevaUnidad.gastosExpedicion = derechoPorUnidad;
+    }
+    return financialCalculator.roundMoney(derechoPorUnidad);
+}
+
+function obtenerFraccionPendientePoliza(poliza) {
+    const total = obtenerNumeroRecibosPorTipo(poliza.tipoPago, poliza.duracionMeses || 12);
+    const recibos = poliza.recibos || [];
+    if (!recibos.length) return 1;
+    const pendientes = recibos.filter(recibo =>
+        ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || recibo.estado || '').toLowerCase())
+    ).length;
+    return total > 0 ? Math.min(1, pendientes / total) : 1;
+}
+
+function obtenerFraccionVigenciaRestante(poliza, fechaEfecto = new Date()) {
+    const inicio = normalizarFechaLocal(poliza.fechas?.inicio);
+    const fin = normalizarFechaLocal(poliza.fechas?.vencimiento);
+    if (!inicio || !fin || fin <= inicio) return obtenerFraccionPendientePoliza(poliza);
+    const fechaBase = new Date(fechaEfecto);
+    fechaBase.setHours(12, 0, 0, 0);
+    const ahora = fechaBase.getTime();
+    return Math.max(0, Math.min(1, (fin.getTime() - ahora) / (fin.getTime() - inicio.getTime())));
+}
+
+function obtenerFraccionVigenciaPorDias(poliza, fechaEfecto) {
+    const inicio = normalizarFechaLocal(poliza.fechas?.inicio);
+    const fin = normalizarFechaLocal(poliza.fechas?.vencimiento);
+    const fechaBase = normalizarFechaLocal(fechaEfecto);
+    if (!inicio || !fin || !fechaBase || fin <= inicio) return null;
+    const diaUTC = fecha => Date.UTC(fecha.getUTCFullYear(), fecha.getUTCMonth(), fecha.getUTCDate());
+    const inicioUTC = diaUTC(inicio);
+    const finUTC = diaUTC(fin);
+    const efectoUTC = diaUTC(fechaBase);
+    return Math.max(0, Math.min(1, (finUTC - efectoUTC) / (finUTC - inicioUTC)));
+}
+
+function obtenerIndiceSiguienteReciboPendiente(poliza) {
+    return (poliza.recibos || []).findIndex(recibo =>
+        ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || recibo.estado || '').toLowerCase())
+    );
+}
+
+function calcularAjusteMovimientoFlotilla(poliza, { tipo, unidad, tasaRecargo, derechoPorUnidad }) {
+    const factorPendiente = obtenerFraccionPendientePoliza(poliza);
+    const hayPagos = (poliza.recibos || []).some(recibo =>
+        esReciboPagado(recibo) || Number(recibo.montoPagado) > 0
+    );
+    const factorPrima = tipo === 'Alta'
+        ? obtenerFraccionVigenciaRestante(poliza)
+        : hayPagos ? factorPendiente : 1;
+    const primaNeta = Number(unidad.primaNeta) || 0;
+    const primaNetaProrrateada = tipo === 'Alta'
+        ? financialCalculator.roundMoney(primaNeta)
+        : financialCalculator.roundMoney(primaNeta * factorPrima);
+    const recargo = financialCalculator.roundMoney(primaNetaProrrateada * tasaRecargo);
+    const modoPrimerPago = poliza.emisionEnPrimerPago !== false;
+    const hayPrimerReciboPagado = (poliza.recibos || []).some(recibo =>
+        /^REC-1$/i.test(String(recibo.numeroRecibo || '')) && esReciboPagado(recibo)
+    );
+    const derechoPendiente = modoPrimerPago
+        ? (tipo === 'Alta' || !hayPrimerReciboPagado ? derechoPorUnidad : 0)
+        : tipo === 'Alta'
+            ? derechoPorUnidad
+            : financialCalculator.roundMoney(derechoPorUnidad * factorPendiente);
+    const desglose = financialCalculator.calcularDesglosePrima({
+        primaNeta: primaNetaProrrateada,
+        recargo,
+        derechoEmision: derechoPendiente,
+        ivaPct: 16
+    });
+    return {
+        primaNeta: desglose.primaNeta,
+        derecho: derechoPendiente,
+        monto: tipo === 'Alta' && Number.isFinite(Number(unidad.primaTotal))
+            ? financialCalculator.roundMoney(Number(unidad.primaTotal))
+            : desglose.total,
+        factorPendiente
+    };
+}
+
+function agregarRegistroMovimientoFlotilla(poliza, {
+    tipo,
+    unidad,
+    fechaEfecto,
+    ajuste,
+    primaTotalAntes,
+    primaTotalDespues,
+    derechoDevengado = false
+}) {
+    const endososPrevios = [
+        ...(poliza.endosos || []),
+        ...(poliza.recibos || []).filter(recibo => /^END(?:-|$)/i.test(String(recibo.numeroRecibo || '')))
+    ];
+    const numeroEndoso = endososPrevios.reduce((maximo, endoso) => {
+        const numero = Number(String(endoso.numeroRecibo || '').match(/^END-(\d+)$/i)?.[1]);
+        return Number.isInteger(numero) ? Math.max(maximo, numero) : maximo;
+    }, 0) + 1;
+    const periodo = `${tipo} unidad · Inciso ${unidad.inciso}`;
+    poliza.endosos.push({
+        numeroRecibo: `END-${numeroEndoso}`,
+        periodoCobertura: periodo,
+        montoRecibo: 0,
+        montoPagoNeto: 0,
+        fechaEmision: new Date(),
+        fechaVencimientoRecibo: fechaEfecto,
+        fechaFinGraciaRecibo: fechaEfecto,
+        estadoRecibo: 'cancelado',
+        movimientoUnidad: {
+            tipo,
+            inciso: unidad.inciso,
+            vehiculo: unidad.vehiculo,
+            fechaEfecto,
+            primaNetaUnidad: Number(unidad.primaNetaOriginal ?? unidad.primaNeta) || 0,
+            derechoUnidad: Number(unidad.gastosExpedicion) || 0,
+            derechoDevengado,
+            montoAjuste: ajuste.monto,
+            primaTotalAntes,
+            primaTotalDespues
+        }
+    });
+    poliza.historialComentarios = poliza.historialComentarios || [];
+    poliza.historialComentarios.push({
+        texto: `Endoso de ${tipo.toLowerCase()} de unidad ${unidad.inciso} (${unidad.vehiculo}); ajuste ${ajuste.monto.toFixed(2)}.`,
+        tipo: 'sistema',
+        fecha: fechaEfecto
+    });
+}
+
+function crearVistaPreviaMovimientoFlotilla(poliza, {
+    tipo,
+    unidadNueva,
+    unidadExistente,
+    fechaEfecto = new Date()
+}) {
+    const simulacion = JSON.parse(JSON.stringify(poliza));
+    const polizaAntes = Number(simulacion.primaTotal) || 0;
+    const derechoDevengado = tipo === 'Baja'
+        && simulacion.emisionEnPrimerPago !== false
+        && (simulacion.recibos || []).some(recibo =>
+            /^REC-1$/i.test(String(recibo.numeroRecibo || '')) && esReciboPagado(recibo)
+        );
+    const tasaRecargo = getTasaRecargoPoliza(simulacion);
+    const derechoPorUnidadPredeterminado = prepararDerechoUnidadesFlotilla(
+        simulacion,
+        { nuevaUnidad: tipo === 'Alta' ? unidadNueva : undefined }
+    );
+    const derechoPorUnidad = tipo === 'Alta'
+        && Number.isFinite(Number(unidadNueva?.gastosExpedicion))
+        ? Number(unidadNueva.gastosExpedicion)
+        : derechoPorUnidadPredeterminado;
+    const derechosDevengadosAntes = (simulacion.endosos || []).reduce((total, endoso) => {
+        const movimiento = endoso.movimientoUnidad;
+        return total + (movimiento?.tipo === 'Baja' && movimiento.derechoDevengado === true
+            ? Number(movimiento.derechoUnidad) || 0
+            : 0);
+    }, 0);
+    const derechoAntes = Number(simulacion.gastosExpedicion)
+        || financialCalculator.roundMoney(
+            sumarPrimaUnidadesFlotilla(
+                simulacion.unidadesFlotilla.filter(item => item.estado === 'activa'),
+                'gastosExpedicion'
+            ) + derechosDevengadosAntes
+        );
+    const modoDerecho = simulacion.emisionEnPrimerPago === false
+        ? 'Prorrateado'
+        : '100% en 1er pago';
+    const unidad = tipo === 'Alta'
+        ? unidadNueva
+        : simulacion.unidadesFlotilla.find(item => String(item._id) === String(unidadExistente._id));
+    if (tipo === 'Alta') {
+        simulacion.unidadesFlotilla.push(unidad);
+    } else {
+        unidad.estado = 'baja';
+        unidad.fechaBaja = fechaEfecto;
+    }
+    const ajuste = calcularAjusteMovimientoFlotilla(simulacion, {
+        tipo,
+        unidad,
+        tasaRecargo,
+        derechoPorUnidad
+    });
+    const hayPagos = (simulacion.recibos || []).some(recibo =>
+        esReciboPagado(recibo) || Number(recibo.montoPagado) > 0
+    );
+    const primaTotalOverride = hayPagos
+        ? polizaAntes + (tipo === 'Alta' ? ajuste.monto : -ajuste.monto)
+        : undefined;
+    recalcularPrimaGlobalFlotilla(simulacion, {
+        recargoRate: tasaRecargo,
+        primaTotalOverride,
+        derechoDevengadoAdicional: derechoDevengado ? Number(unidad.gastosExpedicion) || 0 : 0,
+        derechoEnSiguientePendiente: tipo === 'Alta'
+            && simulacion.emisionEnPrimerPago !== false
+            && (simulacion.recibos || []).some(recibo =>
+                /^REC-1$/i.test(String(recibo.numeroRecibo || '')) && esReciboPagado(recibo)
+            )
+            ? Number(unidad.gastosExpedicion) || 0
+            : 0
+    });
+    ajuste.monto = financialCalculator.roundMoney(Math.abs(polizaAntes - simulacion.primaTotal));
+    agregarRegistroMovimientoFlotilla(simulacion, {
+        tipo,
+        unidad,
+        fechaEfecto,
+        ajuste,
+        primaTotalAntes: polizaAntes,
+        primaTotalDespues: simulacion.primaTotal,
+        derechoDevengado
+    });
+    return {
+        primaTotalAntes: polizaAntes,
+        primaTotalDespues: simulacion.primaTotal,
+        primerReciboAntes: poliza.recibos?.find(recibo => /^REC-1$/i.test(String(recibo.numeroRecibo || '')))?.montoRecibo ?? null,
+        primerReciboDespues: simulacion.recibos?.find(recibo => /^REC-1$/i.test(String(recibo.numeroRecibo || '')))?.montoRecibo ?? null,
+        subsecuenteAntes: poliza.recibos?.find(recibo => /^REC-(?!1$)\d+$/i.test(String(recibo.numeroRecibo || '')))?.montoRecibo ?? null,
+        subsecuenteDespues: simulacion.recibos?.find(recibo => /^REC-(?!1$)\d+$/i.test(String(recibo.numeroRecibo || '')))?.montoRecibo ?? null,
+        montoAjuste: ajuste.monto,
+        derechoAntes,
+        derechoDespues: Number(simulacion.gastosExpedicion) || 0,
+        derechoDelta: financialCalculator.roundMoney(
+            (Number(simulacion.gastosExpedicion) || 0) - derechoAntes
+        ),
+        modoDerecho,
+        derechoDevengado
+    };
 }
 
 function reestructurarRecibosPorPrimerMonto(recibos, primaTotal, montoPrimerRecibo) {
@@ -835,6 +1146,8 @@ const regenerarRecibosPendientes = ({
     primerPago,
     montoAbono,
     primaNeta,
+    recargos,
+    derechoEnSiguientePendiente = 0,
     otrosServiciosContratados,
     gastosExpedicion,
     emisionEnPrimerPago = false,
@@ -847,6 +1160,7 @@ const regenerarRecibosPendientes = ({
     const montosPlan = calcularMontosRecibos({
         primaTotal: costoTotal,
         primaNeta,
+        recargos,
         otrosServiciosContratados,
         gastosExpedicion,
         montoAbono,
@@ -854,6 +1168,11 @@ const regenerarRecibosPendientes = ({
         emisionEnPrimerPago,
         numeroPagos: cantidadTotal
     });
+    const indiceDerechoPendiente = derechoEnSiguientePendiente > 0
+        ? recibosActuales.findIndex(recibo =>
+            ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || recibo.estado || '').toLowerCase())
+        )
+        : -1;
     const pagosNetosDistribuidos = calcularPagosNetosConAbonosManuales({
         primaNeta,
         otrosServiciosContratados,
@@ -923,8 +1242,11 @@ const regenerarRecibosPendientes = ({
             const estado = String(recibo.estadoRecibo || recibo.estado || '').toLowerCase();
             if (estado === 'pendiente' || estado === 'atrasado') {
                 recibosRecalculables.push(indice);
-            } else {
-                montoBloqueadoCentavos += Math.round((Number(recibo.montoRecibo) || 0) * 100);
+                montoBloqueadoCentavos += Math.round((Number(recibo.montoPagado) || 0) * 100);
+            } else if (estado === 'pagado') {
+                montoBloqueadoCentavos += Math.round(
+                    (Number(recibo.montoPagado ?? recibo.montoRecibo) || 0) * 100
+                );
                 montoNetoBloqueadoCentavos += Math.round((Number(recibo.montoPagoNeto) || 0) * 100);
             }
         });
@@ -950,11 +1272,52 @@ const regenerarRecibosPendientes = ({
         };
 
         if (recibosRecalculables.length > 0) {
-            distribuirMonto(
-                montoDisponibleCentavos,
-                indice => montosPlan[indice],
-                (indice, monto) => { recibosRegenerados[indice].montoRecibo = monto; }
-            );
+            if (derechoEnSiguientePendiente > 0 && indiceDerechoPendiente >= 0
+                && recibosRecalculables.includes(indiceDerechoPendiente)) {
+                const derechoCentavos = Math.round(
+                    Number(derechoEnSiguientePendiente) * 1.16 * 100
+                );
+                const montoBaseCentavos = montoDisponibleCentavos - derechoCentavos;
+                if (montoBaseCentavos < 0) {
+                    throw Object.assign(
+                        new Error('El saldo pendiente no alcanza para el derecho de la unidad agregada.'),
+                        { statusCode: 409 }
+                    );
+                }
+                distribuirMonto(
+                    montoBaseCentavos,
+                    indice => montosPlan[indice],
+                    (indice, monto) => {
+                        const parcialPagado = Math.round((Number(recibosRegenerados[indice].montoPagado) || 0) * 100);
+                        recibosRegenerados[indice].montoRecibo = (monto * 100 + parcialPagado) / 100;
+                    }
+                );
+                recibosRegenerados[indiceDerechoPendiente].montoRecibo = financialCalculator.roundMoney(
+                    (Number(recibosRegenerados[indiceDerechoPendiente].montoRecibo) || 0)
+                    + derechoCentavos / 100
+                );
+            } else if (recibosRecalculables.length === cantidadTotal && montoBloqueadoCentavos === 0) {
+                let montoPlanificado = 0;
+                recibosRecalculables.forEach((indice, posicion) => {
+                    const monto = Math.round((Number(montosPlan[indice]) || 0) * 100);
+                    recibosRegenerados[indice].montoRecibo = monto / 100;
+                    montoPlanificado += monto;
+                    if (posicion === recibosRecalculables.length - 1) {
+                        recibosRegenerados[indice].montoRecibo = (
+                            monto + montoDisponibleCentavos - montoPlanificado
+                        ) / 100;
+                    }
+                });
+            } else {
+                distribuirMonto(
+                    montoDisponibleCentavos,
+                    indice => montosPlan[indice],
+                    (indice, monto) => {
+                        const parcialPagado = Math.round((Number(recibosRegenerados[indice].montoPagado) || 0) * 100);
+                        recibosRegenerados[indice].montoRecibo = (monto * 100 + parcialPagado) / 100;
+                    }
+                );
+            }
             const montoNetoDisponibleCentavos = Math.round(
                 pagosNetosDistribuidos.reduce((total, monto) => total + (Number(monto) || 0), 0) * 100
             ) - montoNetoBloqueadoCentavos;
@@ -1382,7 +1745,7 @@ const crearPoliza = async (req, res) => {
             gastosExpedicion: gastosExpedicionFinal,
             recargoPagoFraccionado: recargoPagoFraccionadoFinal,
             iva: ivaFinal,
-            emisionEnPrimerPago: emisionEnPrimerPago === true,
+            emisionEnPrimerPago: emisionEnPrimerPago !== false,
             documentoDriveId,
             inciso: inciso || unidadIndividualExtraida?.inciso,
             paquete,
@@ -2911,6 +3274,16 @@ const actualizarPoliza = async (req, res) => {
             )) {
                 return;
             }
+            const primerReciboVigente = datosActualizacion.recibos.find(recibo =>
+                /^REC-1$/i.test(String(recibo.numeroRecibo || ''))
+            );
+            const recibosSubsecuentesVigentes = datosActualizacion.recibos.filter(recibo =>
+                /^REC-(?!1$)\d+$/i.test(String(recibo.numeroRecibo || ''))
+            );
+            if (primerReciboVigente) datosActualizacion.primerPago = Number(primerReciboVigente.montoRecibo) || 0;
+            if (recibosSubsecuentesVigentes.length) {
+                datosActualizacion.montoAbono = Number(recibosSubsecuentesVigentes[0].montoRecibo) || 0;
+            }
             const recibosPendientes = datosActualizacion.recibos.filter(recibo => !esReciboPagado(recibo));
             datosActualizacion.saldoRestante = Number(recibosPendientes
                 .reduce((total, recibo) => total + (Number(recibo.montoRecibo) || 0), 0)
@@ -3031,13 +3404,25 @@ const recalcularRecibos = async (req, res) => {
             return;
         }
 
+        const primerReciboVigente = poliza.recibos.find(recibo =>
+            /^REC-1$/i.test(String(recibo.numeroRecibo || ''))
+        );
+        const recibosSubsecuentesVigentes = poliza.recibos.filter(recibo =>
+            /^REC-(?!1$)\d+$/i.test(String(recibo.numeroRecibo || ''))
+        );
+        const primerPagoVigente = primerReciboVigente
+            ? Number(primerReciboVigente.montoRecibo) || 0
+            : primerPago;
+        const montoAbonoVigente = recibosSubsecuentesVigentes.length
+            ? Number(recibosSubsecuentesVigentes[0].montoRecibo) || 0
+            : montoAbono;
         poliza.primaTotal = primaTotal;
         if (req.body.primaNeta !== undefined) {
             poliza.primaNeta = obtenerImporte(req.body.primaNeta, poliza.primaNeta) ?? poliza.primaNeta;
         }
         poliza.otrosServiciosContratados = otrosServiciosContratados;
-        poliza.primerPago = primerPago;
-        poliza.montoAbono = montoAbono;
+        poliza.primerPago = primerPagoVigente;
+        poliza.montoAbono = montoAbonoVigente;
         poliza.tipoPago = tipoPago;
         poliza.emisionEnPrimerPago = emisionEnPrimerPago;
         poliza.duracionMeses = duracionMeses;
@@ -5553,6 +5938,13 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                 moneda: 1,
                                 primaTotal: 1,
                                 primerPago: 1,
+                                montoAbono: 1,
+                                emisionEnPrimerPago: 1,
+                                primaNeta: 1,
+                                recargoPagoFraccionado: 1,
+                                gastosExpedicion: 1,
+                                otrosServiciosContratados: 1,
+                                duracionMeses: 1,
                                 fechas: 1,
                                 enCerosSinRecibos: '$_enCerosSinRecibos',
                                 montoCalculado: 1,
@@ -5624,6 +6016,13 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                 moneda: 1,
                                 primaTotal: 1,
                                 primerPago: 1,
+                                montoAbono: 1,
+                                emisionEnPrimerPago: 1,
+                                primaNeta: 1,
+                                recargoPagoFraccionado: 1,
+                                gastosExpedicion: 1,
+                                otrosServiciosContratados: 1,
+                                duracionMeses: 1,
                                 fechas: 1,
                                 enCerosSinRecibos: '$_enCerosSinRecibos',
                                 montoCalculado: 1,
@@ -5674,6 +6073,15 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                 tipoSeguro: 1,
                                 tipoPago: 1,
                                 moneda: 1,
+                                primaTotal: 1,
+                                primerPago: 1,
+                                montoAbono: 1,
+                                emisionEnPrimerPago: 1,
+                                primaNeta: 1,
+                                recargoPagoFraccionado: 1,
+                                gastosExpedicion: 1,
+                                otrosServiciosContratados: 1,
+                                duracionMeses: 1,
                                 montoCalculado: 1,
                                 reciboPendiente: {
                                     $cond: [
@@ -5722,6 +6130,15 @@ const obtenerCobranzaDiaria = async (req, res) => {
                                 tipoSeguro: 1,
                                 tipoPago: 1,
                                 moneda: 1,
+                                primaTotal: 1,
+                                primerPago: 1,
+                                montoAbono: 1,
+                                emisionEnPrimerPago: 1,
+                                primaNeta: 1,
+                                recargoPagoFraccionado: 1,
+                                gastosExpedicion: 1,
+                                otrosServiciosContratados: 1,
+                                duracionMeses: 1,
                                 montoCalculado: 1,
                                 reciboPendiente: {
                                     $cond: [
@@ -5864,11 +6281,78 @@ const obtenerCobranzaDiaria = async (req, res) => {
             return fechaUltimo;
         };
 
+        const calcularMontoCalculadoPorRecibo = poliza => {
+            const recibo = poliza.reciboPendiente;
+            const montoCalculadoExistente = Number(poliza.montoCalculado);
+            const montoCalculadoFallback = Number.isFinite(montoCalculadoExistente)
+                && montoCalculadoExistente > 0
+                ? montoCalculadoExistente
+                : 0;
+            if (!recibo) return montoCalculadoFallback;
+
+            const numeroRecibo = String(recibo?.numeroRecibo || '').match(/REC(?:IBO)?[-\s#]*(\d+)/i);
+            const numeroPeriodo = String(recibo?.periodoCobertura || '').match(/^\s*(\d+)\s*\//);
+            const indiceIdentificado = [numeroRecibo?.[1], numeroPeriodo?.[1]]
+                .map(numero => Number(numero) - 1)
+                .find(indice => Number.isInteger(indice) && indice >= 0);
+            const indiceRecibo = indiceIdentificado
+                ?? (Number.isInteger(Number(poliza.reciboPendienteIndex))
+                    ? Number(poliza.reciboPendienteIndex)
+                    : -1);
+            const cantidadPagos = Math.max(
+                1,
+                Number(poliza.numeroPagos) || obtenerNumeroRecibosPorTipo(
+                    poliza.tipoPago,
+                    Number(poliza.duracionMeses) || 12
+                )
+            );
+            if (indiceRecibo < 0 || indiceRecibo >= cantidadPagos) return montoCalculadoFallback;
+
+            const primaTotal = Number(poliza.primaTotal) || 0;
+            if (poliza.emisionEnPrimerPago === false) {
+                if (primaTotal <= 0) return montoCalculadoFallback;
+                const cuota = financialCalculator.roundMoney(primaTotal / cantidadPagos);
+                const primerRecibo = financialCalculator.roundMoney(
+                    primaTotal - cuota * (cantidadPagos - 1)
+                );
+                return indiceRecibo === 0 ? primerRecibo : cuota;
+            }
+
+            const montoConfigurado = Number(
+                indiceRecibo === 0 ? poliza.primerPago : poliza.montoAbono
+            );
+            if (Number.isFinite(montoConfigurado) && montoConfigurado > 0) return montoConfigurado;
+
+            const basePrima = (Number(poliza.primaNeta) || 0)
+                + (Number(poliza.otrosServiciosContratados) || 0)
+                + (Number(poliza.recargoPagoFraccionado) || 0);
+            const subtotalPorRecibo = basePrima / cantidadPagos;
+            const subsecuente = financialCalculator.roundMoney(subtotalPorRecibo * 1.16);
+            let primerRecibo = financialCalculator.roundMoney(
+                (subtotalPorRecibo + (Number(poliza.gastosExpedicion) || 0)) * 1.16
+            );
+            const sumaCalculada = primerRecibo + (subsecuente * (cantidadPagos - 1));
+            primerRecibo = financialCalculator.roundMoney(
+                primerRecibo + primaTotal - sumaCalculada
+            );
+            const montoCalculado = indiceRecibo === 0 ? primerRecibo : subsecuente;
+            return montoCalculado > 0 ? montoCalculado : montoCalculadoFallback;
+        };
+
         const mapPolizaRespuesta = (poliza) => {
             const reciboPendiente = poliza.reciboPendiente || null;
+            const numeroPagos = Number(poliza.numeroPagos) || obtenerNumeroRecibosPorTipo(
+                poliza.tipoPago,
+                Number(poliza.duracionMeses) || 12
+            );
+            const montoCalculado = calcularMontoCalculadoPorRecibo({
+                ...poliza,
+                numeroPagos
+            });
             const montoRecibo = obtenerMontoRecibo(reciboPendiente, {
                 ...poliza,
-                montoAbono: poliza.montoCalculado
+                montoAbono: montoCalculado,
+                montoCalculado
             });
             const montoAlternativo = reciboPendiente
                 ? obtenerMontoAlternativoRecibo(reciboPendiente, poliza)
@@ -5913,6 +6397,13 @@ const obtenerCobranzaDiaria = async (req, res) => {
                 moneda: poliza.moneda || 'MXN',
                 primaTotal: poliza.primaTotal,
                 primerPago: poliza.primerPago,
+                montoAbono: poliza.montoAbono,
+                emisionEnPrimerPago: poliza.emisionEnPrimerPago !== false,
+                primaNeta: poliza.primaNeta,
+                recargoPagoFraccionado: poliza.recargoPagoFraccionado,
+                gastosExpedicion: poliza.gastosExpedicion,
+                numeroPagos,
+                montoCalculado,
                 fechas: poliza.fechas || {},
                 enCerosSinRecibos: poliza.enCerosSinRecibos === true,
                 montoPagar: montoRecibo,
@@ -5927,7 +6418,7 @@ const obtenerCobranzaDiaria = async (req, res) => {
                     cuentaPago: reciboPendiente.cuentaPago || '',
                     montoRecibo,
                     monto: reciboPendiente.monto,
-                    montoCalculado: reciboPendiente.montoCalculado,
+                    montoCalculado,
                     fechaVencimientoRecibo: reciboPendiente.fechaVencimientoRecibo
                         || reciboPendiente.fechaVencimiento,
                     fechaFinGraciaRecibo: reciboPendiente.fechaFinGraciaRecibo,
@@ -9137,9 +9628,40 @@ const agregarUnidadFlotilla = async (req, res) => {
             placas = '',
             primaNeta = 0,
             primaTotal = 0,
+            gastosExpedicion: gastosExpedicionEntrada,
+            fechaEfecto: fechaEfectoEntrada,
+            prorratearPrima: prorratearPrimaEntrada = false,
             generarEndosoCobro,
             actualizarPrimaGlobal = false
         } = req.body || {};
+        if (prorratearPrimaEntrada !== undefined && typeof prorratearPrimaEntrada !== 'boolean') {
+            return res.status(400).json({ success: false, error: 'La opción de prorrateo no es válida.' });
+        }
+        let fechaEfecto = new Date();
+        if (fechaEfectoEntrada !== undefined && fechaEfectoEntrada !== null && fechaEfectoEntrada !== '') {
+            if (typeof fechaEfectoEntrada !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fechaEfectoEntrada)) {
+                return res.status(400).json({ success: false, error: 'La fecha de efecto no es válida.' });
+            }
+            const fechaEfectoValidada = normalizarFechaLocal(fechaEfectoEntrada);
+            const [anio, mes, dia] = fechaEfectoEntrada.split('-').map(Number);
+            if (!fechaEfectoValidada
+                || fechaEfectoValidada.getFullYear() !== anio
+                || fechaEfectoValidada.getMonth() !== mes - 1
+                || fechaEfectoValidada.getDate() !== dia) {
+                return res.status(400).json({ success: false, error: 'La fecha de efecto no es válida.' });
+            }
+            fechaEfecto = fechaEfectoValidada;
+        }
+        const prorratearPrima = prorratearPrimaEntrada === true;
+        const gastosExpedicionNumero = gastosExpedicionEntrada === undefined
+            || gastosExpedicionEntrada === null
+            || gastosExpedicionEntrada === ''
+            ? null
+            : Number(gastosExpedicionEntrada);
+        if (req.body?.previewOnly !== undefined && typeof req.body.previewOnly !== 'boolean'
+            || req.body?.confirmarMovimiento !== undefined && typeof req.body.confirmarMovimiento !== 'boolean') {
+            return res.status(400).json({ success: false, error: 'La confirmación del movimiento no es válida.' });
+        }
         const incisoNormalizado = typeof inciso === 'string' ? inciso.trim() : '';
         const vehiculoNormalizado = typeof vehiculo === 'string' ? vehiculo.trim() : '';
         const primaNetaNumero = Number(primaNeta);
@@ -9152,23 +9674,13 @@ const agregarUnidadFlotilla = async (req, res) => {
         }
         if (!Number.isFinite(primaNetaNumero) || primaNetaNumero < 0
             || !Number.isFinite(primaTotalNumero) || primaTotalNumero < 0
+            || gastosExpedicionNumero !== null
+                && (!Number.isFinite(gastosExpedicionNumero) || gastosExpedicionNumero < 0)
             || primaNetaNumero > primaTotalNumero) {
             return res.status(400).json({
                 success: false,
-                error: 'Las primas deben ser montos válidos y la prima neta no puede exceder la prima total.'
+                error: 'Las primas y el derecho deben ser montos válidos y la prima neta no puede exceder la prima total.'
             });
-        }
-        if (typeof generarEndosoCobro !== 'boolean' || typeof actualizarPrimaGlobal !== 'boolean') {
-            return res.status(400).json({ success: false, error: 'Indica el modo financiero y si se debe generar el recibo de cobro.' });
-        }
-        if (generarEndosoCobro && actualizarPrimaGlobal) {
-            return res.status(400).json({
-                success: false,
-                error: 'No combines el ajuste de prima global con un endoso de cobro para evitar cobrar dos veces la misma unidad.'
-            });
-        }
-        if (generarEndosoCobro && primaTotalNumero <= 0) {
-            return res.status(400).json({ success: false, error: 'La prima total debe ser mayor que cero para generar un cobro.' });
         }
 
         const poliza = await Poliza.findOne({
@@ -9180,6 +9692,16 @@ const agregarUnidadFlotilla = async (req, res) => {
         if (poliza.tipoPoliza !== 'Flotilla') {
             return res.status(409).json({ success: false, error: 'La póliza debe estar marcada como Flotilla.' });
         }
+        if (prorratearPrima) {
+            const inicioVigencia = normalizarFechaLocal(poliza.fechas?.inicio);
+            const finVigencia = normalizarFechaLocal(poliza.fechas?.vencimiento);
+            if (!inicioVigencia || !finVigencia || finVigencia <= inicioVigencia) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'Se requieren fechas de inicio y vencimiento válidas para prorratear por días.'
+                });
+            }
+        }
         const incisoDuplicado = (poliza.unidadesFlotilla || []).some(unidad =>
             unidad.estado === 'activa'
             && String(unidad.inciso).trim().toLowerCase() === incisoNormalizado.toLowerCase()
@@ -9187,60 +9709,97 @@ const agregarUnidadFlotilla = async (req, res) => {
         if (incisoDuplicado) {
             return res.status(409).json({ success: false, error: 'Ya existe una unidad activa con ese inciso.' });
         }
-
+        const factorProrrateo = prorratearPrima
+            ? obtenerFraccionVigenciaPorDias(poliza, fechaEfecto)
+            : 1;
+        const tasaRecargo = getTasaRecargoPoliza(poliza);
+        const derechoUnitarioPredeterminado = prepararDerechoUnidadesFlotilla(poliza);
+        const derechoUnitarioAnual = gastosExpedicionNumero === null
+            ? derechoUnitarioPredeterminado
+            : gastosExpedicionNumero;
+        const primaNetaCapturada = financialCalculator.roundMoney(primaNetaNumero);
+        const primaNetaUnidad = prorratearPrima
+            ? financialCalculator.roundMoney(primaNetaCapturada * factorProrrateo)
+            : primaNetaCapturada;
+        const recargoUnidad = financialCalculator.roundMoney(primaNetaUnidad * tasaRecargo);
+        const derechoUnidad = prorratearPrima && poliza.emisionEnPrimerPago === false
+            ? financialCalculator.roundMoney(derechoUnitarioAnual * factorProrrateo)
+            : financialCalculator.roundMoney(derechoUnitarioAnual);
+        const primaTotalCalculada = financialCalculator.calcularDesglosePrima({
+            primaNeta: primaNetaUnidad,
+            recargo: recargoUnidad,
+            derechoEmision: derechoUnidad,
+            ivaPct: 16
+        }).total;
+        const primaTotalCapturada = financialCalculator.roundMoney(primaTotalNumero);
+        const primaTotalUnidad = !prorratearPrima && primaTotalCapturada === primaTotalCalculada
+            ? primaTotalCapturada
+            : primaTotalCalculada;
         const unidad = {
             inciso: incisoNormalizado,
             vehiculo: vehiculoNormalizado,
             serie: serie.trim(),
             motor: motor.trim(),
             placas: placas.trim(),
-            primaNeta: primaNetaNumero,
-            primaTotal: primaTotalNumero,
+            primaNeta: primaNetaUnidad,
+            primaNetaOriginal: primaNetaCapturada,
+            primaTotal: primaTotalUnidad,
+            gastosExpedicion: derechoUnidad,
             estado: 'activa',
-            fechaAlta: new Date(),
+            fechaAlta: fechaEfecto,
             fechaBaja: null
         };
-        poliza.unidadesFlotilla.push(unidad);
-        actualizarCantidadUnidadesActivas(poliza);
-
-        if (generarEndosoCobro) {
-            const endososPrevios = [
-                ...(poliza.endosos || []),
-                ...(poliza.recibos || []).filter(recibo => /^END(?:-|$)/i.test(String(recibo.numeroRecibo || '')))
-            ];
-            const numeroEndoso = endososPrevios.reduce((maximo, endoso) => {
-                const numero = Number(String(endoso.numeroRecibo || '').match(/^END-(\d+)$/i)?.[1]);
-                return Number.isInteger(numero) ? Math.max(maximo, numero) : maximo;
-            }, 0) + 1;
-            const fechaVencimientoRecibo = new Date();
-            fechaVencimientoRecibo.setHours(12, 0, 0, 0);
-            poliza.endosos.push({
-                numeroRecibo: `END-${numeroEndoso}`,
-                periodoCobertura: `Alta unidad inciso ${incisoNormalizado}`,
-                montoRecibo: primaTotalNumero,
-                montoPagoNeto: primaNetaNumero,
-                fechaEmision: new Date(),
-                fechaVencimientoRecibo,
-                fechaFinGraciaRecibo: fechaVencimientoRecibo,
-                estadoRecibo: 'pendiente'
+        if (req.body?.previewOnly === true) {
+            return res.json({
+                success: true,
+                preview: crearVistaPreviaMovimientoFlotilla(poliza, {
+                    tipo: 'Alta',
+                    unidadNueva: unidad,
+                    fechaEfecto
+                })
             });
-
-            const recibosPendientes = [...(poliza.recibos || []), ...poliza.endosos].filter(recibo =>
-                ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || '').toLowerCase())
-            );
-            poliza.saldoRestante = Number(recibosPendientes.reduce(
-                (total, recibo) => total + (Number(recibo.montoRecibo) || 0),
-                0
-            ).toFixed(2));
-            poliza.proximoPago = recibosPendientes
-                .map(recibo => recibo.fechaVencimientoRecibo)
-                .filter(Boolean)
-                .sort((a, b) => new Date(a) - new Date(b))[0] || null;
-            poliza.estadoPago = [...(poliza.recibos || []), ...poliza.endosos].some(recibo =>
-                String(recibo.estadoRecibo || '').toLowerCase() === 'pagado'
-            ) ? 'al_corriente' : (poliza.saldoRestante > 0 ? 'pendiente' : 'pagado_completo');
         }
-        if (actualizarPrimaGlobal) recalcularPrimaGlobalFlotilla(poliza);
+        if (req.body?.confirmarMovimiento !== true) {
+            return res.status(409).json({
+                success: false,
+                error: 'Confirma la vista previa del movimiento antes de guardarlo.'
+            });
+        }
+        const primaTotalAntes = Number(poliza.primaTotal) || 0;
+        const derechoPorUnidad = Number.isFinite(Number(unidad.gastosExpedicion))
+            ? Number(unidad.gastosExpedicion)
+            : derechoUnitarioPredeterminado;
+        const ajuste = calcularAjusteMovimientoFlotilla(poliza, {
+            tipo: 'Alta',
+            unidad,
+            tasaRecargo,
+            derechoPorUnidad
+        });
+        const hayPagos = (poliza.recibos || []).some(recibo =>
+            esReciboPagado(recibo) || Number(recibo.montoPagado) > 0
+        );
+        poliza.unidadesFlotilla.push(unidad);
+        recalcularPrimaGlobalFlotilla(poliza, {
+            recargoRate: tasaRecargo,
+            primaTotalOverride: hayPagos
+                ? primaTotalAntes + ajuste.monto
+                : undefined,
+            derechoEnSiguientePendiente: poliza.emisionEnPrimerPago !== false
+                && (poliza.recibos || []).some(recibo =>
+                    /^REC-1$/i.test(String(recibo.numeroRecibo || '')) && esReciboPagado(recibo)
+                )
+                ? Number(unidad.gastosExpedicion) || 0
+                : 0
+        });
+        ajuste.monto = financialCalculator.roundMoney(Math.abs(primaTotalAntes - poliza.primaTotal));
+        agregarRegistroMovimientoFlotilla(poliza, {
+            tipo: 'Alta',
+            unidad,
+            fechaEfecto,
+            ajuste,
+            primaTotalAntes,
+            primaTotalDespues: poliza.primaTotal
+        });
 
         try {
             await poliza.save();
@@ -9255,14 +9814,10 @@ const agregarUnidadFlotilla = async (req, res) => {
         }
 
         const unidadGuardada = poliza.unidadesFlotilla[poliza.unidadesFlotilla.length - 1];
-        return res.status(generarEndosoCobro ? 201 : 200).json({
+        return res.status(201).json({
             success: true,
-            message: generarEndosoCobro
-                ? 'Unidad agregada y recibo de endoso generado.'
-                : actualizarPrimaGlobal
-                    ? 'Unidad agregada y prima global actualizada.'
-                    : 'Unidad agregada en alta silenciosa.',
-            primaGlobalActualizada: actualizarPrimaGlobal,
+            message: 'Unidad agregada, recibos pendientes recalculados y endoso registrado.',
+            primaGlobalActualizada: true,
             unidad: unidadGuardada,
             poliza
         });
@@ -9479,6 +10034,10 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
             && typeof req.body.descontarPrimaGlobal !== 'boolean') {
             return res.status(400).json({ success: false, error: 'La opción de descuento de prima debe ser booleana.' });
         }
+        if (req.body?.previewOnly !== undefined && typeof req.body.previewOnly !== 'boolean'
+            || req.body?.confirmarMovimiento !== undefined && typeof req.body.confirmarMovimiento !== 'boolean') {
+            return res.status(400).json({ success: false, error: 'La confirmación del movimiento no es válida.' });
+        }
 
         const poliza = await Poliza.findOne({
             _id: req.params.id,
@@ -9495,11 +10054,61 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
             return res.status(409).json({ success: false, error: 'La unidad ya está dada de baja.' });
         }
 
+        if (req.body?.previewOnly === true) {
+            return res.json({
+                success: true,
+                preview: crearVistaPreviaMovimientoFlotilla(poliza, {
+                    tipo: 'Baja',
+                    unidadExistente: unidad
+                })
+            });
+        }
+        if (req.body?.confirmarMovimiento !== true) {
+            return res.status(409).json({
+                success: false,
+                error: 'Confirma la vista previa del movimiento antes de guardarlo.'
+            });
+        }
+
+        const primaTotalAntes = Number(poliza.primaTotal) || 0;
+        const tasaRecargo = getTasaRecargoPoliza(poliza);
+        const derechoPorUnidad = prepararDerechoUnidadesFlotilla(poliza);
+        if (!(Number(unidad.gastosExpedicion) > 0)) unidad.gastosExpedicion = derechoPorUnidad;
+        const ajuste = calcularAjusteMovimientoFlotilla(poliza, {
+            tipo: 'Baja',
+            unidad,
+            tasaRecargo,
+            derechoPorUnidad: Number(unidad.gastosExpedicion) || 0
+        });
+        const derechoDevengado = poliza.emisionEnPrimerPago !== false
+            && (poliza.recibos || []).some(recibo =>
+                /^REC-1$/i.test(String(recibo.numeroRecibo || '')) && esReciboPagado(recibo)
+            );
+        const hayPagos = (poliza.recibos || []).some(recibo =>
+            esReciboPagado(recibo) || Number(recibo.montoPagado) > 0
+        );
         unidad.estado = 'baja';
         unidad.fechaBaja = new Date();
         actualizarCantidadUnidadesActivas(poliza);
-        const descontarPrimaGlobal = req.body?.descontarPrimaGlobal === true;
-        if (descontarPrimaGlobal) recalcularPrimaGlobalFlotilla(poliza);
+        recalcularPrimaGlobalFlotilla(poliza, {
+            recargoRate: tasaRecargo,
+            primaTotalOverride: hayPagos
+                ? primaTotalAntes - ajuste.monto
+                : undefined,
+            derechoDevengadoAdicional: derechoDevengado
+                ? Number(unidad.gastosExpedicion) || 0
+                : 0
+        });
+        ajuste.monto = financialCalculator.roundMoney(Math.abs(primaTotalAntes - poliza.primaTotal));
+        agregarRegistroMovimientoFlotilla(poliza, {
+            tipo: 'Baja',
+            unidad,
+            fechaEfecto: unidad.fechaBaja,
+            ajuste,
+            primaTotalAntes,
+            primaTotalDespues: poliza.primaTotal,
+            derechoDevengado
+        });
         try {
             await poliza.save();
         } catch (error) {
@@ -9513,10 +10122,8 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
         }
         return res.json({
             success: true,
-            message: descontarPrimaGlobal
-                ? 'Unidad dada de baja y prima global recalculada.'
-                : 'Unidad dada de baja como movimiento administrativo.',
-            primaGlobalActualizada: descontarPrimaGlobal,
+            message: 'Unidad dada de baja, recibos pendientes recalculados y endoso registrado.',
+            primaGlobalActualizada: true,
             unidad,
             poliza
         });

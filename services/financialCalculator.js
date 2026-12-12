@@ -160,7 +160,7 @@ function generarTablaRecibos({
         throw new RangeError('Los pagos configurados exceden la prima total.');
     }
     const difference = totalCents - amounts.reduce((sum, amount) => sum + amount, 0);
-    amounts[0] += difference;
+    amounts[amounts.length - 1] += difference;
 
     return amounts.map((amount, index) => {
         const fechaVencimientoRecibo = addMonthsSafe(startDate, index * interval);
@@ -222,26 +222,34 @@ function calcularMontosRecibos({
     const totalCents = toCents(primaTotal);
     const count = Math.max(1, Number(numeroPagos) || 1);
     const abonoCents = toCents(montoAbono);
+    if (emisionEnPrimerPago === true) {
+        const feeCents = Math.max(0, toCents(gastosExpedicion));
+        const netCents = toCents(primaNeta);
+        const servicesCents = toCents(otrosServiciosContratados);
+        const surchargeCents = recargos === undefined
+            ? Math.round(totalCents / 1.16) - netCents - servicesCents - feeCents
+            : toCents(recargos);
+        const installmentBaseCents = (netCents + servicesCents + surchargeCents) / count;
+        const amounts = Array.from({ length: count }, (_, index) =>
+            Math.round((installmentBaseCents + (index === 0 ? feeCents : 0)) * 1.16));
+        amounts[amounts.length - 1] += totalCents - amounts.reduce((sum, amount) => sum + amount, 0);
+        return amounts.map(fromCents);
+    }
+
+    if (toCents(gastosExpedicion) > 0) {
+        const baseCents = Math.floor(totalCents / count);
+        const amounts = Array(count).fill(baseCents);
+        amounts[amounts.length - 1] += totalCents - baseCents * count;
+        return amounts.map(fromCents);
+    }
+
     if (abonoCents > 0 && count > 1) {
         const amounts = Array(count).fill(abonoCents);
         amounts[0] = totalCents - abonoCents * (count - 1);
         return amounts.map(fromCents);
     }
 
-    if (emisionEnPrimerPago !== true) {
-        return distribuirCentavos(totalCents, count).map(fromCents);
-    }
-    const feeCents = Math.max(0, toCents(gastosExpedicion));
-    const netCents = toCents(primaNeta);
-    const servicesCents = toCents(otrosServiciosContratados);
-    const surchargeCents = recargos === undefined
-        ? Math.round(totalCents / 1.16) - netCents - servicesCents - feeCents
-        : toCents(recargos);
-    const installmentBaseCents = (netCents + servicesCents + surchargeCents) / count;
-    const amounts = Array.from({ length: count }, (_, index) =>
-        Math.round((installmentBaseCents + (index === 0 ? feeCents : 0)) * 1.16));
-    amounts[0] += totalCents - amounts.reduce((sum, amount) => sum + amount, 0);
-    return amounts.map(fromCents);
+    return distribuirCentavos(totalCents, count).map(fromCents);
 }
 
 function validarImportesRecibos(recibos, primaTotal) {

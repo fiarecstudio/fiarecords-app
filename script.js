@@ -989,8 +989,62 @@ let proyectoIdEnEdicion = null;
         return cantidadRecibos > 0 ? primaTotal / cantidadRecibos : primaTotal;
     }
 
+    function obtenerMontoCalculadoPoliza(recibo, poliza) {
+        const numeroRecibo = String(recibo?.numeroRecibo || '').match(/REC(?:IBO)?[-\s#]*(\d+)/i);
+        const numeroPeriodo = String(recibo?.periodoCobertura || '').match(/^\s*(\d+)\s*\//);
+        const indiceRecibo = [numeroRecibo?.[1], numeroPeriodo?.[1]]
+            .map(numero => Number(numero) - 1)
+            .find(indice => Number.isInteger(indice) && indice >= 0);
+        if (indiceRecibo === undefined) return null;
+
+        const intervalos = { mensual: 1, trimestral: 3, semestral: 6, anual: 12 };
+        const intervaloMeses = intervalos[String(poliza?.tipoPago || 'anual').toLowerCase()] || 12;
+        const duracionMeses = Number(poliza?.duracionMeses) || 12;
+        const recibosPoliza = Array.isArray(poliza?.recibos)
+            ? poliza.recibos.filter(item => !/^END(?:-|$)/i.test(String(item.numeroRecibo || '')))
+            : [];
+        const cantidadRecibos = Number(poliza?.numeroPagos)
+            || recibosPoliza.length
+            || Math.ceil(duracionMeses / intervaloMeses);
+        if (indiceRecibo >= cantidadRecibos) return null;
+
+        const modoPrimerPago = poliza?.emisionEnPrimerPago !== false;
+        if (modoPrimerPago) {
+            const montoEsperado = Number(indiceRecibo === 0 ? poliza?.primerPago : poliza?.montoAbono);
+            if (Number.isFinite(montoEsperado) && montoEsperado > 0) return montoEsperado;
+        }
+
+        const montoCalculadoFallback = Number(poliza?.montoCalculado);
+        if (Number.isFinite(montoCalculadoFallback) && montoCalculadoFallback > 0) {
+            return montoCalculadoFallback;
+        }
+
+        if (modoPrimerPago) {
+            const montosCalculados = calcularMontosRecibos({
+                primaTotal: poliza?.primaTotal,
+                primaNeta: poliza?.primaNeta,
+                otrosServiciosContratados: poliza?.otrosServiciosContratados,
+                recargos: poliza?.recargoPagoFraccionado,
+                gastosExpedicion: poliza?.gastosExpedicion,
+                emisionEnPrimerPago: true,
+                cantidadRecibos
+            });
+            return montosCalculados[indiceRecibo] ?? null;
+        }
+
+        const primaTotal = Number(poliza?.primaTotal);
+        if (!Number.isFinite(primaTotal) || primaTotal < 0) return null;
+        return distribuirMontoTotalPorRecibos(primaTotal, cantidadRecibos)[indiceRecibo] ?? null;
+    }
+
     function obtenerDiscrepanciaMontoRecibo(recibo, poliza) {
         const montoPrincipal = obtenerMontoRecibo(recibo, poliza);
+        const montoCalculadoPoliza = obtenerMontoCalculadoPoliza(recibo, poliza);
+        if (montoCalculadoPoliza !== null) {
+            return Math.abs(montoCalculadoPoliza - montoPrincipal) > 0.05
+                ? { monto: montoCalculadoPoliza, origen: 'monto calculado de póliza' }
+                : null;
+        }
         const montosAlternativos = [
             { monto: recibo?.monto, origen: 'monto alternativo del recibo' },
             { monto: recibo?.montoCalculado, origen: 'monto calculado del recibo' },
@@ -999,7 +1053,7 @@ let proyectoIdEnEdicion = null;
         ];
         return montosAlternativos
             .map(item => ({ ...item, monto: item.monto === null || item.monto === undefined || item.monto === '' ? null : Number(item.monto) }))
-            .find(item => Number.isFinite(item.monto) && item.monto >= 0 && Math.abs(item.monto - montoPrincipal) > 0.01)
+            .find(item => Number.isFinite(item.monto) && item.monto >= 0 && Math.abs(item.monto - montoPrincipal) > 0.05)
             || null;
     }
 
@@ -11261,7 +11315,7 @@ Fecha de firma: {{FECHA}}`;
                 </div>`;
             })()
             : '';
-        const emisionEnPrimerPago = datosPrellenados.emisionEnPrimerPago === true;
+        const emisionEnPrimerPago = datosPrellenados.emisionEnPrimerPago !== false;
 
         // Cargar lista de asesores para el select
         let asesoresOptions = '';
@@ -11454,10 +11508,13 @@ Fecha de firma: {{FECHA}}`;
                             <label class="form-label" for="poliza-iva">IVA</label>
                             <input id="poliza-iva" type="number" min="0" step="0.01" class="swal2-input" value="${escapeHTML(datosPrellenados.iva || '')}" placeholder="0.00">
                         </div>
-                        <div class="form-check mb-3 poliza-emision-check">
-                            <input class="form-check-input" type="checkbox" id="emisionEnPrimerPago" name="emisionEnPrimerPago" ${emisionEnPrimerPago ? 'checked' : ''}>
-                            <label class="form-check-label" for="emisionEnPrimerPago">¿Cobrar Derecho/Emisión 100% en el primer pago?</label>
-                        </div>
+                        <details class="mb-3 poliza-emision-options">
+                            <summary class="form-label">Opciones avanzadas de cobro del derecho</summary>
+                            <div class="form-check poliza-emision-check">
+                                <input class="form-check-input" type="checkbox" id="emisionEnPrimerPago" name="emisionEnPrimerPago" ${emisionEnPrimerPago ? 'checked' : ''}>
+                                <label class="form-check-label" for="emisionEnPrimerPago">Cobrar Derecho/Emisión 100% en el primer pago</label>
+                            </div>
+                        </details>
                     </div>
                     <div id="resumenFinancieroPoliza" class="poliza-financial-summary" hidden>
                         <div><span>Prima Neta</span><strong id="resumenPrimaNeta">$0.00</strong></div>
@@ -14921,10 +14978,13 @@ Fecha de firma: {{FECHA}}`;
                                     <label class="form-label">Gastos de Expedición / Recibo (Opc.)</label>
                                     <input id="gastosExpedicion" type="number" step="0.01" class="swal2-input" value="${escapeHTML(datosPrellenados.gastosExpedicion ?? 0)}" placeholder="0.00">
                                 </div>
-                                <div class="form-check mb-3 poliza-emision-check">
-                                    <input class="form-check-input" type="checkbox" id="emisionEnPrimerPago" name="emisionEnPrimerPago" ${datosPrellenados.emisionEnPrimerPago ? 'checked' : ''}>
-                                    <label class="form-check-label" for="emisionEnPrimerPago">¿Cobrar Derecho/Emisión 100% en el primer pago?</label>
-                                </div>
+                                <details class="mb-3 poliza-emision-options">
+                                    <summary class="form-label">Opciones avanzadas de cobro del derecho</summary>
+                                    <div class="form-check poliza-emision-check">
+                                        <input class="form-check-input" type="checkbox" id="emisionEnPrimerPago" name="emisionEnPrimerPago" ${datosPrellenados.emisionEnPrimerPago !== false ? 'checked' : ''}>
+                                        <label class="form-check-label" for="emisionEnPrimerPago">Cobrar Derecho/Emisión 100% en el primer pago</label>
+                                    </div>
+                                </details>
                                 <div id="poliza-payment-fields" class="row g-2 poliza-payment-fields">
                                     <div class="col-12 col-lg-6 mb-3">
                                         <label class="form-label">Monto de Abono</label>
@@ -16614,6 +16674,42 @@ Fecha de firma: {{FECHA}}`;
         });
     }
 
+    async function confirmarVistaPreviaMovimiento(tipo, preview, moneda = 'MXN') {
+        const mostrar = (valor, currency = moneda) => valor === null || valor === undefined
+            ? '—'
+            : formatCurrency(Number(valor) || 0, currency);
+        const modoDerecho = preview.modoDerecho === 'Prorrateado'
+            ? 'Prorrateado'
+            : '100% en 1er pago';
+        const derechoSinCambioDevengado = modoDerecho === '100% en 1er pago'
+            && preview.derechoDevengado === true
+            && Math.abs(Number(preview.derechoDelta) || 0) < 0.005;
+        const notaDerechoDevengado = derechoSinCambioDevengado
+            ? ' <span class="badge text-bg-secondary ms-2">Sin cambio · derecho ya devengado en 1er recibo</span>'
+            : '';
+        const { isConfirmed } = await Swal.fire({
+            title: `Confirmar ${tipo.toLowerCase()} de unidad`,
+            width: 'min(95vw, 700px)',
+            html: `<div class="table-responsive text-start">
+                <table class="table table-sm table-bordered align-middle mb-0">
+                    <tbody>
+                        <tr><th>Prima total (antes → después)</th><td>${mostrar(preview.primaTotalAntes)} → <strong>${mostrar(preview.primaTotalDespues)}</strong></td></tr>
+                        <tr><th>Primer recibo (REC-1)</th><td>${mostrar(preview.primerReciboAntes)} → <strong>${mostrar(preview.primerReciboDespues)}</strong></td></tr>
+                        <tr><th>Recibos subsecuentes</th><td>${mostrar(preview.subsecuenteAntes)} → <strong>${mostrar(preview.subsecuenteDespues)}</strong></td></tr>
+                        <tr><th>Derecho de póliza (${modoDerecho})</th><td>${mostrar(preview.derechoAntes, 'MXN')} → <strong>${mostrar(preview.derechoDespues, 'MXN')}</strong>${notaDerechoDevengado}</td></tr>
+                        <tr><th>Monto del endoso generado</th><td><strong>${mostrar(preview.montoAjuste)}</strong></td></tr>
+                    </tbody>
+                </table>
+                <p class="small text-muted mt-2 mb-0">Los recibos pagados permanecen intactos; el saldo se redistribuye entre los pendientes.</p>
+            </div>`,
+            showCancelButton: true,
+            confirmButtonText: 'Confirmar y guardar',
+            cancelButtonText: 'Cancelar',
+            focusConfirm: false
+        });
+        return isConfirmed;
+    }
+
     function obtenerTotalesUnidadesActivas(unidades) {
         const totalesCentavos = unidades.reduce((totales, unidad) => {
             if (unidad.estado !== 'activa') return totales;
@@ -16627,6 +16723,26 @@ Fecha de firma: {{FECHA}}`;
             primaNeta: totalesCentavos.primaNeta / 100,
             primaTotal: totalesCentavos.primaTotal / 100
         };
+    }
+
+    function obtenerDerechoUnitarioFlotilla(poliza, unidad) {
+        const derechoGuardado = Number(unidad?.gastosExpedicion);
+        if (Number.isFinite(derechoGuardado) && derechoGuardado > 0) {
+            return Math.round(derechoGuardado * 100) / 100;
+        }
+        const unidadesActivas = (poliza?.unidadesFlotilla || [])
+            .filter(item => item.estado === 'activa');
+        const unidadesConDerecho = unidadesActivas
+            .filter(item => Number(item.gastosExpedicion) > 0);
+        const derechoUnitario = unidadesConDerecho.length
+            ? unidadesConDerecho.reduce(
+                (total, item) => total + (Number(item.gastosExpedicion) || 0),
+                0
+            ) / unidadesConDerecho.length
+            : unidadesActivas.length
+                ? (Number(poliza.gastosExpedicion) || 0) / unidadesActivas.length
+                : Number(poliza?.gastosExpedicion) || 0;
+        return Math.round(derechoUnitario * 100) / 100;
     }
 
     async function exportarUnidadesFlotillaExcel(poliza, unidades) {
@@ -16868,7 +16984,7 @@ Fecha de firma: {{FECHA}}`;
                         const target = event.target instanceof Element ? event.target : null;
                         if (!target) return;
                         if (target.closest('[data-flotilla-add]')) {
-                            await abrirModalAgregarUnidadFlotilla(polizaId);
+                            await abrirModalAgregarUnidadFlotilla(polizaId, poliza);
                             return;
                         }
                         if (target.closest('[data-flotilla-import]')) {
@@ -16886,46 +17002,37 @@ Fecha de firma: {{FECHA}}`;
                         const botonEditar = target.closest('[data-flotilla-edit]');
                         if (botonEditar) {
                             const unidad = unidades.find(item => String(item._id) === botonEditar.getAttribute('data-flotilla-edit'));
-                            if (unidad) await abrirModalEditarUnidadFlotilla(polizaId, unidad);
+                            if (unidad) await abrirModalEditarUnidadFlotilla(polizaId, unidad, poliza);
                             return;
                         }
                         const boton = target.closest('[data-flotilla-baja]');
                         if (!boton) return;
                         const unidadId = boton.getAttribute('data-flotilla-baja');
-                        const { isConfirmed, value: opcionesBaja } = await Swal.fire({
-                            title: '¿Dar de baja esta unidad?',
-                            html: `<p>La baja conserva el historial y no cancela recibos de endoso.</p>
-                                <div class="form-check text-start mt-3">
-                                    <input id="flotilla-baja-recalcular" type="checkbox" class="form-check-input">
-                                    <label class="form-check-label" for="flotilla-baja-recalcular">
-                                        Descontar esta unidad de la prima global y recalcular recibos pendientes
-                                    </label>
-                                </div>`,
-                            icon: 'warning',
-                            showCancelButton: true,
-                            confirmButtonText: 'Dar de baja',
-                            cancelButtonText: 'Cancelar',
-                            confirmButtonColor: '#dc3545',
-                            preConfirm: () => ({
-                                descontarPrimaGlobal: document.getElementById('flotilla-baja-recalcular')?.checked === true
-                            }),
-                            didOpen: popup => limpiarFeedbackVacio(popup)
-                        });
-                        if (!isConfirmed) {
-                            await abrirModalFlotilla(polizaId);
-                            return;
-                        }
                         try {
-                            const baja = await fetchAPI(
-                                `/api/polizas/${encodeURIComponent(polizaId)}/unidades/${encodeURIComponent(unidadId)}/baja`,
-                                {
-                                    method: 'PATCH',
-                                    body: JSON.stringify({
-                                        descontarPrimaGlobal: opcionesBaja?.descontarPrimaGlobal === true
-                                    })
-                                }
+                            const rutaBaja = `/api/polizas/${encodeURIComponent(polizaId)}/unidades/${encodeURIComponent(unidadId)}/baja`;
+                            const vistaPrevia = await fetchAPI(rutaBaja, {
+                                method: 'PATCH',
+                                body: JSON.stringify({ previewOnly: true })
+                            });
+                            if (!vistaPrevia?.success || !vistaPrevia.preview) {
+                                throw new Error(vistaPrevia?.error || 'No se pudo calcular la vista previa de la baja.');
+                            }
+                            const unidadBaja = unidades.find(item => String(item._id) === String(unidadId));
+                            const confirma = await confirmarVistaPreviaMovimiento(
+                                `Baja · inciso ${unidadBaja?.inciso || ''}`,
+                                vistaPrevia.preview,
+                                poliza.moneda || 'MXN'
                             );
+                            if (!confirma) {
+                                await abrirModalFlotilla(polizaId);
+                                return;
+                            }
+                            const baja = await fetchAPI(rutaBaja, {
+                                method: 'PATCH',
+                                body: JSON.stringify({ confirmarMovimiento: true })
+                            });
                             if (!baja?.success) throw new Error(baja?.error || 'No se pudo dar de baja la unidad.');
+                            await cargarPolizaFrescaEndosos(polizaId);
                             await Swal.fire('Unidad dada de baja', baja.message || 'La unidad quedó dada de baja.', 'success');
                             await abrirModalFlotilla(polizaId);
                         } catch (error) {
@@ -16941,69 +17048,173 @@ Fecha de firma: {{FECHA}}`;
         }
     }
 
-    async function abrirModalAgregarUnidadFlotilla(polizaId) {
+    async function abrirModalAgregarUnidadFlotilla(polizaId, poliza = {}) {
+        const moneda = poliza.moneda || 'MXN';
+        const derechoUnitarioInicial = obtenerDerechoUnitarioFlotilla(poliza);
+        const primaNetaPoliza = Number(poliza.primaNeta) || 0;
+        const recargoPoliza = Number(poliza.recargoPagoFraccionado) || 0;
+        const tasaRecargo = primaNetaPoliza > 0
+            ? Math.max(0, recargoPoliza / primaNetaPoliza)
+            : 0;
+        const hoy = new Date();
+        const fechaEfectoInicial = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
+        const fechaParaInput = fecha => {
+            if (typeof fecha === 'string') {
+                const coincidencia = /^(\d{4}-\d{2}-\d{2})/.exec(fecha);
+                if (coincidencia) return coincidencia[1];
+            }
+            return fecha ? formatDateForInput(fecha) : '';
+        };
+        const fechaInicioPoliza = fechaParaInput(poliza.fechas?.inicio);
+        const fechaVencimientoPoliza = fechaParaInput(poliza.fechas?.vencimiento);
+        const diaEnUTC = valor => {
+            const coincidencia = /^(\d{4})-(\d{2})-(\d{2})$/.exec(valor || '');
+            if (!coincidencia) return null;
+            const [anio, mes, dia] = coincidencia.slice(1).map(Number);
+            const fechaUTC = Date.UTC(anio, mes - 1, dia);
+            const fecha = new Date(fechaUTC);
+            return fecha.getUTCFullYear() === anio
+                && fecha.getUTCMonth() === mes - 1
+                && fecha.getUTCDate() === dia
+                ? fechaUTC
+                : null;
+        };
+        const obtenerFactorProrrateo = fechaEfecto => {
+            const inicio = diaEnUTC(fechaInicioPoliza);
+            const vencimiento = diaEnUTC(fechaVencimientoPoliza);
+            const efecto = diaEnUTC(fechaEfecto);
+            if (inicio === null || vencimiento === null || efecto === null || vencimiento <= inicio) return null;
+            return Math.max(0, Math.min(1, (vencimiento - efecto) / (vencimiento - inicio)));
+        };
         const { value: unidad } = await Swal.fire({
             title: 'Agregar Unidad a la Flotilla',
             width: 'min(95vw, 700px)',
             html: `
-                <div class="text-start">
-                    <label class="form-label" for="flotilla-inciso">Inciso *</label>
-                    <input id="flotilla-inciso" class="swal2-input" maxlength="50" placeholder="Ej. 2">
-                    <label class="form-label" for="flotilla-vehiculo">Vehículo *</label>
-                    <input id="flotilla-vehiculo" class="swal2-input" maxlength="200" placeholder="Marca, modelo y año">
-                    <label class="form-label" for="flotilla-serie">Serie</label>
-                    <input id="flotilla-serie" class="swal2-input" maxlength="100">
-                    <label class="form-label" for="flotilla-motor">Motor</label>
-                    <input id="flotilla-motor" class="swal2-input" maxlength="100">
-                    <label class="form-label" for="flotilla-placas">Placas</label>
-                    <input id="flotilla-placas" class="swal2-input" maxlength="30">
-                    <label class="form-label" for="flotilla-prima-neta">Prima Neta</label>
-                    <input id="flotilla-prima-neta" type="number" min="0" step="0.01" class="swal2-input" value="0">
-                    <label class="form-label" for="flotilla-prima-total">Prima Total</label>
-                    <input id="flotilla-prima-total" type="number" min="0" step="0.01" class="swal2-input" value="0">
-                    <div class="form-check text-start mt-3 p-3 border rounded">
-                        <input id="flotilla-actualizar-prima-global" type="checkbox" class="form-check-input">
-                        <label class="form-check-label fw-bold" for="flotilla-actualizar-prima-global">
-                            Actualizar prima global de la póliza
-                            <span class="d-block fw-normal">Si no se marca, la carga será silenciosa y conservará la prima base y sus recibos.</span>
-                        </label>
+                <div class="flotilla-add-unit-grid text-start">
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-inciso">Inciso *</label>
+                        <input id="flotilla-inciso" class="swal2-input" maxlength="50" placeholder="Ej. 2">
                     </div>
-                    <div class="form-check text-start mt-3 p-3 border border-warning rounded bg-warning bg-opacity-10">
-                        <input id="flotilla-generar-endoso" type="checkbox" class="form-check-input" checked>
-                        <label class="form-check-label fw-bold text-warning" for="flotilla-generar-endoso">
-                            Generar recibo de endoso de cobro
-                            <span class="d-block fw-normal">No lo combines con la actualización global para evitar cobrar dos veces.</span>
-                        </label>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-vehiculo">Vehículo *</label>
+                        <input id="flotilla-vehiculo" class="swal2-input" maxlength="200" placeholder="Marca, modelo y año">
                     </div>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-serie">Serie</label>
+                        <input id="flotilla-serie" class="swal2-input" maxlength="100">
+                    </div>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-motor">Motor</label>
+                        <input id="flotilla-motor" class="swal2-input" maxlength="100">
+                    </div>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-placas">Placas</label>
+                        <input id="flotilla-placas" class="swal2-input" maxlength="30">
+                    </div>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-prima-neta">Prima Neta</label>
+                        <input id="flotilla-prima-neta" type="number" min="0" step="0.01" class="swal2-input" value="0">
+                    </div>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-gastos-expedicion">Derecho de Póliza</label>
+                        <input id="flotilla-gastos-expedicion" type="number" min="0" step="0.01" class="swal2-input" value="${derechoUnitarioInicial.toFixed(2)}">
+                    </div>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-prima-total">Prima Total</label>
+                        <input id="flotilla-prima-total" type="number" min="0" step="0.01" class="swal2-input" value="0">
+                    </div>
+                </div>
+                <div class="flotilla-add-unit-options text-start">
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-fecha-efecto">Fecha de Efecto</label>
+                        <input id="flotilla-fecha-efecto" type="date" class="swal2-input" value="${fechaEfectoInicial}">
+                    </div>
+                    <label class="form-check flotilla-prorrateo-check" for="flotilla-prorratear-prima">
+                        <input id="flotilla-prorratear-prima" type="checkbox" class="form-check-input">
+                        <span class="form-check-label">Prorratear prima anual por días restantes</span>
+                    </label>
+                    <div id="flotilla-prorrateo-preview" class="flotilla-prorrateo-preview" hidden></div>
                 </div>`,
             focusConfirm: false,
             showCancelButton: true,
             confirmButtonText: 'Guardar Unidad',
             cancelButtonText: 'Cancelar',
-            didOpen: popup => limpiarFeedbackVacio(popup),
+            didOpen: popup => {
+                limpiarFeedbackVacio(popup);
+                const primaNetaInput = popup.querySelector('#flotilla-prima-neta');
+                const derechoInput = popup.querySelector('#flotilla-gastos-expedicion');
+                const primaTotalInput = popup.querySelector('#flotilla-prima-total');
+                const fechaEfectoInput = popup.querySelector('#flotilla-fecha-efecto');
+                const prorratearInput = popup.querySelector('#flotilla-prorratear-prima');
+                const prorrateoPreview = popup.querySelector('#flotilla-prorrateo-preview');
+                const actualizarPrimaTotal = () => {
+                    const roundMoney = monto => Math.round((monto + Number.EPSILON) * 100) / 100;
+                    const primaNeta = roundMoney(Math.max(0, Number(primaNetaInput?.value) || 0));
+                    const derecho = roundMoney(Math.max(0, Number(derechoInput?.value) || 0));
+                    const recargo = roundMoney(primaNeta * tasaRecargo);
+                    const subtotal = primaNeta + recargo + derecho;
+                    const iva = roundMoney(subtotal * 0.16);
+                    const primaTotal = roundMoney(subtotal + iva);
+                    if (primaTotalInput) primaTotalInput.value = primaTotal.toFixed(2);
+                };
+                const actualizarVistaProrrateo = () => {
+                    if (!prorrateoPreview || !prorratearInput?.checked) {
+                        if (prorrateoPreview) prorrateoPreview.hidden = true;
+                        return;
+                    }
+                    const factor = obtenerFactorProrrateo(fechaEfectoInput?.value);
+                    prorrateoPreview.hidden = false;
+                    if (factor === null) {
+                        prorrateoPreview.textContent = 'No se puede calcular el prorrateo: la póliza requiere fechas de inicio y vencimiento válidas.';
+                        return;
+                    }
+                    const roundMoney = monto => Math.round((monto + Number.EPSILON) * 100) / 100;
+                    const primaNetaAnual = roundMoney(Number(primaNetaInput?.value) || 0);
+                    const primaNeta = roundMoney(primaNetaAnual * factor);
+                    const recargo = roundMoney(primaNeta * tasaRecargo);
+                    const derechoAnual = Number(derechoInput?.value) || 0;
+                    const derecho = poliza.emisionEnPrimerPago === false
+                        ? roundMoney(derechoAnual * factor)
+                        : roundMoney(derechoAnual);
+                    const subtotal = primaNeta + recargo + derecho;
+                    const iva = roundMoney(subtotal * 0.16);
+                    const primaTotal = roundMoney(subtotal + iva);
+                    prorrateoPreview.textContent = `Factor por días: ${(factor * 100).toFixed(2)}% · Neta: $${primaNeta.toFixed(2)} · Recargo: $${recargo.toFixed(2)} · Derecho: $${derecho.toFixed(2)} · IVA: $${iva.toFixed(2)} · Total prorrateado: $${primaTotal.toFixed(2)} ${moneda}`;
+                };
+                primaNetaInput?.addEventListener('input', actualizarPrimaTotal);
+                derechoInput?.addEventListener('input', actualizarPrimaTotal);
+                primaNetaInput?.addEventListener('input', actualizarVistaProrrateo);
+                derechoInput?.addEventListener('input', actualizarVistaProrrateo);
+                fechaEfectoInput?.addEventListener('input', actualizarVistaProrrateo);
+                fechaEfectoInput?.addEventListener('change', actualizarVistaProrrateo);
+                prorratearInput?.addEventListener('change', actualizarVistaProrrateo);
+                actualizarPrimaTotal();
+            },
             preConfirm: () => {
                 const inciso = document.getElementById('flotilla-inciso')?.value.trim() || '';
                 const vehiculo = document.getElementById('flotilla-vehiculo')?.value.trim() || '';
                 const primaNeta = Number(document.getElementById('flotilla-prima-neta')?.value);
+                const gastosExpedicion = Number(document.getElementById('flotilla-gastos-expedicion')?.value);
                 const primaTotal = Number(document.getElementById('flotilla-prima-total')?.value);
-                const generarEndosoCobro = document.getElementById('flotilla-generar-endoso')?.checked === true;
-                const actualizarPrimaGlobal = document.getElementById('flotilla-actualizar-prima-global')?.checked === true;
+                const fechaEfecto = document.getElementById('flotilla-fecha-efecto')?.value || '';
+                const prorratearPrima = Boolean(document.getElementById('flotilla-prorratear-prima')?.checked);
                 if (!inciso || !vehiculo) {
                     Swal.showValidationMessage('El inciso y el vehículo son obligatorios.');
                     return false;
                 }
+                if (!fechaEfecto) {
+                    Swal.showValidationMessage('La fecha de efecto es obligatoria.');
+                    return false;
+                }
+                if (prorratearPrima && obtenerFactorProrrateo(fechaEfecto) === null) {
+                    Swal.showValidationMessage('Se requieren fechas de inicio y vencimiento válidas para prorratear por días.');
+                    return false;
+                }
                 if (!Number.isFinite(primaNeta) || primaNeta < 0
+                    || !Number.isFinite(gastosExpedicion) || gastosExpedicion < 0
                     || !Number.isFinite(primaTotal) || primaTotal < 0
                     || primaNeta > primaTotal) {
-                    Swal.showValidationMessage('Captura primas válidas; la prima neta no puede exceder la prima total.');
-                    return false;
-                }
-                if (generarEndosoCobro && primaTotal <= 0) {
-                    Swal.showValidationMessage('La prima total debe ser mayor que cero para generar un cobro.');
-                    return false;
-                }
-                if (generarEndosoCobro && actualizarPrimaGlobal) {
-                    Swal.showValidationMessage('Elige actualizar la prima global o generar un endoso, no ambos, para evitar duplicar el cobro.');
+                    Swal.showValidationMessage('Captura primas y derecho válidos; la prima neta no puede exceder la prima total.');
                     return false;
                 }
                 return {
@@ -17013,21 +17224,39 @@ Fecha de firma: {{FECHA}}`;
                     motor: document.getElementById('flotilla-motor')?.value.trim() || '',
                     placas: document.getElementById('flotilla-placas')?.value.trim() || '',
                     primaNeta,
+                    gastosExpedicion,
                     primaTotal,
-                    generarEndosoCobro,
-                    actualizarPrimaGlobal
+                    fechaEfecto,
+                    prorratearPrima,
+                    generarEndosoCobro: false,
+                    actualizarPrimaGlobal: true
                 };
             }
         });
         if (!unidad) return;
 
         try {
-            const respuesta = await fetchAPI(`/api/polizas/${encodeURIComponent(polizaId)}/unidades`, {
+            const ruta = `/api/polizas/${encodeURIComponent(polizaId)}/unidades`;
+            const vistaPrevia = await fetchAPI(ruta, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(unidad)
+                body: JSON.stringify({ ...unidad, previewOnly: true })
+            });
+            if (!vistaPrevia?.success || !vistaPrevia.preview) {
+                throw new Error(vistaPrevia?.error || 'No se pudo calcular la vista previa del alta.');
+            }
+            if (!await confirmarVistaPreviaMovimiento(
+                `Alta · inciso ${unidad.inciso}`,
+                vistaPrevia.preview,
+                moneda
+            )) return;
+            const respuesta = await fetchAPI(ruta, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ...unidad, confirmarMovimiento: true })
             });
             if (!respuesta?.success) throw new Error(respuesta?.error || 'No se pudo guardar la unidad.');
+            await cargarPolizaFrescaEndosos(polizaId);
             await Swal.fire(
                 'Unidad agregada',
                 respuesta.message || 'La unidad se agregó correctamente.',
@@ -17040,25 +17269,51 @@ Fecha de firma: {{FECHA}}`;
         }
     }
 
-    async function abrirModalEditarUnidadFlotilla(polizaId, unidad) {
+    async function abrirModalEditarUnidadFlotilla(polizaId, unidad, poliza = {}) {
+        const primaNetaPoliza = Number(poliza.primaNeta) || 0;
+        const recargoPoliza = Number(poliza.recargoPagoFraccionado) || 0;
+        const tasaRecargo = primaNetaPoliza > 0
+            ? Math.max(0, recargoPoliza / primaNetaPoliza)
+            : 0;
+        const derechoUnitario = obtenerDerechoUnitarioFlotilla(poliza, unidad);
         const { value: cambios } = await Swal.fire({
             title: `Editar inciso ${escapeHTML(unidad.inciso || '')}`,
             width: 'min(95vw, 700px)',
             html: `<div class="text-start">
-                <label class="form-label" for="flotilla-edit-inciso">Inciso *</label>
-                <input id="flotilla-edit-inciso" class="swal2-input" maxlength="50" value="${escapeHTML(unidad.inciso || '')}">
-                <label class="form-label" for="flotilla-edit-vehiculo">Vehículo *</label>
-                <input id="flotilla-edit-vehiculo" class="swal2-input" maxlength="200" value="${escapeHTML(unidad.vehiculo || '')}">
-                <label class="form-label" for="flotilla-edit-serie">Serie</label>
-                <input id="flotilla-edit-serie" class="swal2-input" maxlength="100" value="${escapeHTML(unidad.serie || '')}">
-                <label class="form-label" for="flotilla-edit-motor">Motor</label>
-                <input id="flotilla-edit-motor" class="swal2-input" maxlength="100" value="${escapeHTML(unidad.motor || '')}">
-                <label class="form-label" for="flotilla-edit-placas">Placas</label>
-                <input id="flotilla-edit-placas" class="swal2-input" maxlength="30" value="${escapeHTML(unidad.placas || '')}">
-                <label class="form-label" for="flotilla-edit-prima-neta">Prima neta</label>
-                <input id="flotilla-edit-prima-neta" type="number" min="0" step="0.01" class="swal2-input" value="${Number(unidad.primaNeta) || 0}">
-                <label class="form-label" for="flotilla-edit-prima-total">Prima total</label>
-                <input id="flotilla-edit-prima-total" type="number" min="0" step="0.01" class="swal2-input" value="${Number(unidad.primaTotal) || 0}">
+                <div class="flotilla-add-unit-grid">
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-edit-inciso">Inciso *</label>
+                        <input id="flotilla-edit-inciso" class="swal2-input" maxlength="50" value="${escapeHTML(unidad.inciso || '')}">
+                    </div>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-edit-vehiculo">Vehículo *</label>
+                        <input id="flotilla-edit-vehiculo" class="swal2-input" maxlength="200" value="${escapeHTML(unidad.vehiculo || '')}">
+                    </div>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-edit-serie">Serie</label>
+                        <input id="flotilla-edit-serie" class="swal2-input" maxlength="100" value="${escapeHTML(unidad.serie || '')}">
+                    </div>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-edit-motor">Motor</label>
+                        <input id="flotilla-edit-motor" class="swal2-input" maxlength="100" value="${escapeHTML(unidad.motor || '')}">
+                    </div>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-edit-placas">Placas</label>
+                        <input id="flotilla-edit-placas" class="swal2-input" maxlength="30" value="${escapeHTML(unidad.placas || '')}">
+                    </div>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-edit-prima-neta">Prima Neta</label>
+                        <input id="flotilla-edit-prima-neta" type="number" min="0" step="0.01" class="swal2-input" value="${Number(unidad.primaNeta) || 0}">
+                    </div>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-edit-gastos-expedicion">Derecho de Póliza</label>
+                        <input id="flotilla-edit-gastos-expedicion" type="number" min="0" step="0.01" class="swal2-input" value="${derechoUnitario.toFixed(2)}">
+                    </div>
+                    <div class="flotilla-add-unit-field">
+                        <label class="form-label" for="flotilla-edit-prima-total">Prima Total</label>
+                        <input id="flotilla-edit-prima-total" type="number" min="0" step="0.01" class="swal2-input" value="${Number(unidad.primaTotal) || 0}">
+                    </div>
+                </div>
                 <div class="form-check text-start mt-3">
                     <input id="flotilla-edit-actualizar-prima-global" type="checkbox" class="form-check-input">
                     <label class="form-check-label" for="flotilla-edit-actualizar-prima-global">
@@ -17070,9 +17325,23 @@ Fecha de firma: {{FECHA}}`;
             showCancelButton: true,
             confirmButtonText: 'Guardar cambios',
             cancelButtonText: 'Cancelar',
-            didOpen: popup => limpiarFeedbackVacio(popup),
+            didOpen: popup => {
+                limpiarFeedbackVacio(popup);
+                const primaNetaInput = popup.querySelector('#flotilla-edit-prima-neta');
+                const derechoInput = popup.querySelector('#flotilla-edit-gastos-expedicion');
+                const primaTotalInput = popup.querySelector('#flotilla-edit-prima-total');
+                const actualizarPrimaTotal = () => {
+                    const primaNeta = Math.max(0, Number(primaNetaInput?.value) || 0);
+                    const derecho = Math.max(0, Number(derechoInput?.value) || 0);
+                    const primaTotal = (primaNeta * (1 + tasaRecargo) + derecho) * 1.16;
+                    if (primaTotalInput) primaTotalInput.value = (Math.round(primaTotal * 100) / 100).toFixed(2);
+                };
+                primaNetaInput?.addEventListener('input', actualizarPrimaTotal);
+                derechoInput?.addEventListener('input', actualizarPrimaTotal);
+            },
             preConfirm: () => {
                 const primaNeta = Number(document.getElementById('flotilla-edit-prima-neta')?.value);
+                const gastosExpedicion = Number(document.getElementById('flotilla-edit-gastos-expedicion')?.value);
                 const primaTotal = Number(document.getElementById('flotilla-edit-prima-total')?.value);
                 const resultado = {
                     inciso: document.getElementById('flotilla-edit-inciso')?.value.trim() || '',
@@ -17081,6 +17350,7 @@ Fecha de firma: {{FECHA}}`;
                     motor: document.getElementById('flotilla-edit-motor')?.value.trim() || '',
                     placas: document.getElementById('flotilla-edit-placas')?.value.trim() || '',
                     primaNeta,
+                    gastosExpedicion,
                     primaTotal,
                     actualizarPrimaGlobal: document.getElementById('flotilla-edit-actualizar-prima-global')?.checked === true
                 };
@@ -17089,9 +17359,10 @@ Fecha de firma: {{FECHA}}`;
                     return false;
                 }
                 if (!Number.isFinite(primaNeta) || primaNeta < 0
+                    || !Number.isFinite(gastosExpedicion) || gastosExpedicion < 0
                     || !Number.isFinite(primaTotal) || primaTotal < 0
                     || primaNeta > primaTotal) {
-                    Swal.showValidationMessage('Captura primas válidas; la prima neta no puede exceder la prima total.');
+                    Swal.showValidationMessage('Captura primas y derecho válidos; la prima neta no puede exceder la prima total.');
                     return false;
                 }
                 return resultado;
@@ -17306,10 +17577,14 @@ Fecha de firma: {{FECHA}}`;
                     const vencimiento = endoso.fechaVencimientoRecibo
                         ? new Date(endoso.fechaVencimientoRecibo).toLocaleDateString('es-MX')
                         : 'N/A';
+                    const movimiento = endoso.movimientoUnidad;
+                    const concepto = movimiento
+                        ? `${movimiento.tipo} · Inciso ${movimiento.inciso} · ${movimiento.vehiculo || ''}`
+                        : endoso.periodoCobertura || endoso.numeroRecibo || 'Endoso';
                     return `<tr>
-                        <td>${escapeHTML(endoso.periodoCobertura || endoso.numeroRecibo || 'Endoso')}</td>
-                        <td>${formatCurrency(endoso.montoRecibo, poliza.moneda || 'MXN')}</td>
-                        <td>${formatCurrency(endoso.montoPagoNeto ?? 0, poliza.moneda || 'MXN')}</td>
+                        <td>${escapeHTML(concepto)}</td>
+                        <td>${formatCurrency(movimiento?.montoAjuste ?? endoso.montoRecibo, poliza.moneda || 'MXN')}</td>
+                        <td>${formatCurrency(movimiento?.primaNetaUnidad ?? endoso.montoPagoNeto ?? 0, poliza.moneda || 'MXN')}</td>
                         <td>${escapeHTML(vencimiento)}</td>
                         <td><span class="badge bg-${estadoClass}">${escapeHTML(endoso.estadoRecibo || 'N/A')}</span></td>
                         <td class="text-nowrap">
