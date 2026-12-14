@@ -2,7 +2,9 @@ const imaps = require('imap-simple');
 const Imap = require('imap');
 const { simpleParser } = require('mailparser');
 const sanitizeHtml = require('sanitize-html');
+const mongoose = require('mongoose');
 const Empresa = require('../models/Empresa');
+const Usuario = require('../models/Usuario');
 const CorreoProgramado = require('../models/CorreoProgramado');
 const ReglaCorreo = require('../models/ReglaCorreo');
 const ListaNegraCorreo = require('../models/ListaNegraCorreo');
@@ -14,6 +16,78 @@ const MAX_EMAIL_SOURCE_BYTES = 15 * 1024 * 1024;
 const IMAP_CONNECT_TIMEOUT_MS = 30000;
 const IMAP_READ_TIMEOUT_MS = 60000;
 const IMAP_CONNECT_MAX_ATTEMPTS = 3;
+const imapConnectionQueues = new Map();
+const mailboxCache = new WeakMap();
+const IMAP_CONFIG_PROJECTION = {
+    imap: 1,
+    imapConfig: 1,
+    imapSettings: 1,
+    imapHost: 1,
+    imapPort: 1,
+    imapUser: 1,
+    imapUsername: 1,
+    imapPass: 1,
+    imapPassword: 1,
+    imapTls: 1,
+    imapSecure: 1,
+    'email.imap': 1,
+    'email.imapHost': 1,
+    'email.imapPort': 1,
+    'email.imapUser': 1,
+    'email.imapUsername': 1,
+    'email.imapPass': 1,
+    'email.imapPassword': 1,
+    'email.imapTls': 1,
+    'email.imapSecure': 1,
+    'emailConfig.imap': 1,
+    'emailConfig.imapHost': 1,
+    'emailConfig.imapPort': 1,
+    'emailConfig.imapUser': 1,
+    'emailConfig.imapUsername': 1,
+    'emailConfig.imapPass': 1,
+    'emailConfig.imapPassword': 1,
+    'emailConfig.imapTls': 1,
+    'emailConfig.imapSecure': 1,
+    'mail.imap': 1,
+    'mail.imapHost': 1,
+    'mail.imapPort': 1,
+    'mail.imapUser': 1,
+    'mail.imapUsername': 1,
+    'mail.imapPass': 1,
+    'mail.imapPassword': 1,
+    'mail.imapTls': 1,
+    'mail.imapSecure': 1,
+    'notificaciones.imap': 1,
+    'notificaciones.imapHost': 1,
+    'notificaciones.imapPort': 1,
+    'notificaciones.imapUser': 1,
+    'notificaciones.imapUsername': 1,
+    'notificaciones.imapPass': 1,
+    'notificaciones.imapPassword': 1,
+    'notificaciones.imapTls': 1,
+    'notificaciones.imapSecure': 1,
+    'notificaciones.email.imap': 1,
+    'notificaciones.email.imapConfig': 1,
+    'notificaciones.email.imapHost': 1,
+    'notificaciones.email.imapPort': 1,
+    'notificaciones.email.imapUser': 1,
+    'notificaciones.email.imapUsername': 1,
+    'notificaciones.email.imapPass': 1,
+    'notificaciones.email.imapPassword': 1,
+    'notificaciones.email.imapTls': 1,
+    'notificaciones.email.imapSecure': 1,
+    'notificacionesEmail.imap': 1,
+    'notificacionesEmail.imapConfig': 1,
+    'notificacionesEmail.imapSettings': 1,
+    'notificacionesEmail.imapHost': 1,
+    'notificacionesEmail.imapPort': 1,
+    'notificacionesEmail.imapUser': 1,
+    'notificacionesEmail.imapUsername': 1,
+    'notificacionesEmail.imapPass': 1,
+    'notificacionesEmail.imapPassword': 1,
+    'notificacionesEmail.imapTls': 1,
+    'notificacionesEmail.imapSecure': 1
+};
 const EMAIL_HTML_OPTIONS = {
     allowedTags: [
         'a', 'b', 'blockquote', 'br', 'caption', 'center', 'div', 'em', 'font',
@@ -38,17 +112,111 @@ const EMAIL_HTML_OPTIONS = {
     allowProtocolRelative: false
 };
 
-function getImapConfig() {
-    const { IMAP_HOST, IMAP_USER, IMAP_PASS } = process.env;
-    const port = Number(process.env.IMAP_PORT || 993);
-    const tlsSetting = process.env.IMAP_TLS?.trim().toLowerCase();
+function getImapSettings(source = {}) {
+    if (!source || typeof source !== 'object') source = {};
+    const candidates = [
+        source.imap,
+        source.imapConfig,
+        source.imapSettings,
+        source.email?.imap,
+        source.emailConfig?.imap,
+        source.mail?.imap,
+        source.notificaciones?.imap,
+        source.notificaciones?.email?.imap,
+        source.notificaciones?.email?.imapConfig,
+        source.notificacionesEmail?.imap
+    ].filter(value => value && typeof value === 'object');
+    const settings = {};
+    const aliases = {
+        host: ['host', 'hostname', 'server', 'imapHost', 'IMAP_HOST'],
+        port: ['port', 'imapPort', 'IMAP_PORT'],
+        user: ['user', 'username', 'login', 'imapUser', 'imapUsername', 'IMAP_USER'],
+        password: ['password', 'pass', 'secret', 'imapPass', 'imapPassword', 'IMAP_PASS'],
+        tls: ['tls', 'secure', 'useTls', 'imapTls', 'imapSecure', 'IMAP_TLS']
+    };
 
-    if (!IMAP_HOST || !IMAP_USER || !IMAP_PASS) {
+    for (const candidate of candidates) {
+        for (const [setting, names] of Object.entries(aliases)) {
+            if (settings[setting] !== undefined) continue;
+            const value = names.map(name => candidate[name]).find(item =>
+                item !== undefined && item !== null && String(item).trim() !== ''
+            );
+            if (value !== undefined) settings[setting] = value;
+        }
+    }
+
+    const directAliases = {
+        host: ['imapHost', 'IMAP_HOST'],
+        port: ['imapPort', 'IMAP_PORT'],
+        user: ['imapUser', 'imapUsername', 'IMAP_USER'],
+        password: ['imapPass', 'imapPassword', 'IMAP_PASS'],
+        tls: ['imapTls', 'imapSecure', 'IMAP_TLS']
+    };
+    const directSources = [
+        source,
+        source.email,
+        source.emailConfig,
+        source.mail,
+        source.notificaciones,
+        source.notificaciones?.email,
+        source.notificacionesEmail
+    ].filter(value => value && typeof value === 'object');
+    for (const directSource of directSources) {
+        for (const [setting, names] of Object.entries(directAliases)) {
+            if (settings[setting] !== undefined) continue;
+            const value = names.map(name => directSource[name]).find(item =>
+                item !== undefined && item !== null && String(item).trim() !== ''
+            );
+            if (value !== undefined) settings[setting] = value;
+        }
+    }
+    return settings;
+}
+
+async function findStoredImapSettings(model, id) {
+    if (!id || !mongoose.Types.ObjectId.isValid(id)) return null;
+    return model.collection.findOne(
+        { _id: new mongoose.Types.ObjectId(id) },
+        { projection: IMAP_CONFIG_PROJECTION }
+    );
+}
+
+async function getImapConfig(req = {}, companyOverride = null) {
+    const userId = req.user?.id || req.user?._id;
+    const companyId = companyOverride?._id
+        || req.tenantFilter?.empresaId
+        || req.user?.empresaId;
+    const [userSettings, companySettings] = await Promise.all([
+        findStoredImapSettings(Usuario, userId),
+        findStoredImapSettings(Empresa, companyId)
+    ]);
+    const settings = [
+        getImapSettings(userSettings),
+        getImapSettings(companyOverride),
+        getImapSettings(companySettings),
+        {
+            host: process.env.IMAP_HOST,
+            port: process.env.IMAP_PORT,
+            user: process.env.IMAP_USER,
+            password: process.env.IMAP_PASS,
+            tls: process.env.IMAP_TLS
+        }
+    ];
+    const value = name => settings.map(source => source[name])
+        .find(item => item !== undefined && item !== null && String(item).trim() !== '');
+    const host = String(value('host') || '').trim();
+    const user = String(value('user') || '').trim();
+    const password = String(value('password') || '');
+    const port = Number(value('port') || 993);
+    const tlsValue = value('tls');
+
+    if (!host || !user || !password) {
         throw new Error('Configura IMAP_HOST, IMAP_USER e IMAP_PASS para consultar la bandeja.');
     }
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
         throw new Error('IMAP_PORT debe ser un puerto válido.');
     }
+    const tlsSetting = tlsValue === undefined ? '' : String(tlsValue).trim().toLowerCase();
     if (tlsSetting && !['true', 'false'].includes(tlsSetting)) {
         throw new Error('IMAP_TLS debe ser true o false.');
     }
@@ -57,16 +225,16 @@ function getImapConfig() {
 
     return {
         imap: {
-            user: IMAP_USER,
-            password: IMAP_PASS,
-            host: IMAP_HOST,
+            user,
+            password,
+            host,
             port,
             tls,
             autotls: !tls && port === 143 ? 'always' : 'never',
             connTimeout: IMAP_CONNECT_TIMEOUT_MS,
             authTimeout: IMAP_CONNECT_TIMEOUT_MS,
             socketTimeout: IMAP_READ_TIMEOUT_MS,
-            ...(tls ? { tlsOptions: { servername: IMAP_HOST } } : {})
+            ...(tls ? { tlsOptions: { servername: host } } : {})
         }
     };
 }
@@ -88,22 +256,49 @@ function isRetryableImapConnectionError(error) {
 }
 
 async function connectToImapWithRetry(config, folder) {
-    for (let attempt = 1; attempt <= IMAP_CONNECT_MAX_ATTEMPTS; attempt += 1) {
-        try {
-            return await imaps.connect(config);
-        } catch (error) {
-            console.warn('[BandejaEntrada] Falló el intento de conexión IMAP:', JSON.stringify({
-                folder,
-                attempt,
-                ...getImapErrorDetails(error)
-            }));
-            if (attempt === IMAP_CONNECT_MAX_ATTEMPTS || !isRetryableImapConnectionError(error)) {
-                throw error;
-            }
-            await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+    const queueKey = `${config.imap.host.toLowerCase()}:${config.imap.user.toLowerCase()}`;
+    const previous = imapConnectionQueues.get(queueKey) || Promise.resolve();
+    let releaseTurn;
+    const turn = new Promise(resolve => {
+        releaseTurn = resolve;
+    });
+    const queued = previous.then(() => turn);
+    imapConnectionQueues.set(queueKey, queued);
+    await previous;
+
+    let released = false;
+    const release = () => {
+        if (released) return;
+        released = true;
+        releaseTurn();
+        if (imapConnectionQueues.get(queueKey) === queued) {
+            imapConnectionQueues.delete(queueKey);
         }
+    };
+
+    try {
+        for (let attempt = 1; attempt <= IMAP_CONNECT_MAX_ATTEMPTS; attempt += 1) {
+            try {
+                const connection = await imaps.connect(config);
+                connection.once('close', release);
+                return connection;
+            } catch (error) {
+                console.warn('[BandejaEntrada] Falló el intento de conexión IMAP:', JSON.stringify({
+                    folder,
+                    attempt,
+                    ...getImapErrorDetails(error)
+                }));
+                if (attempt === IMAP_CONNECT_MAX_ATTEMPTS || !isRetryableImapConnectionError(error)) {
+                    throw error;
+                }
+                await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+            }
+        }
+        throw new Error('No fue posible establecer la conexión IMAP.');
+    } catch (error) {
+        release();
+        throw error;
     }
-    throw new Error('No fue posible establecer la conexión IMAP.');
 }
 
 function buscarUids(connection, query) {
@@ -204,8 +399,22 @@ function flattenBoxes(boxes, parent = '', result = []) {
     return result;
 }
 
+async function getMailboxes(connection) {
+    let boxes = mailboxCache.get(connection);
+    if (!boxes) {
+        boxes = connection.getBoxes().then(flattenBoxes);
+        mailboxCache.set(connection, boxes);
+    }
+    try {
+        return await boxes;
+    } catch (error) {
+        mailboxCache.delete(connection);
+        throw error;
+    }
+}
+
 async function resolveMailbox(connection, requestedFolder) {
-    const available = flattenBoxes(await connection.getBoxes());
+    const available = await getMailboxes(connection);
     if (!requestedFolder || requestedFolder.toLowerCase() === 'inbox') {
         return available.find(box => box.name.toLowerCase() === 'inbox')?.name || 'INBOX';
     }
@@ -216,20 +425,18 @@ async function resolveMailbox(connection, requestedFolder) {
     }));
     const exact = normalized.find(box => box.key === requestedKey);
     if (exact) return exact.name;
-    if (requestedKey.includes('sent') || requestedKey.includes('enviados')) {
-        const sent = normalized.find(box => box.key === 'sent')
-            || normalized.find(box => box.key === 'enviados')
-            || normalized.find(box => box.key.includes('sent'))
-            || normalized.find(box => box.key.includes('enviados'));
-        if (sent) return sent.name;
-    }
+    const requestedRole = getMailboxRole(requestedFolder);
+    const roleMatch = requestedRole === 'folder'
+        ? null
+        : available.find(box => getMailboxRole(box.name, box.attributes) === requestedRole);
+    if (roleMatch) return roleMatch.name;
     throw new Error('La carpeta solicitada no existe en el servidor IMAP.');
 }
 
 function getMailboxRole(name, attributes = []) {
     const flags = attributes.map(attribute => String(attribute).toLowerCase());
     const key = String(name).toLowerCase();
-    const leaf = key.split(/[./]/).pop();
+    const leaf = key.split(/[./\\]/).pop();
     if (flags.includes('\\junk') || /^(spam|junk|correo no deseado)$/.test(leaf)) return 'spam';
     if (flags.includes('\\trash') || flags.includes('\\deleted')
         || /^(trash|papelera|deleted|eliminados)$/.test(leaf)) return 'trash';
@@ -253,17 +460,27 @@ function contarCorreosNoLeidos(connection, mailbox) {
 async function getFolders(req, res) {
     let connection;
     try {
-        connection = await imaps.connect(getImapConfig());
+        connection = await connectToImapWithRetry(await getImapConfig(req), 'folders');
         connection.on('error', error => console.error('[BandejaEntrada] Error de conexión IMAP:', error));
-        const folders = flattenBoxes(await connection.getBoxes())
+        const folders = (await getMailboxes(connection))
             .map(({ name, attributes }) => ({ name, role: getMailboxRole(name, attributes) }));
         for (const folder of folders) {
-            folder.unreadCount = await contarCorreosNoLeidos(connection, folder.name);
+            try {
+                folder.unreadCount = await contarCorreosNoLeidos(connection, folder.name);
+            } catch (error) {
+                const details = getImapErrorDetails(error);
+                folder.unreadCount = null;
+                folder.unreadCountError = details;
+                console.warn('[BandejaEntrada] No fue posible consultar el conteo de una carpeta IMAP:', JSON.stringify({
+                    folder: folder.name,
+                    ...details
+                }));
+            }
         }
         return res.json({ success: true, folders });
     } catch (error) {
         console.error('[BandejaEntrada] Error al consultar carpetas IMAP:', error);
-        const status = /Configura IMAP_|IMAP_PORT/.test(error.message) ? 503 : 502;
+        const status = /Configura IMAP_|IMAP_PORT|IMAP_TLS/.test(error.message) ? 503 : 502;
         return res.status(status).json({
             success: false,
             error: status === 503 ? error.message : 'No fue posible consultar las carpetas IMAP.'
@@ -285,7 +502,7 @@ async function createFolder(req, res) {
     }
     let connection;
     try {
-        connection = await imaps.connect(getImapConfig());
+        connection = await connectToImapWithRetry(await getImapConfig(req), name);
         connection.on('error', error => console.error('[BandejaEntrada] Error de conexión IMAP:', error));
         let fullPath = name;
         try {
@@ -302,7 +519,7 @@ async function createFolder(req, res) {
         return res.status(201).json({ success: true, folderName: name, fullPath });
     } catch (error) {
         console.error('[BandejaEntrada] Error al crear carpeta IMAP:', error);
-        const status = /Configura IMAP_|IMAP_PORT/.test(error.message) ? 503 : 502;
+        const status = /Configura IMAP_|IMAP_PORT|IMAP_TLS/.test(error.message) ? 503 : 502;
         return res.status(status).json({
             success: false,
             error: status === 503 ? error.message : 'No fue posible crear la carpeta en el servidor IMAP.'
@@ -563,7 +780,7 @@ async function aplicarPoliticasEntrantes(connection, mailbox, emails, empresaId)
         ListaNegraCorreo.find({ empresaId }).select('emailODominio').lean()
     ]);
     if (!rules.length && !blacklist.length) return emails;
-    const folders = flattenBoxes(await connection.getBoxes());
+    const folders = await getMailboxes(connection);
     const spamFolder = folders
         .find(({ name, attributes }) => getMailboxRole(name, attributes) === 'spam')?.name;
     const bodyRules = rules.some(rule => rule.condicion.campo === 'cuerpo');
@@ -574,9 +791,14 @@ async function aplicarPoliticasEntrantes(connection, mailbox, emails, empresaId)
         const uid = Number(email.id);
         try {
             if (remitenteEnListaNegra(email.fromEmail, blacklist)) {
-                if (!spamFolder) throw new Error('No se encontró una carpeta de correo no deseado en IMAP.');
-                await connection.moveMessage(uid, spamFolder);
-                continue;
+                if (spamFolder) {
+                    await connection.moveMessage(uid, spamFolder);
+                    continue;
+                }
+                if (!avisoCarpetaInexistenteEmitido) {
+                    console.warn('[BandejaEntrada] Carpeta IMAP omitida: no existe carpeta Spam/Junk; se conserva el correo en INBOX.');
+                    avisoCarpetaInexistenteEmitido = true;
+                }
             }
 
             const bodyText = bodyRules ? await obtenerTextoCompletoCorreo(connection, uid) : '';
@@ -626,10 +848,11 @@ async function aplicarPoliticasEntrantes(connection, mailbox, emails, empresaId)
 
 async function getInbox(req, res) {
     let connection;
+    let config;
     const requestedFolder = String(req.query.folder || 'INBOX');
     try {
         const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
-        const config = getImapConfig();
+        config = await getImapConfig(req);
         connection = await connectToImapWithRetry(config, requestedFolder);
         connection.on('error', error => {
             console.error('[BandejaEntrada] Error de conexión IMAP:', error);
@@ -663,8 +886,8 @@ async function getInbox(req, res) {
         console.error('[BandejaEntrada] Error al consultar INBOX:', JSON.stringify({
             endpoint: '/api/bandeja-entrada',
             folder: requestedFolder,
-            host: process.env.IMAP_HOST || null,
-            port: Number(process.env.IMAP_PORT || 993),
+            host: config?.imap?.host || null,
+            port: config?.imap?.port || null,
             ...details
         }));
         const status = /Configura IMAP_|IMAP_PORT|IMAP_TLS/.test(details.message) ? 503
@@ -687,13 +910,13 @@ async function getInbox(req, res) {
 async function getUnreadCount(req, res) {
     let connection;
     try {
-        connection = await imaps.connect(getImapConfig());
+        connection = await connectToImapWithRetry(await getImapConfig(req), 'unread-count');
         connection.on('error', error => console.error('[BandejaEntrada] Error de conexión IMAP:', error));
         const unreadCount = await contarCorreosNoLeidos(connection, 'INBOX');
         return res.json({ success: true, unreadCount });
     } catch (error) {
         console.error('[BandejaEntrada] Error al consultar correos no leídos:', error);
-        const status = /Configura IMAP_|IMAP_PORT/.test(error.message) ? 503 : 502;
+        const status = /Configura IMAP_|IMAP_PORT|IMAP_TLS/.test(error.message) ? 503 : 502;
         return res.status(status).json({
             success: false,
             error: status !== 502 ? error.message : 'No fue posible consultar los correos no leídos.'
@@ -710,8 +933,10 @@ async function getEmailDetail(req, res) {
         }
 
         let connection;
+        let config;
         try {
-            connection = await imaps.connect(getImapConfig());
+            config = await getImapConfig(req);
+            connection = await connectToImapWithRetry(config, 'email-detail');
             connection.on('error', error => console.error('[BandejaEntrada] Error de conexión IMAP:', error));
             const mailbox = await resolveMailbox(connection, String(req.query.folder || 'INBOX'));
             await connection.openBox(mailbox);
@@ -743,7 +968,7 @@ async function getEmailDetail(req, res) {
                 ...(parsed.to?.value || []),
                 ...(parsed.cc?.value || [])
             ].map(({ address }) => address)
-                .filter(address => address && address.toLowerCase() !== process.env.IMAP_USER?.toLowerCase())
+                .filter(address => address && address.toLowerCase() !== config.imap.user.toLowerCase())
                 .filter((address, index, all) => all.findIndex(item => item.toLowerCase() === address.toLowerCase()) === index);
             const email = {
                 id: String(message.attributes.uid),
@@ -773,7 +998,7 @@ async function getEmailDetail(req, res) {
             return res.json({ success: true, email });
         } catch (error) {
             console.error('[BandejaEntrada] Error al consultar detalle:', error);
-            const status = /Configura IMAP_|IMAP_PORT/.test(error.message) ? 503
+            const status = /Configura IMAP_|IMAP_PORT|IMAP_TLS/.test(error.message) ? 503
                 : /excede el tamaño máximo/.test(error.message) ? 413
                 : /no está permitida|no existe en el servidor IMAP/.test(error.message) ? 400 : 502;
             return res.status(status).json({
@@ -793,7 +1018,7 @@ async function updateSeenFlag(req, res, seen) {
 
     let connection;
     try {
-        connection = await imaps.connect(getImapConfig());
+        connection = await connectToImapWithRetry(await getImapConfig(req), 'update-seen');
         connection.on('error', error => {
             console.error('[BandejaEntrada] Error de conexión IMAP:', error);
         });
@@ -811,7 +1036,7 @@ async function updateSeenFlag(req, res, seen) {
         });
     } catch (error) {
         console.error(`[BandejaEntrada] Error al marcar correo como ${seen ? 'leído' : 'no leído'}:`, error);
-        const status = /Configura IMAP_|IMAP_PORT/.test(error.message) ? 503 : 502;
+        const status = /Configura IMAP_|IMAP_PORT|IMAP_TLS/.test(error.message) ? 503 : 502;
         return res.status(status).json({
             success: false,
             error: status === 503 ? error.message : 'No fue posible actualizar el estado del correo.'
@@ -838,7 +1063,7 @@ async function updateFlag(req, res) {
 
     let connection;
     try {
-        connection = await imaps.connect(getImapConfig());
+        connection = await connectToImapWithRetry(await getImapConfig(req), 'update-flag');
         connection.on('error', error => console.error('[BandejaEntrada] Error de conexión IMAP:', error));
         const mailbox = await resolveMailbox(connection, String(req.body?.folder || 'INBOX'));
         await connection.openBox(mailbox);
@@ -850,7 +1075,7 @@ async function updateFlag(req, res) {
         return res.json({ success: true, flagged });
     } catch (error) {
         console.error('[BandejaEntrada] Error al actualizar seguimiento:', error);
-        const status = /Configura IMAP_|IMAP_PORT/.test(error.message) ? 503
+        const status = /Configura IMAP_|IMAP_PORT|IMAP_TLS/.test(error.message) ? 503
             : /no existe en el servidor IMAP/.test(error.message) ? 400 : 502;
         return res.status(status).json({
             success: false,
@@ -869,7 +1094,7 @@ async function moveEmailTo(req, res, destinationResolver, beforeMove = async () 
 
     let connection;
     try {
-        connection = await imaps.connect(getImapConfig());
+        connection = await connectToImapWithRetry(await getImapConfig(req), 'move-email');
         connection.on('error', error => console.error('[BandejaEntrada] Error de conexión IMAP:', error));
         const source = await resolveMailbox(connection, String(req.body?.folder || 'INBOX'));
         await connection.openBox(source);
@@ -882,7 +1107,7 @@ async function moveEmailTo(req, res, destinationResolver, beforeMove = async () 
         return res.json({ success: true, folder: destination });
     } catch (error) {
         console.error('[BandejaEntrada] Error al mover correo:', error);
-        const status = /Configura IMAP_|IMAP_PORT/.test(error.message) ? 503
+        const status = /Configura IMAP_|IMAP_PORT|IMAP_TLS/.test(error.message) ? 503
             : /no existe en el servidor IMAP|No se encontró/.test(error.message) ? 404
                 : /Selecciona una empresa|remitente|dirección de correo válida|No se pueden mover correos a Enviados/.test(error.message) ? 400 : 502;
         return res.status(status).json({
@@ -901,7 +1126,7 @@ async function moveEmail(req, res) {
     }
     return moveEmailTo(req, res, async connection => {
         const destination = await resolveMailbox(connection, destinationName);
-        const destinationFolder = flattenBoxes(await connection.getBoxes())
+        const destinationFolder = (await getMailboxes(connection))
             .find(folder => folder.name.toLowerCase() === destination.toLowerCase());
         if (getMailboxRole(destination, destinationFolder?.attributes || []) === 'sent') {
             throw new Error('No se pueden mover correos a Enviados; esa carpeta es solo para copias salientes.');
@@ -912,7 +1137,7 @@ async function moveEmail(req, res) {
 
 async function moveEmailToRole(req, res, role, label) {
     return moveEmailTo(req, res, async connection => {
-        const folder = flattenBoxes(await connection.getBoxes())
+        const folder = (await getMailboxes(connection))
             .find(({ name, attributes }) => getMailboxRole(name, attributes) === role);
         if (!folder) throw new Error(`No se encontró una carpeta de ${label} en el servidor IMAP.`);
         return folder.name;
@@ -921,7 +1146,7 @@ async function moveEmailToRole(req, res, role, label) {
 
 async function moveEmailToSpam(req, res) {
     return moveEmailTo(req, res, async connection => {
-        const folder = flattenBoxes(await connection.getBoxes())
+        const folder = (await getMailboxes(connection))
             .find(({ name, attributes }) => getMailboxRole(name, attributes) === 'spam');
         if (!folder) throw new Error('No se encontró una carpeta de correo no deseado en el servidor IMAP.');
         return folder.name;
@@ -1010,11 +1235,12 @@ function createRawSentMessage({ sender, destinatarios, cc = [], asunto, cuerpo, 
 async function saveSentCopy({ destinatarios, cc = [], asunto, cuerpo, attachments, headers, empresa, followUp }) {
     let connection;
     try {
-        connection = await imaps.connect(getImapConfig());
+        const config = await getImapConfig({}, empresa);
+        connection = await connectToImapWithRetry(config, 'save-sent-copy');
         connection.on('error', error => console.error('[BandejaEntrada] Error de conexión IMAP Sent:', error));
         const mailbox = await resolveMailbox(connection, 'Sent');
-        const senderEmail = empresa?.notificaciones?.email?.smtpUser || process.env.SMTP_USER || process.env.IMAP_USER;
-        const sender = senderEmail ? `${empresa?.nombre || 'M Asesores'} <${senderEmail}>` : process.env.IMAP_USER;
+        const senderEmail = empresa?.notificaciones?.email?.smtpUser || process.env.SMTP_USER || config.imap.user;
+        const sender = senderEmail ? `${empresa?.nombre || 'M Asesores'} <${senderEmail}>` : config.imap.user;
         const raw = createRawSentMessage({
             sender,
             destinatarios,
