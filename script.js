@@ -4507,6 +4507,7 @@ let proyectoIdEnEdicion = null;
 
     let correosBandejaEntrada = [];
     let correoBandejaSeleccionado = null;
+    let ultimaSincronizacionBandeja = null;
     let modoCorreoActual = 'reply';
     let archivosCorreoSeleccionados = [];
     let carpetaBandejaActual = 'INBOX';
@@ -4545,12 +4546,27 @@ let proyectoIdEnEdicion = null;
         return /sent|enviados/i.test(String(folder || ''));
     }
 
-    function actualizarEstadoSincronizacion(message, syncing = false) {
+    function actualizarEstadoSincronizacion(message, syncing = false, hasError = false) {
         const status = document.getElementById('bandeja-sync-status');
         if (!status) return;
         status.textContent = message;
         status.classList.toggle('text-primary', syncing);
-        status.classList.toggle('text-muted', !syncing);
+        status.classList.toggle('text-danger', hasError);
+        status.classList.toggle('text-muted', !syncing && !hasError);
+    }
+
+    function obtenerDetalleErrorBandeja(error) {
+        const diagnostic = error?.response?.diagnostic || {};
+        const details = [];
+        if (diagnostic.endpoint) details.push(`endpoint: ${diagnostic.endpoint}`);
+        if (diagnostic.type) details.push(`tipo: ${diagnostic.type}`);
+        if (diagnostic.source) details.push(`origen: ${diagnostic.source}`);
+        if (diagnostic.code) details.push(`código: ${diagnostic.code}`);
+        if (diagnostic.httpStatus || error?.status) {
+            details.push(`HTTP ${diagnostic.httpStatus || error.status}`);
+        }
+        details.push(diagnostic.message || error?.message || 'Error desconocido al consultar el servidor IMAP.');
+        return details.join(' · ');
     }
 
     async function actualizarIndicadorCorreos() {
@@ -4596,7 +4612,7 @@ let proyectoIdEnEdicion = null;
         try {
             const params = new URLSearchParams({ folder });
             if (query) params.set('q', query);
-            const response = await fetchAPI(`/api/bandeja-entrada?${params.toString()}`);
+            const response = await fetchAPI(`/api/bandeja-entrada?${params.toString()}`, { silent: true });
             if (requestId !== secuenciaConsultaBandeja) return;
             if (!Array.isArray(carpetasBandejaCache)
                 || folderChanged
@@ -4630,27 +4646,32 @@ let proyectoIdEnEdicion = null;
                 if (refreshedSelected) correoBandejaSeleccionado = { ...correoBandejaSeleccionado, ...refreshedSelected };
             }
             const now = new Date();
+            ultimaSincronizacionBandeja = now;
             actualizarEstadoSincronizacion(`Última actualización: ${now.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}`);
             mostrarCorreoSeleccionado();
             renderizarListaBandeja();
             cargarContadorProgramados();
         } catch (error) {
             if (requestId !== secuenciaConsultaBandeja) return;
-            actualizarEstadoSincronizacion('No fue posible sincronizar. Se conserva la lista anterior.');
+            const detail = obtenerDetalleErrorBandeja(error);
+            const lastSync = ultimaSincronizacionBandeja;
+            const lastSyncMessage = lastSync
+                ? `Última sincronización correcta: ${lastSync.toLocaleString('es-MX')}.`
+                : 'No hay una sincronización correcta previa en esta sesión.';
+            const statusMessage = `Error al sincronizar (${detail}). ${lastSyncMessage} Se conserva la lista anterior.`;
+            actualizarEstadoSincronizacion(statusMessage, false, true);
             lista.removeAttribute('aria-busy');
-            if (correosBandejaEntrada.length) {
-                renderizarListaBandeja();
-            } else {
+            if (!correosBandejaEntrada.length) {
                 lista.innerHTML = `<div class="bandeja-list-message">${createEmptyStateMarkup({
                     icon: 'bi-cloud-slash',
                     title: 'No se pudo cargar la bandeja',
-                    message: 'Comprueba tu conexión e inténtalo de nuevo.',
+                    message: `${statusMessage} Comprueba la configuración IMAP o inténtalo de nuevo.`,
                     actionLabel: 'Reintentar',
                     actionKey: 'reload-inbox'
                 })}</div>`;
                 bindEmptyStateAction(lista, 'reload-inbox', () => cargarBandejaEntrada({ folder }));
             }
-            showToast(error.message || 'No fue posible cargar la bandeja.', 'error');
+            showToast(`Error IMAP: ${detail}`, 'error');
         }
     }
 
@@ -4688,7 +4709,7 @@ let proyectoIdEnEdicion = null;
 
     async function cargarContadorProgramados() {
         try {
-            const response = await fetchAPI('/api/bandeja-entrada/programados');
+            const response = await fetchAPI('/api/bandeja-entrada/programados', { silent: true });
             const count = Number(response.count) || 0;
             const badge = document.getElementById('bandeja-programados-count');
             if (badge) badge.textContent = String(count);
@@ -5004,7 +5025,7 @@ let proyectoIdEnEdicion = null;
     }
 
     async function refrescarCarpetasBandeja() {
-        const response = await fetchAPI('/api/bandeja-entrada/folders');
+        const response = await fetchAPI('/api/bandeja-entrada/folders', { silent: true });
         carpetasBandejaCache = Array.isArray(response.folders) ? response.folders : [];
         ultimaActualizacionConteoCarpetas = Date.now();
         renderizarCarpetasPersonalizadas();
