@@ -405,6 +405,107 @@ function normalizeExtractedPolicy(data) {
     };
 }
 
+const geminiFallbackModels = ['gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-pro'];
+const retiredGeminiModels = new Set(['gemini-2.5-flash-lite', 'gemini-2.0-flash']);
+const geminiRetryDelays = [800, 1200];
+const pdfPolicyFieldLabels = /(?:ASEGURADORA|COMPANIA|NUM(?:ERO)?\.?\s+DE\s+POLIZA|POLIZA|ASEGURADO|CONTRATANTE|NOMBRE|RFC|INICIO\s+(?:DE\s+)?VIGENCIA|VIGENCIA\s+(?:DESDE|INICIO)|FIN\s+(?:DE\s+)?VIGENCIA|VIGENCIA\s+(?:HASTA|FIN)|FORMA\s+DE\s+PAGO|PRIMA\s+NETA|PRIMA\s+TOTAL|DERECHO\s+(?:DE\s+)?POLIZA|GASTOS\s+DE\s+EXPEDICION|RECARGOS|FINANCIAMIENTO|I\.?V\.?A\.?|MONEDA|DESCRIPCION\s+(?:DEL\s+)?VEHICULO|VEHICULO|MARCA|MODELO|NUM(?:ERO)?\.?\s+DE\s+SERIE|SERIE|VIN|NUM(?:ERO)?\.?\s+DE\s+MOTOR|MOTOR|PLACAS|MATRICULA)/i;
+
+function getLabeledPdfValue(lines, labelPattern) {
+    for (let index = 0; index < lines.length; index++) {
+        const line = lines[index];
+        const match = labelPattern.exec(line);
+        if (!match) continue;
+
+        let value = line.slice(match.index + match[0].length).replace(/^[\s:=#-]+/, '');
+        if (!value && lines[index + 1] && !pdfPolicyFieldLabels.test(lines[index + 1])) {
+            value = lines[index + 1].trim();
+        }
+        const nextLabel = pdfPolicyFieldLabels.exec(value);
+        if (nextLabel) value = value.slice(0, nextLabel.index);
+        value = value.replace(/^[|:,\s-]+|[|;,\s-]+$/g, '').trim();
+        if (value) return value;
+    }
+    return '';
+}
+
+function extractTextPolicyData(pages, paymentDetails = extractPaymentDetails(pages)) {
+    const text = pages.map(page => page.text || '').join('\n');
+    const lines = normalizePdfText(text).replace(/\r/g, '\n').split('\n');
+    const labeledValue = pattern => getLabeledPdfValue(lines, pattern);
+    const dateValueFromText = value => {
+        const match = value.match(/\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/(?:[A-Z]{3}|\d{1,2})\/\d{4})\b/i);
+        return match ? pdfDateValue(match[0]) : '';
+    };
+    const amountValueFromText = value => {
+        const match = value.match(/-?\d[\d,.]*(?:\.\d{2})?/);
+        return match ? parsePdfMoney(match[0]) : 0;
+    };
+    const policyNumber = labeledValue(/(?:NUM(?:ERO)?\.?\s+DE\s+POLIZA|POLIZA)\s*(?:NO\.?|N[ÚU]M(?:ERO)?\.?)?/i)
+        .match(/[A-Z0-9][A-Z0-9./-]*/i)?.[0] || '';
+    const rfcValue = labeledValue(/\bRFC\b/i).match(/[A-Z&Ñ]{3,4}\d{6}[A-Z0-9]{3}/i)?.[0] || '';
+    const currencyValue = labeledValue(/\bMONEDA\b/i).match(/\b(?:MXN|USD)\b/i)?.[0].toUpperCase() || '';
+    const result = {
+        ...paymentDetails,
+        aseguradora: labeledValue(/\b(?:ASEGURADORA|COMPANIA)\b/i).split(/\s{2,}/)[0],
+        numeroPoliza: policyNumber,
+        clienteNombre: labeledValue(/\b(?:ASEGURADO|CONTRATANTE|NOMBRE)\b/i),
+        rfc: rfcValue,
+        inicioVigencia: dateValueFromText(labeledValue(/\b(?:INICIO\s+(?:DE\s+)?VIGENCIA|VIGENCIA\s+(?:DESDE|INICIO))\b/i)),
+        finVigencia: dateValueFromText(labeledValue(/\b(?:FIN\s+(?:DE\s+)?VIGENCIA|VIGENCIA\s+(?:HASTA|FIN))\b/i)),
+        formaPago: labeledValue(/\bFORMA\s+DE\s+PAGO\b/i) || paymentDetails.formaPago || '',
+        moneda: currencyValue,
+        primaNeta: amountValueFromText(labeledValue(/\bPRIMA\s+NETA\b/i)),
+        derechoPoliza: amountValueFromText(labeledValue(/\b(?:DERECHO\s+(?:DE\s+)?POLIZA|GASTOS\s+DE\s+EXPEDICION)\b/i)),
+        recargos: amountValueFromText(labeledValue(/\b(?:RECARGOS|FINANCIAMIENTO)\b/i)),
+        iva: amountValueFromText(labeledValue(/\bI\.?V\.?A\.?\b/i)),
+        primaTotal: amountValueFromText(labeledValue(/\bPRIMA\s+TOTAL\b/i)),
+        vehiculo: labeledValue(/\b(?:DESCRIPCION\s+(?:DEL\s+)?VEHICULO|VEHICULO|MARCA)\b/i),
+        serie: labeledValue(/\b(?:NUM(?:ERO)?\.?\s+DE\s+SERIE|SERIE|VIN)\b/i).match(/[A-Z0-9-]{6,}/i)?.[0] || '',
+        motor: labeledValue(/\b(?:NUM(?:ERO)?\.?\s+DE\s+MOTOR|MOTOR)\b/i),
+        placas: labeledValue(/\b(?:PLACAS|MATRICULA)\b/i),
+        modelo: labeledValue(/\bMODELO\b/i)
+    };
+    const hasUsefulData = Object.values(result).some(value =>
+        typeof value === 'string' ? Boolean(value.trim()) : Number.isFinite(value) && value > 0
+    );
+    return hasUsefulData ? result : null;
+}
+
+function isTransientGeminiError(error) {
+    const parts = [];
+    let current = error;
+    while (current && !parts.includes(current)) {
+        parts.push(current);
+        current = current.cause;
+    }
+    const statuses = parts.flatMap(part => [part.status, part.statusCode, part.code, part.response?.status]
+        .map(value => Number(value)));
+    if (statuses.some(status => status === 404 || status === 429 || status === 503)) return true;
+
+    const details = parts.map(part => [part.code, part.status, part.statusCode, part.message]
+        .filter(Boolean)
+        .map(value => String(value))
+        .join(' ')).join(' ');
+    return /\b(?:429|RESOURCE_EXHAUSTED|503|UNAVAILABLE)\b/i.test(details)
+        || /\b(?:404|NOT_FOUND)\b|no longer available|\bis not found\b/i.test(details)
+        || /high\s+demand/i.test(details)
+        || /\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|fetch failed|network error|network request failed|socket hang up|timed out)\b/i.test(details);
+}
+
+function isGeminiUnavailableError(error) {
+    const details = [error?.status, error?.statusCode, error?.code, error?.message]
+        .filter(Boolean)
+        .map(value => String(value))
+        .join(' ');
+    return /\b(?:404|503)\b|\b(?:NOT_FOUND|UNAVAILABLE)\b|no longer available|\bis not found\b|high\s+demand/i.test(details);
+}
+
+function getGeminiModels() {
+    return [...new Set([process.env.GEMINI_MODEL, ...geminiFallbackModels]
+        .map(model => model?.trim())
+        .filter(model => model && !retiredGeminiModels.has(model)))];
+}
+
 async function extraerDatosPolizaPdf(buffer) {
     if (!Buffer.isBuffer(buffer) || buffer.length < 5 || buffer.subarray(0, 5).toString() !== '%PDF-') {
         const error = new Error('El archivo recibido no tiene una cabecera PDF válida.');
@@ -429,26 +530,52 @@ async function extraerDatosPolizaPdf(buffer) {
     }
 
     const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-    const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: [{
-            parts: [
-                {
-                    inlineData: {
-                        mimeType: 'application/pdf',
-                        data: buffer.toString('base64')
-                    }
-                },
-                {
-                    text: 'Extrae los datos de la póliza y el desglose de todos sus incisos. En PDFs CHUBB de renovación, revisa todas las páginas que contengan CARÁTULA y Página 1 de 2; cada una es un inciso distinto. Ignora facturas CFDI y páginas complementarias, y nunca inventes ni copies unidades de la póliza anterior. Lee el PDF visualmente aunque sea escaneado. Extrae formaPago como Contado, Anual, Semestral, Trimestral o Mensual; primerPago desde Primer pago/Primer recibo/1er pago/Pago inicial o desde el total a pagar del aviso/recibo 1/N; y proximoPago desde la fecha límite del recibo inicial. Si la forma es Contado o Anual y no hay importe inicial distinto, usa primaTotal. No inventes datos: usa cadenas vacías para texto ausente y 0 para importes ausentes. Las fechas deben ser YYYY-MM-DD. Solo marca esFlotilla y devuelve unidadesFlotilla cuando existan dos o más unidades; con una unidad devuelve sus datos en los campos principales y unidadesFlotilla vacío. primaTotal debe ser la suma de las primas totales por inciso; no recalcules ni dupliques impuestos o derecho de póliza.'
+    const contents = [{
+        parts: [
+            {
+                inlineData: {
+                    mimeType: 'application/pdf',
+                    data: buffer.toString('base64')
                 }
-            ]
-        }],
-        config: {
-            responseMimeType: 'application/json',
-            responseSchema
+            },
+            {
+                text: 'Extrae los datos de la póliza y el desglose de todos sus incisos. En PDFs CHUBB de renovación, revisa todas las páginas que contengan CARÁTULA y Página 1 de 2; cada una es un inciso distinto. Ignora facturas CFDI y páginas complementarias, y nunca inventes ni copies unidades de la póliza anterior. Lee el PDF visualmente aunque sea escaneado. Extrae formaPago como Contado, Anual, Semestral, Trimestral o Mensual; primerPago desde Primer pago/Primer recibo/1er pago/Pago inicial o desde el total a pagar del aviso/recibo 1/N; y proximoPago desde la fecha límite del recibo inicial. Si la forma es Contado o Anual y no hay importe inicial distinto, usa primaTotal. No inventes datos: usa cadenas vacías para texto ausente y 0 para importes ausentes. Las fechas deben ser YYYY-MM-DD. Solo marca esFlotilla y devuelve unidadesFlotilla cuando existan dos o más unidades; con una unidad devuelve sus datos en los campos principales y unidadesFlotilla vacío. primaTotal debe ser la suma de las primas totales por inciso; no recalcules ni dupliques impuestos o derecho de póliza.'
+            }
+        ]
+    }];
+    let response;
+    let lastTransientError;
+    const models = getGeminiModels();
+    for (let index = 0; index < models.length; index++) {
+        try {
+            response = await ai.models.generateContent({
+                model: models[index],
+                contents,
+                config: {
+                    responseMimeType: 'application/json',
+                    responseSchema
+                }
+            });
+            break;
+        } catch (error) {
+            if (!isTransientGeminiError(error)) throw error;
+            lastTransientError = error;
+            if (index < models.length - 1 && !isGeminiUnavailableError(error)) {
+                await new Promise(resolve => setTimeout(resolve, geminiRetryDelays[Math.min(index, geminiRetryDelays.length - 1)]));
+            }
         }
-    });
+    }
+
+    if (!response) {
+        const localData = extractTextPolicyData(textResult.pages || [], paymentDetails);
+        if (localData) return normalizeExtractedPolicy(localData);
+
+        const error = new Error('El servicio de lectura con IA está saturado temporalmente. Intenta de nuevo en unos segundos.');
+        error.statusCode = 503;
+        error.code = 'GEMINI_TEMPORARILY_SATURATED';
+        error.cause = lastTransientError;
+        throw error;
+    }
 
     if (!response.text) {
         const error = new Error('Gemini no devolvió datos estructurados para este PDF.');
