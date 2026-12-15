@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "fia-cache-";
-const CACHE_NAME = 'fia-cache-v29';
+const CACHE_NAME = 'fia-cache-v31';
 const urlsToCache = [
   "/",
   "/index.html",

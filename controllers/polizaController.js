@@ -1467,28 +1467,46 @@ const regenerarRecibosPendientes = ({
     const cantidadTotal = obtenerNumeroRecibosPorTipo(tipoPago, duracionNormalizada);
     const redondearCentavos = monto => Number((Number(monto) || 0).toFixed(2));
     const costoTotal = redondearCentavos(Math.max(0, Number(primaTotal) || 0));
-    const montosPlan = calcularMontosRecibos({
+    const recibosPagadosActuales = recibosActuales.filter(esReciboPagado).length;
+    const diferenciaImportesManuales = Number(primerPago) + Number(montoAbono) * (cantidadTotal - 1) - costoTotal;
+    const importesManuales = Array(cantidadTotal).fill(financialCalculator.toCents(montoAbono));
+    importesManuales[0] = financialCalculator.toCents(primerPago);
+    importesManuales[cantidadTotal - 1] += financialCalculator.toCents(costoTotal)
+        - importesManuales.reduce((total, importe) => total + importe, 0);
+    const usarImportesManuales = recibosPagadosActuales === 0
+        && cantidadTotal > 1
+        && Number(primerPago) > 0
+        && Number(montoAbono) > 0
+        && Math.abs(diferenciaImportesManuales) <= 0.15
+        && importesManuales[cantidadTotal - 1] > 0;
+    const recalcularDesdeDesglose = recibosPagadosActuales === 0
+        && cantidadTotal > 1
+        && !usarImportesManuales;
+    let montosPlan = calcularMontosRecibos({
         primaTotal: costoTotal,
         primaNeta,
         recargos,
         otrosServiciosContratados,
         gastosExpedicion,
-        montoAbono,
-        primerPago,
+        montoAbono: recalcularDesdeDesglose ? 0 : montoAbono,
+        primerPago: recalcularDesdeDesglose ? 0 : primerPago,
         emisionEnPrimerPago,
         numeroPagos: cantidadTotal
     });
+    if (usarImportesManuales) {
+        montosPlan = importesManuales.map(financialCalculator.fromCents);
+    }
     const indiceDerechoPendiente = derechoEnSiguientePendiente > 0
         ? recibosActuales.findIndex(recibo =>
             ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || recibo.estado || '').toLowerCase())
         )
         : -1;
-    const pagosNetosDistribuidos = calcularPagosNetosConAbonosManuales({
+    let pagosNetosDistribuidos = calcularPagosNetosConAbonosManuales({
         primaNeta,
         otrosServiciosContratados,
         primaTotal: costoTotal,
         gastosExpedicion,
-        montoAbono,
+        montoAbono: recalcularDesdeDesglose ? 0 : montoAbono,
         primerPago,
         emisionEnPrimerPago,
         numeroPagos: cantidadTotal
@@ -1511,6 +1529,23 @@ const regenerarRecibosPendientes = ({
             recibosPorIndice.set(indicePlan, recibo.toObject ? recibo.toObject() : { ...recibo });
         }
     });
+    const montosNetosExistentes = Array.from(recibosPorIndice.values())
+        .filter(recibo => recibo.montoPagoNeto !== null
+            && recibo.montoPagoNeto !== undefined
+            && recibo.montoPagoNeto !== '')
+        .map(recibo => Number(recibo.montoPagoNeto))
+        .filter(monto => Number.isFinite(monto) && monto >= 0);
+    const conservarDistribucionPagoNeto = new Set(
+        montosNetosExistentes.map(monto => financialCalculator.toCents(monto))
+    ).size > 1;
+    if (conservarDistribucionPagoNeto) {
+        pagosNetosDistribuidos = pagosNetosDistribuidos.map((monto, indice) => {
+            const montoExistente = Number(recibosPorIndice.get(indice)?.montoPagoNeto);
+            return Number.isFinite(montoExistente) && montoExistente >= 0
+                ? montoExistente
+                : monto;
+        });
+    }
 
     const fechaBase = normalizarFechaLocal(fechaInicio) || new Date(fechaInicio);
     const mesesIntervalo = obtenerIntervaloMeses(tipoPago);
@@ -1628,15 +1663,17 @@ const regenerarRecibosPendientes = ({
                     }
                 );
             }
-            const montoNetoDisponibleCentavos = Math.round(
-                pagosNetosDistribuidos.reduce((total, monto) => total + (Number(monto) || 0), 0) * 100
-            ) - montoNetoBloqueadoCentavos;
-            if (montoNetoDisponibleCentavos >= 0) {
-                distribuirMonto(
-                    montoNetoDisponibleCentavos,
-                    indice => montosPlan[indice],
-                    (indice, monto) => { recibosRegenerados[indice].montoPagoNeto = monto; }
-                );
+            if (!conservarDistribucionPagoNeto) {
+                const montoNetoDisponibleCentavos = Math.round(
+                    pagosNetosDistribuidos.reduce((total, monto) => total + (Number(monto) || 0), 0) * 100
+                ) - montoNetoBloqueadoCentavos;
+                if (montoNetoDisponibleCentavos >= 0) {
+                    distribuirMonto(
+                        montoNetoDisponibleCentavos,
+                        indice => montosPlan[indice],
+                        (indice, monto) => { recibosRegenerados[indice].montoPagoNeto = monto; }
+                    );
+                }
             }
         }
     }
