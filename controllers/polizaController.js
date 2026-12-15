@@ -725,6 +725,42 @@ function normalizarListaUnidadesFlotilla(entradas) {
     });
 }
 
+function textoVehiculoRenovacionValido(valor) {
+    const texto = typeof valor === 'string' ? valor.trim() : '';
+    const clave = texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+    return texto && !/^(?:N\/?A|N\/?D|NO APLICA|NO DISPONIBLE|SIN DATOS?|DESCONOCID[OA]|UNKNOWN|NULL|UNDEFINED|0+|[-–—.]+)$/i.test(clave)
+        ? texto
+        : '';
+}
+
+function primerTextoVehiculoRenovacion(...valores) {
+    return valores.map(textoVehiculoRenovacionValido).find(Boolean) || '';
+}
+
+function fusionarUnidadesRenovacion(unidadesNuevas, unidadesAnteriores = []) {
+    const anteriores = unidadesAnteriores.map(unidad =>
+        unidad?.toObject ? unidad.toObject() : { ...unidad }
+    );
+    return unidadesNuevas.map((unidad, indice) => {
+        const clavesUnidad = [unidad?.serie, unidad?.placas, unidad?.inciso]
+            .map(valor => textoVehiculoRenovacionValido(String(valor || '')).toUpperCase())
+            .filter(Boolean);
+        const anterior = anteriores.find(unidadAnterior =>
+            [unidadAnterior.serie, unidadAnterior.placas, unidadAnterior.inciso]
+                .some(valor => clavesUnidad.includes(textoVehiculoRenovacionValido(String(valor || '')).toUpperCase()))
+        ) || (anteriores.length === unidadesNuevas.length ? anteriores[indice] : null) || {};
+        return {
+            ...anterior,
+            ...unidad,
+            vehiculo: primerTextoVehiculoRenovacion(unidad.vehiculo, anterior.vehiculo),
+            serie: primerTextoVehiculoRenovacion(unidad.serie, anterior.serie),
+            motor: primerTextoVehiculoRenovacion(unidad.motor, anterior.motor),
+            placas: primerTextoVehiculoRenovacion(unidad.placas, anterior.placas),
+            modelo: primerTextoVehiculoRenovacion(unidad.modelo, anterior.modelo)
+        };
+    });
+}
+
 function sumarPrimaUnidadesFlotilla(unidades, campo) {
     const centavos = (unidades || []).reduce((total, unidad) => {
         const importe = Number(unidad[campo]);
@@ -7413,6 +7449,7 @@ const renovarPoliza = async (req, res) => {
 
         // PREPARACIÓN DE DATOS
         let datosNuevaPoliza = {};
+        let usarImportesUnidadesRenovacion = req.body.unidadesFlotillaExtraidasPdf === true;
 
         if (req.file) {
             const datosExtraidos = await pdfPolizaExtractor.extraerDatosPolizaPdf(req.file.buffer);
@@ -7428,44 +7465,71 @@ const renovarPoliza = async (req, res) => {
 
             const primaTotalExtraida = Number(datosExtraidos.primaTotal);
             const primaNetaExtraida = Number(datosExtraidos.primaNeta);
-            const unidadesEntrada = Array.isArray(req.body.unidadesFlotilla)
-                ? req.body.unidadesFlotilla
-                : datosExtraidos.unidadesFlotilla;
-            const unidadesDetectadas = normalizarListaUnidadesFlotilla(unidadesEntrada);
-            const unidadIndividualExtraida = unidadesDetectadas.length === 1
+            const unidadesBody = Array.isArray(req.body.unidadesFlotilla) ? req.body.unidadesFlotilla : [];
+            const unidadesPdf = Array.isArray(datosExtraidos.unidadesFlotilla) ? datosExtraidos.unidadesFlotilla : [];
+            const unidadesEntradaNueva = req.body.unidadesFlotillaExtraidasPdf === false
+                ? unidadesPdf
+                : unidadesBody.length ? unidadesBody : unidadesPdf;
+            usarImportesUnidadesRenovacion = req.body.unidadesFlotillaExtraidasPdf === false
+                ? unidadesPdf.length > 1
+                : unidadesBody.length > 1 || unidadesPdf.length > 1;
+            const unidadesDetectadas = unidadesEntradaNueva.length
+                ? normalizarListaUnidadesFlotilla(fusionarUnidadesRenovacion(
+                    unidadesEntradaNueva,
+                    polizaAntigua.unidadesFlotilla || []
+                ))
+                : [];
+            const flotillaAnterior = polizaAntigua.tipoPoliza === 'Flotilla'
+                || (polizaAntigua.unidadesFlotilla || []).length > 1;
+            const unidadIndividualExtraida = unidadesDetectadas.length === 1 && !flotillaAnterior
                 ? unidadesDetectadas[0]
                 : null;
-            const unidadesNormalizadas = unidadesDetectadas.length > 1 ? unidadesDetectadas : [];
             const esFlotillaNueva = unidadesDetectadas.length > 1
+                || flotillaAnterior
                 || (unidadesDetectadas.length === 0
                     && (req.body.tipoPoliza === 'Flotilla' || datosExtraidos.esFlotilla === true));
-            const primaTotalPdf = unidadesNormalizadas.length > 0
+            const unidadesNormalizadas = esFlotillaNueva
+                ? unidadesDetectadas.length
+                    ? unidadesDetectadas
+                    : normalizarListaUnidadesFlotilla((polizaAntigua.unidadesFlotilla || []).map(unidad =>
+                        unidad.toObject ? unidad.toObject() : { ...unidad }
+                    ))
+                : unidadesDetectadas.length > 1 ? unidadesDetectadas : [];
+            const primaTotalPdf = usarImportesUnidadesRenovacion && unidadesDetectadas.length > 1
                 ? sumarPrimaUnidadesFlotilla(unidadesNormalizadas, 'primaTotal')
                 : req.body.primaTotal !== undefined && req.body.primaTotal !== ''
                     ? Number(req.body.primaTotal)
-                    : primaTotalExtraida > 0
+                    : Number.isFinite(primaTotalExtraida)
                         ? primaTotalExtraida
-                        : unidadIndividualExtraida?.primaTotal || (esFlotillaNueva ? 0 : polizaAntigua.primaTotal);
-            const primaNetaPdf = unidadesNormalizadas.length > 0
+                        : unidadIndividualExtraida?.primaTotal ?? 0;
+            const primaNetaPdf = usarImportesUnidadesRenovacion && unidadesDetectadas.length > 1
                 ? sumarPrimaUnidadesFlotilla(unidadesNormalizadas, 'primaNeta')
                 : req.body.primaNeta != null && req.body.primaNeta !== ''
                     ? Number(req.body.primaNeta)
-                    : primaNetaExtraida > 0
+                    : Number.isFinite(primaNetaExtraida)
                         ? primaNetaExtraida
-                        : unidadIndividualExtraida?.primaNeta || (esFlotillaNueva ? 0 : polizaAntigua.primaNeta || 0);
+                        : unidadIndividualExtraida?.primaNeta ?? 0;
+            const vehiculoExtraido = primerTextoVehiculoRenovacion(
+                datosExtraidos.vehiculo,
+                [datosExtraidos.vehiculo, datosExtraidos.modelo].filter(Boolean).join(' ')
+            );
             datosNuevaPoliza = {
                 numeroPoliza: req.body.numeroPoliza || datosExtraidos.numeroPoliza || polizaAntigua.numeroPoliza,
                 cliente: polizaAntigua.cliente,
                 clienteEmail: polizaAntigua.clienteEmail,
                 clienteTelefono: polizaAntigua.clienteTelefono,
-                numeroSerie: req.body.numeroSerie || datosExtraidos.numeroSerie || datosExtraidos.serie || unidadIndividualExtraida?.serie || '',
-                descripcionVehiculo: req.body.descripcionVehiculo
-                    || datosExtraidos.descripcionVehiculo
-                    || [unidadIndividualExtraida?.vehiculo, unidadIndividualExtraida?.modelo].filter(Boolean).join(' '),
-                vehiculo: req.body.vehiculo || datosExtraidos.vehiculo || unidadIndividualExtraida?.vehiculo || '',
-                placas: req.body.placas || datosExtraidos.placas || unidadIndividualExtraida?.placas || '',
-                motor: req.body.motor || datosExtraidos.motor || unidadIndividualExtraida?.motor || '',
-                tipoPago: req.body.tipoPago || datosExtraidos.tipoPago || polizaAntigua.tipoPago,
+                numeroSerie: primerTextoVehiculoRenovacion(req.body.numeroSerie, datosExtraidos.numeroSerie, datosExtraidos.serie, unidadIndividualExtraida?.serie, polizaAntigua.numeroSerie),
+                descripcionVehiculo: primerTextoVehiculoRenovacion(
+                    req.body.descripcionVehiculo,
+                    datosExtraidos.descripcionVehiculo,
+                    [datosExtraidos.vehiculo, datosExtraidos.modelo].filter(Boolean).join(' '),
+                    [unidadIndividualExtraida?.vehiculo, unidadIndividualExtraida?.modelo].filter(Boolean).join(' '),
+                    polizaAntigua.descripcionVehiculo
+                ),
+                vehiculo: primerTextoVehiculoRenovacion(req.body.vehiculo, vehiculoExtraido, unidadIndividualExtraida?.vehiculo, polizaAntigua.vehiculo, polizaAntigua.descripcionVehiculo),
+                placas: primerTextoVehiculoRenovacion(req.body.placas, datosExtraidos.placas, unidadIndividualExtraida?.placas, polizaAntigua.placas),
+                motor: primerTextoVehiculoRenovacion(req.body.motor, datosExtraidos.motor, unidadIndividualExtraida?.motor, polizaAntigua.motor),
+                tipoPago: req.body.tipoPago || (datosExtraidos.formaPago ? datosExtraidos.tipoPago : polizaAntigua.tipoPago),
                 tipoSeguro: req.body.tipoSeguro || polizaAntigua.tipoSeguro,
                 aseguradora: datosExtraidos.aseguradora || polizaAntigua.aseguradora,
                 inciso: req.body.inciso || polizaAntigua.inciso,
@@ -7476,9 +7540,9 @@ const renovarPoliza = async (req, res) => {
                 primaTotal: primaTotalPdf,
                 moneda: datosExtraidos.moneda || polizaAntigua.moneda || 'MXN',
                 primaNeta: primaNetaPdf,
-                gastosExpedicion: datosExtraidos.derechoPoliza || (esFlotillaNueva ? 0 : polizaAntigua.gastosExpedicion || 0),
-                recargoPagoFraccionado: datosExtraidos.recargos || (esFlotillaNueva ? 0 : polizaAntigua.recargoPagoFraccionado || 0),
-                iva: datosExtraidos.iva || (esFlotillaNueva ? 0 : polizaAntigua.iva || 0),
+                gastosExpedicion: Number(datosExtraidos.gastosExpedicion ?? datosExtraidos.derechoPoliza ?? 0),
+                recargoPagoFraccionado: Number(datosExtraidos.recargoPagoFraccionado ?? datosExtraidos.recargos ?? 0),
+                iva: Number(datosExtraidos.iva ?? 0),
                 emisionEnPrimerPago: polizaAntigua.emisionEnPrimerPago || false,
                 primerPago: req.body.primerPago ?? datosExtraidos.primerPago ?? polizaAntigua.primerPago,
                 proximoPago: req.body.proximoPago || datosExtraidos.proximoPago || null,
@@ -7542,20 +7606,35 @@ const renovarPoliza = async (req, res) => {
             }
             return monto;
         };
-        const unidadesRenovacionEntrada = Array.isArray(req.body.unidadesFlotilla)
-            ? normalizarListaUnidadesFlotilla(req.body.unidadesFlotilla)
-            : Array.isArray(datosNuevaPoliza.unidadesFlotilla)
-                ? datosNuevaPoliza.unidadesFlotilla
-                : (polizaAntigua.unidadesFlotilla || []).map(unidad =>
-                    unidad.toObject ? unidad.toObject() : { ...unidad }
-                );
-        const unidadIndividualRenovacion = unidadesRenovacionEntrada.length === 1
+        const unidadesBodyRenovacion = Array.isArray(req.body.unidadesFlotilla)
+            ? req.body.unidadesFlotilla
+            : [];
+        const unidadesDatosRenovacion = Array.isArray(datosNuevaPoliza.unidadesFlotilla)
+            ? datosNuevaPoliza.unidadesFlotilla
+            : [];
+        const unidadesNuevasRenovacion = unidadesBodyRenovacion.length
+            ? unidadesBodyRenovacion
+            : unidadesDatosRenovacion.length ? unidadesDatosRenovacion : null;
+        const unidadesOriginalesRenovacion = (polizaAntigua.unidadesFlotilla || []).map(unidad =>
+            unidad.toObject ? unidad.toObject() : { ...unidad }
+        );
+        const flotillaAnteriorRenovacion = polizaAntigua.tipoPoliza === 'Flotilla'
+            || unidadesOriginalesRenovacion.length > 1;
+        const unidadesRenovacionEntrada = unidadesNuevasRenovacion
+            ? normalizarListaUnidadesFlotilla(fusionarUnidadesRenovacion(
+                unidadesNuevasRenovacion,
+                unidadesOriginalesRenovacion
+            ))
+            : unidadesOriginalesRenovacion;
+        const unidadIndividualRenovacion = unidadesRenovacionEntrada.length === 1 && !flotillaAnteriorRenovacion
             ? unidadesRenovacionEntrada[0]
             : null;
         const unidadesRenovacion = unidadIndividualRenovacion ? [] : unidadesRenovacionEntrada;
-        const tipoPolizaRenovacion = unidadIndividualRenovacion
-            ? 'Individual'
-            : req.body.tipoPoliza
+        const tipoPolizaRenovacion = unidadesRenovacion.length > 1 || flotillaAnteriorRenovacion
+            ? 'Flotilla'
+            : unidadIndividualRenovacion
+                ? 'Individual'
+                : req.body.tipoPoliza
             || datosNuevaPoliza.tipoPoliza
             || polizaAntigua.tipoPoliza
             || 'Individual';
@@ -7577,34 +7656,41 @@ const renovarPoliza = async (req, res) => {
             tipoPoliza: tipoPolizaRenovacion,
             unidadesFlotilla: unidadesRenovacion,
             cantidadUnidadesActivas: unidadesRenovacion.filter(unidad => unidad.estado === 'activa').length,
-            numeroSerie: req.body.numeroSerie ?? unidadIndividualRenovacion?.serie ?? datosNuevaPoliza.numeroSerie ?? polizaAntigua.numeroSerie ?? '',
-            descripcionVehiculo: req.body.descripcionVehiculo
-                ?? ([unidadIndividualRenovacion?.vehiculo, unidadIndividualRenovacion?.modelo].filter(Boolean).join(' ')
-                    || datosNuevaPoliza.descripcionVehiculo || polizaAntigua.descripcionVehiculo || ''),
-            vehiculo: req.body.vehiculo ?? unidadIndividualRenovacion?.vehiculo ?? datosNuevaPoliza.vehiculo ?? polizaAntigua.vehiculo ?? polizaAntigua.descripcionVehiculo ?? '',
-            placas: req.body.placas ?? unidadIndividualRenovacion?.placas ?? datosNuevaPoliza.placas ?? polizaAntigua.placas ?? '',
-            motor: req.body.motor ?? unidadIndividualRenovacion?.motor ?? datosNuevaPoliza.motor ?? polizaAntigua.motor ?? '',
+            numeroSerie: primerTextoVehiculoRenovacion(req.body.numeroSerie, unidadIndividualRenovacion?.serie, datosNuevaPoliza.numeroSerie, polizaAntigua.numeroSerie),
+            descripcionVehiculo: primerTextoVehiculoRenovacion(
+                req.body.descripcionVehiculo,
+                [unidadIndividualRenovacion?.vehiculo, unidadIndividualRenovacion?.modelo].filter(Boolean).join(' '),
+                datosNuevaPoliza.descripcionVehiculo,
+                polizaAntigua.descripcionVehiculo
+            ),
+            vehiculo: primerTextoVehiculoRenovacion(req.body.vehiculo, unidadIndividualRenovacion?.vehiculo, datosNuevaPoliza.vehiculo, polizaAntigua.vehiculo, polizaAntigua.descripcionVehiculo),
+            placas: primerTextoVehiculoRenovacion(req.body.placas, unidadIndividualRenovacion?.placas, datosNuevaPoliza.placas, polizaAntigua.placas),
+            motor: primerTextoVehiculoRenovacion(req.body.motor, unidadIndividualRenovacion?.motor, datosNuevaPoliza.motor, polizaAntigua.motor),
             tipoPago: req.body.tipoPago || datosNuevaPoliza.tipoPago || polizaAntigua.tipoPago,
             conductoPago: req.body.conductoPago ?? polizaAntigua.conductoPago ?? '',
             tipoSeguro: req.body.tipoSeguro || polizaAntigua.tipoSeguro,
             aseguradora: req.body.aseguradora || polizaAntigua.aseguradora,
             inciso: req.body.inciso || datosNuevaPoliza.inciso || polizaAntigua.inciso,
             paquete: req.body.paquete || datosNuevaPoliza.paquete || polizaAntigua.paquete,
-            primaTotal: tipoPolizaRenovacion === 'Flotilla' && unidadesRenovacion.length > 0
+            primaTotal: tipoPolizaRenovacion === 'Flotilla'
+                && unidadesRenovacion.length > 0
+                && usarImportesUnidadesRenovacion
                 ? sumarPrimaUnidadesFlotilla(unidadesRenovacion, 'primaTotal')
                 : montoRenovacion('primaTotal', datosNuevaPoliza.primaTotal ?? unidadIndividualRenovacion?.primaTotal ?? polizaAntigua.primaTotal),
-            primaNeta: tipoPolizaRenovacion === 'Flotilla' && unidadesRenovacion.length > 0
+            primaNeta: tipoPolizaRenovacion === 'Flotilla'
+                && unidadesRenovacion.length > 0
+                && usarImportesUnidadesRenovacion
                 ? sumarPrimaUnidadesFlotilla(unidadesRenovacion, 'primaNeta')
                 : montoRenovacion('primaNeta', datosNuevaPoliza.primaNeta ?? unidadIndividualRenovacion?.primaNeta ?? polizaAntigua.primaNeta),
             otrosServiciosContratados: montoRenovacion('otrosServiciosContratados', req.body.otrosServiciosContratados ?? polizaAntigua.otrosServiciosContratados),
             gastosExpedicion: montoRenovacion('gastosExpedicion', datosNuevaPoliza.gastosExpedicion ?? polizaAntigua.gastosExpedicion),
-            recargoPagoFraccionado: montoRenovacion('recargoPagoFraccionado', polizaAntigua.recargoPagoFraccionado),
-            iva: montoRenovacion('iva', polizaAntigua.iva),
+            recargoPagoFraccionado: montoRenovacion('recargoPagoFraccionado', datosNuevaPoliza.recargoPagoFraccionado ?? polizaAntigua.recargoPagoFraccionado),
+            iva: montoRenovacion('iva', datosNuevaPoliza.iva ?? polizaAntigua.iva),
             moneda: req.body.moneda || polizaAntigua.moneda || 'MXN',
             emisionEnPrimerPago: req.body.emisionEnPrimerPago ?? polizaAntigua.emisionEnPrimerPago ?? false,
-            primerPago: montoRenovacion('primerPago', req.body.primerPago ?? datosNuevaPoliza.primerPago ?? polizaAntigua.primerPago),
+            primerPago: montoRenovacion('primerPago', datosNuevaPoliza.primerPago ?? polizaAntigua.primerPago),
             proximoPago: proximoPagoRenovacion,
-            montoAbono: montoRenovacion('montoAbono', req.body.montoAbono ?? polizaAntigua.montoAbono)
+            montoAbono: montoRenovacion('montoAbono', datosNuevaPoliza.montoAbono ?? polizaAntigua.montoAbono)
         };
         const esCargoAutomatico = cargoAutomatico.campos.esCargoAutomatico
             ?? (polizaAntigua.esCargoAutomatico === true);
@@ -7620,8 +7706,22 @@ const renovarPoliza = async (req, res) => {
             datosNuevaPoliza.datosTarjeta = '';
         }
 
+        const calcularDuracionPorVigencia = (inicio, fin) => {
+            const fechaInicio = inicio ? new Date(inicio) : null;
+            const fechaFin = fin ? new Date(fin) : null;
+            if (!fechaInicio || !fechaFin || Number.isNaN(fechaInicio.getTime()) || Number.isNaN(fechaFin.getTime())
+                || fechaFin < fechaInicio) return null;
+            const meses = (fechaFin.getFullYear() - fechaInicio.getFullYear()) * 12
+                + fechaFin.getMonth() - fechaInicio.getMonth()
+                + (fechaFin.getDate() > fechaInicio.getDate() ? 1 : 0);
+            return Math.max(1, meses);
+        };
+        const duracionPorVigencia = calcularDuracionPorVigencia(
+            datosNuevaPoliza.fechas?.inicio,
+            datosNuevaPoliza.fechas?.vencimiento
+        );
         const duracionMesesNueva = normalizarDuracionMeses(
-            req.body.duracionMeses ?? datosNuevaPoliza.duracionMeses ?? polizaAntigua.duracionMeses
+            req.body.duracionMeses ?? datosNuevaPoliza.duracionMeses ?? duracionPorVigencia ?? polizaAntigua.duracionMeses
         );
         if (duracionMesesNueva === null) {
             throw Object.assign(
@@ -7630,6 +7730,34 @@ const renovarPoliza = async (req, res) => {
             );
         }
         datosNuevaPoliza.duracionMeses = duracionMesesNueva;
+        const primaTotalRenovacion = tipoPolizaRenovacion === 'Flotilla'
+            && unidadesRenovacion.length > 0
+            && usarImportesUnidadesRenovacion
+            ? sumarPrimaUnidadesFlotilla(unidadesRenovacion, 'primaTotal')
+            : montoRenovacion('primaTotal', datosNuevaPoliza.primaTotal ?? polizaAntigua.primaTotal);
+        const primaNetaRenovacion = tipoPolizaRenovacion === 'Flotilla'
+            && unidadesRenovacion.length > 0
+            && usarImportesUnidadesRenovacion
+            ? sumarPrimaUnidadesFlotilla(unidadesRenovacion, 'primaNeta')
+            : montoRenovacion('primaNeta', datosNuevaPoliza.primaNeta ?? polizaAntigua.primaNeta);
+        const numeroPagosRenovacion = obtenerNumeroRecibosPorTipo(tipoPagoRenovacion, duracionMesesNueva);
+        const primerPagoRenovacion = montoRenovacion(
+            'primerPago',
+            datosNuevaPoliza.primerPago ?? (req.file ? 0 : polizaAntigua.primerPago)
+        );
+        const montoAbonoPdf = numeroPagosRenovacion > 1
+            && primerPagoRenovacion > 0
+            && primerPagoRenovacion < primaTotalRenovacion
+            ? Number(((primaTotalRenovacion - primerPagoRenovacion) / (numeroPagosRenovacion - 1)).toFixed(2))
+            : 0;
+        const montoAbonoRenovacion = montoRenovacion(
+            'montoAbono',
+            req.file ? montoAbonoPdf : datosNuevaPoliza.montoAbono ?? polizaAntigua.montoAbono
+        );
+        datosNuevaPoliza.primaTotal = primaTotalRenovacion;
+        datosNuevaPoliza.primaNeta = primaNetaRenovacion;
+        datosNuevaPoliza.primerPago = primerPagoRenovacion;
+        datosNuevaPoliza.montoAbono = montoAbonoRenovacion;
 
         const numeroBase = String(datosNuevaPoliza.numeroPoliza || '').trim();
         let numeroNuevo = numeroBase;
@@ -7659,21 +7787,22 @@ const renovarPoliza = async (req, res) => {
             proximoPago: datosNuevaPoliza.proximoPago || datosNuevaPoliza.fechas?.inicio || new Date()
         });
 
-        if (nuevaPoliza.tipoPago !== 'anual' || nuevaPoliza.duracionMeses > 12) {
-            nuevaPoliza.recibos = generarCalendarioRecibos(
-                nuevaPoliza.primaTotal,
-                nuevaPoliza.fechas.inicio,
-                nuevaPoliza.tipoPago,
-                nuevaPoliza.primerPago,
-                nuevaPoliza.montoAbono,
-                {
-                    duracionMeses: nuevaPoliza.duracionMeses,
-                    primaNeta: nuevaPoliza.primaNeta,
-                    otrosServiciosContratados: nuevaPoliza.otrosServiciosContratados,
-                    gastosExpedicion: nuevaPoliza.gastosExpedicion,
-                    emisionEnPrimerPago: nuevaPoliza.emisionEnPrimerPago
-                }
-            );
+        nuevaPoliza.recibos = regenerarRecibosPendientes({
+            recibosActuales: [],
+            primaTotal: nuevaPoliza.primaTotal,
+            fechaInicio: nuevaPoliza.fechas.inicio,
+            tipoPago: nuevaPoliza.tipoPago,
+            duracionMeses: nuevaPoliza.duracionMeses,
+            primerPago: nuevaPoliza.primerPago,
+            montoAbono: nuevaPoliza.montoAbono,
+            primaNeta: nuevaPoliza.primaNeta,
+            recargos: nuevaPoliza.recargoPagoFraccionado,
+            otrosServiciosContratados: nuevaPoliza.otrosServiciosContratados,
+            gastosExpedicion: nuevaPoliza.gastosExpedicion,
+            emisionEnPrimerPago: nuevaPoliza.emisionEnPrimerPago,
+            forzarRecalculo: true
+        });
+        if (nuevaPoliza.primaTotal > 0) {
             const errorImportes = validarImportesRecibos(nuevaPoliza.recibos, nuevaPoliza.primaTotal);
             if (errorImportes) {
                 throw Object.assign(new Error(errorImportes), { statusCode: 400 });
@@ -7682,7 +7811,7 @@ const renovarPoliza = async (req, res) => {
         const primerReciboPendiente = nuevaPoliza.recibos.find(
             recibo => recibo.estadoRecibo?.toLowerCase() === 'pendiente'
         );
-        if (primerReciboPendiente && !proximoPagoRenovacion) {
+        if (primerReciboPendiente) {
             nuevaPoliza.proximoPago = primerReciboPendiente.fechaVencimientoRecibo;
         }
 

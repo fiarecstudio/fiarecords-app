@@ -10478,6 +10478,47 @@ Fecha de firma: {{FECHA}}`;
     // ==================================================================
     // MODULO DE SEGUROS - MODAL DUAL PARA NUEVA PÓLIZA
     // ==================================================================
+    async function extraerDatosPdfPolizaDesdeModal() {
+        const fileInput = document.getElementById('pdfPoliza');
+        let timeoutId;
+        try {
+            const file = fileInput?.files?.[0];
+            if (!file) {
+                Swal.showValidationMessage('Selecciona un archivo PDF');
+                return;
+            }
+
+            const formData = new FormData();
+            formData.append('archivo', file);
+            const controller = new AbortController();
+            timeoutId = window.setTimeout(() => controller.abort(), 60000);
+            const responseBody = await fetchAPI('/api/polizas/extraer-datos', {
+                method: 'POST',
+                body: formData,
+                isFormData: true,
+                signal: controller.signal
+            });
+
+            if (!responseBody || !responseBody.success) {
+                const message = 'No se pudo procesar el PDF: ' + (responseBody?.message || 'Error desconocido');
+                Swal.showValidationMessage(message);
+                return;
+            }
+
+            return responseBody.datos || responseBody;
+        } catch (error) {
+            const message = error.name === 'AbortError'
+                ? 'La lectura del PDF superó el límite de 60 segundos. Intenta de nuevo.'
+                : error.message || 'No se pudo procesar el PDF.';
+            Swal.showValidationMessage(message);
+        } finally {
+            window.clearTimeout(timeoutId);
+            Swal.hideLoading();
+            Swal.enableButtons();
+            if (fileInput) fileInput.value = '';
+        }
+    }
+
     async function abrirModalNuevaPoliza() {
         const result = await Swal.fire({
             title: '¿Cómo deseas registrar la póliza?',
@@ -10508,30 +10549,7 @@ Fecha de firma: {{FECHA}}`;
             cancelButtonText: 'Cancelar',
             focusConfirm: false,
             showLoaderOnConfirm: true,
-            preConfirm: async () => {
-                const fileInput = document.getElementById('pdfPoliza');
-                const file = fileInput?.files?.[0];
-                if (!file) {
-                    Swal.showValidationMessage('Selecciona un archivo PDF');
-                    return;
-                }
-
-                const formData = new FormData();
-                formData.append('archivo', file);
-
-                const responseBody = await fetchAPI('/api/polizas/extraer-datos', {
-                    method: 'POST',
-                    body: formData,
-                    isFormData: true
-                });
-
-                if (!responseBody || !responseBody.success) {
-                    Swal.showValidationMessage('No se pudo procesar el PDF: ' + (responseBody?.message || 'Error desconocido'));
-                    return;
-                }
-
-                return responseBody.datos || responseBody;
-            },
+            preConfirm: () => extraerDatosPdfPolizaDesdeModal(),
             allowOutsideClick: () => !Swal.isLoading()
         });
 
@@ -11722,6 +11740,7 @@ Fecha de firma: {{FECHA}}`;
                                 primaTotal: nuevoCostoTotal,
                                 primaNeta: nuevaPrimaNeta,
                                 otrosServicios: nuevosOtrosServicios,
+                                recargo: parseFloat(document.getElementById('poliza-recargo-fraccionado').value) || 0,
                                 derechoEmision: nuevoGastosExpedicion,
                                 tipoPago: nuevoTipoPago,
                                 duracionMeses: nuevaDuracionMeses,
@@ -11778,6 +11797,19 @@ Fecha de firma: {{FECHA}}`;
                     document.getElementById('resumenFinancieroPoliza').hidden = false;
                     return true;
                 };
+                const sincronizarAbonoRenovacion = () => {
+                    if (!window.polizaARenovar) return;
+                    const total = Number(document.getElementById('poliza-prima').value);
+                    const primerPago = Number(document.getElementById('poliza-primer-pago').value);
+                    const duracion = Number(document.getElementById('duracionMeses').value);
+                    const frecuencia = document.getElementById('poliza-tipo-pago').value || 'anual';
+                    const intervalo = { mensual: 1, trimestral: 3, semestral: 6, anual: 12, contado: 12 }[frecuencia] || 12;
+                    const cantidad = frecuencia === 'contado' ? 1 : Math.ceil(duracion / intervalo);
+                    if (cantidad <= 1 || !Number.isFinite(total) || !Number.isFinite(primerPago)
+                        || primerPago < 0 || primerPago > total) return;
+                    const campoAbono = document.getElementById('poliza-monto-abono');
+                    if (campoAbono) campoAbono.value = ((total - primerPago) / (cantidad - 1)).toFixed(2);
+                };
                 document.getElementById('poliza-forzar-recalculo')?.addEventListener('change', () => {
                     actualizarVistaPreviaRecibos({ mostrarError: true });
                 });
@@ -11788,6 +11820,7 @@ Fecha de firma: {{FECHA}}`;
                 ['input', 'change'].forEach(tipoEvento => {
                     ['poliza-prima', 'poliza-moneda', 'poliza-prima-neta', 'poliza-otros-servicios', 'gastosExpedicion', 'poliza-tipo-pago', 'duracionMeses', 'poliza-inicio', 'poliza-monto-abono', 'poliza-primer-pago']
                         .forEach(id => document.getElementById(id)?.addEventListener(tipoEvento, () => {
+                            if (id === 'poliza-primer-pago') sincronizarAbonoRenovacion();
                             actualizarVistaPreviaRecibos();
                         }));
                 });
@@ -11803,6 +11836,7 @@ Fecha de firma: {{FECHA}}`;
                     montoPrimerReciboManual = monto;
                     const campoPrimerPago = document.getElementById('poliza-primer-pago');
                     if (campoPrimerPago) campoPrimerPago.value = String(monto);
+                    sincronizarAbonoRenovacion();
                     actualizarVistaPreviaRecibos({ mostrarError: true });
                 });
                 const guardarBorrador = () => {
@@ -11829,7 +11863,7 @@ Fecha de firma: {{FECHA}}`;
                 popup.addEventListener('input', guardarBorrador);
                 popup.addEventListener('change', guardarBorrador);
                 guardarBorrador();
-                if (borradorPoliza) await actualizarVistaPreviaRecibos();
+                if (borradorPoliza || window.polizaARenovar) await actualizarVistaPreviaRecibos();
             },
             preConfirm: async () => {
                 const numero = document.getElementById('poliza-numero').value.trim();
@@ -11942,6 +11976,9 @@ Fecha de firma: {{FECHA}}`;
                         && Array.isArray(datosPrellenados.unidadesFlotilla)
                         ? { unidadesFlotilla: datosPrellenados.unidadesFlotilla }
                         : {}),
+                    ...(!editando && window.polizaARenovar
+                        ? { unidadesFlotillaExtraidasPdf: datosPrellenados.unidadesFlotillaExtraidasPdf === true }
+                        : {}),
                     fechas: {
                         inicio: parseInputDate(fechaInicio),
                         vencimiento: parseInputDate(fechaVencimiento)
@@ -11952,11 +11989,15 @@ Fecha de firma: {{FECHA}}`;
                     moneda,
                     primaNeta: primaNeta ? parseFloat(primaNeta) : 0,
                     otrosServiciosContratados: otrosServiciosContratadosMonto,
-                    gastosExpedicion: gastosExpedicion ? parseFloat(gastosExpedicion) : null,
+                    gastosExpedicion: gastosExpedicion
+                        ? parseFloat(gastosExpedicion)
+                        : window.polizaARenovar ? 0 : null,
                     recargoPagoFraccionado: recargoPagoFraccionado ? parseFloat(recargoPagoFraccionado) : 0,
                     iva: iva ? parseFloat(iva) : 0,
                     emisionEnPrimerPago,
-                    montoAbono: montoAbono ? parseFloat(montoAbono) : null,
+                    montoAbono: montoAbono
+                        ? parseFloat(montoAbono)
+                        : window.polizaARenovar ? 0 : null,
                     primerPago: primerPago === '' ? 0 : parseFloat(primerPago),
                     diasAnticipacionAviso: diasAnticipacionAviso ? parseInt(diasAnticipacionAviso) : 3,
                     diasGracia: diasGracia ? parseInt(diasGracia) : 30,
@@ -12096,11 +12137,40 @@ Fecha de firma: {{FECHA}}`;
                     showToast('La póliza se guardó, pero no se pudo limpiar su borrador local.', 'warning');
                 }
             }
-            await Swal.fire('Éxito', window.polizaARenovar ? 'Póliza renovada correctamente' : 'Póliza registrada correctamente', 'success');
             const polizaCreada = responseBody?.poliza
                 || responseBody?.data?.poliza
                 || responseBody?.data
                 || responseBody;
+            if (esRenovacion) {
+                const fechasRenovacion = polizaCreada?.fechas || formValues.fechas || {};
+                const fechaLegible = valor => {
+                    const fecha = valor ? new Date(valor) : null;
+                    return fecha && !Number.isNaN(fecha.getTime())
+                        ? fecha.toLocaleDateString('es-MX', { timeZone: 'UTC' })
+                        : 'No disponible';
+                };
+                const recibosRenovacion = Array.isArray(polizaCreada?.recibos) ? polizaCreada.recibos : [];
+                const filasRecibos = recibosRenovacion.map(recibo => `<tr>
+                    <td>${escapeHTML(recibo.numeroRecibo || 'Recibo')}</td>
+                    <td>${formatCurrency(recibo.montoRecibo || 0, polizaCreada.moneda || formValues.moneda || 'MXN')}</td>
+                    <td>${fechaLegible(recibo.fechaVencimientoRecibo)}</td>
+                    <td>${escapeHTML(recibo.estadoRecibo || 'pendiente')}</td>
+                </tr>`).join('');
+                await Swal.fire({
+                    title: 'Renovación exitosa',
+                    icon: 'success',
+                    html: `<p class="text-start">Vigencia: <strong>${fechaLegible(fechasRenovacion.inicio)} - ${fechaLegible(fechasRenovacion.vencimiento)}</strong><br>
+                        Prima total: <strong>${formatCurrency(polizaCreada.primaTotal || 0, polizaCreada.moneda || formValues.moneda || 'MXN')}</strong><br>
+                        Número de recibos: <strong>${recibosRenovacion.length}</strong></p>
+                        <div class="table-responsive text-start" style="max-height: 280px; overflow-y: auto;">
+                            <table class="table table-sm table-bordered mb-0"><thead><tr><th>Recibo</th><th>Importe</th><th>Vencimiento</th><th>Estado</th></tr></thead>
+                                <tbody>${filasRecibos || '<tr><td colspan="4">No se generaron recibos.</td></tr>'}</tbody>
+                            </table>
+                        </div>`
+                });
+            } else {
+                await Swal.fire('Éxito', 'Póliza registrada correctamente', 'success');
+            }
             const polizaCreadaId = polizaCreada?._id;
             if (!esRenovacion && formValues.tipoPoliza === 'Flotilla' && !responseBody?.offline) {
                 if (polizaCreadaId) {
@@ -19957,8 +20027,21 @@ Fecha de firma: {{FECHA}}`;
                 const mes = /^\d+$/.test(partes[2]) ? partes[2].padStart(2, '0') : meses[partes[2].toLowerCase()];
                 return mes ? `${partes[3]}-${mes}-${partes[1].padStart(2, '0')}` : '';
             };
-            const importeExtraido = (campo, respaldo) =>
-                Number(extraidos[campo]) > 0 ? Number(extraidos[campo]) : Number(respaldo) || 0;
+            const importeExtraido = (campo, respaldo) => {
+                if (Object.prototype.hasOwnProperty.call(extraidos, campo)) {
+                    const importe = Number(extraidos[campo]);
+                    if (Number.isFinite(importe)) return importe;
+                }
+                return Number(respaldo) || 0;
+            };
+            const textoVehiculoValido = value => {
+                const texto = typeof value === 'string' ? value.trim() : '';
+                const clave = texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+                return texto && !/^(?:N\/?A|N\/?D|NO APLICA|NO DISPONIBLE|SIN DATOS?|DESCONOCID[OA]|UNKNOWN|NULL|UNDEFINED|0+|[-–—.]+)$/i.test(clave)
+                    ? texto
+                    : '';
+            };
+            const conservarTextoVehiculo = (...values) => values.map(textoVehiculoValido).find(Boolean) || '';
             const fechasOriginales = original.fechas || {};
             const unidadesDetectadas = Array.isArray(extraidos.unidadesFlotilla)
                 ? extraidos.unidadesFlotilla
@@ -19977,15 +20060,78 @@ Fecha de firma: {{FECHA}}`;
                 (total, unidad) => total + (Number(unidad.primaTotal) || 0),
                 0
             );
+            const unidadesOriginales = Array.isArray(original.unidadesFlotilla) ? original.unidadesFlotilla : [];
+            const identidadUnidad = unidad => [unidad?.serie, unidad?.placas, unidad?.inciso]
+                .map(valor => textoVehiculoValido(String(valor || '')).toUpperCase())
+                .find(Boolean) || '';
+            const unidadesConDatosHeredados = unidadesExtraidas.map((unidad, indice) => {
+                const identidad = identidadUnidad(unidad);
+                const anterior = unidadesOriginales.find(unidadAnterior =>
+                    identidad && identidadUnidad(unidadAnterior) === identidad
+                ) || unidadesOriginales[indice] || {};
+                return {
+                    ...anterior,
+                    ...unidad,
+                    vehiculo: conservarTextoVehiculo(unidad.vehiculo, anterior.vehiculo),
+                    serie: conservarTextoVehiculo(unidad.serie, anterior.serie),
+                    motor: conservarTextoVehiculo(unidad.motor, anterior.motor),
+                    placas: conservarTextoVehiculo(unidad.placas, anterior.placas),
+                    modelo: conservarTextoVehiculo(unidad.modelo, anterior.modelo)
+                };
+            });
+            const flotillaOriginal = original.tipoPoliza === 'Flotilla' || unidadesOriginales.length > 1;
             const flotillaExtraida = unidadesDetectadas.length > 1
-                || (unidadesDetectadas.length === 0 && extraidos.esFlotilla === true);
-            const tipoPolizaExtraida = unidadesDetectadas.length === 1
+                || (unidadesDetectadas.length === 0 && (extraidos.esFlotilla === true || flotillaOriginal));
+            const tipoPolizaExtraida = unidadesDetectadas.length === 1 && !flotillaOriginal
                 ? 'Individual'
-                : unidadesExtraidas.length > 1 || extraidos.esFlotilla === true
+                : unidadesExtraidas.length > 1 || extraidos.esFlotilla === true || flotillaOriginal
                 ? 'Flotilla'
                 : extraidos.esFlotilla === false
-                    ? 'Individual'
+                    ? flotillaOriginal ? 'Flotilla' : 'Individual'
                     : original.tipoPoliza || 'Individual';
+            const unidadesParaFormulario = unidadesConDatosHeredados.length > 0
+                ? unidadesConDatosHeredados
+                : flotillaOriginal ? unidadesOriginales : [];
+            const fechaInicioNueva = fechaInput(extraidos.fechaInicio || extraidos.inicioVigencia);
+            const fechaVencimientoNueva = fechaInput(extraidos.fechaVencimiento || extraidos.finVigencia);
+            const calcularDuracionVigencia = (inicio, fin) => {
+                if (!inicio || !fin) return null;
+                const fechaInicioDate = new Date(`${inicio}T12:00:00`);
+                const fechaFinDate = new Date(`${fin}T12:00:00`);
+                if (Number.isNaN(fechaInicioDate.getTime()) || Number.isNaN(fechaFinDate.getTime()) || fechaFinDate < fechaInicioDate) return null;
+                const meses = (fechaFinDate.getFullYear() - fechaInicioDate.getFullYear()) * 12
+                    + fechaFinDate.getMonth() - fechaInicioDate.getMonth()
+                    + (fechaFinDate.getDate() > fechaInicioDate.getDate() ? 1 : 0);
+                return Math.max(1, meses);
+            };
+            const duracionMesesNueva = calcularDuracionVigencia(fechaInicioNueva, fechaVencimientoNueva)
+                || Number(original.duracionMeses)
+                || 12;
+            const tipoPagoNuevo = extraidos.formaPago
+                ? extraidos.tipoPago || original.tipoPago || 'anual'
+                : original.tipoPago || extraidos.tipoPago || 'anual';
+            const primaTotalNueva = unidadesExtraidas.length
+                ? primaTotalFlotilla
+                : unidadIndividualExtraida
+                    ? Number(extraidos.primaTotal) || Number(unidadIndividualExtraida.primaTotal) || 0
+                    : flotillaExtraida
+                        ? importeExtraido('primaTotal', 0)
+                        : importeExtraido('primaTotal', original.primaTotal);
+            const primaNetaNueva = unidadesExtraidas.length
+                ? primaNetaFlotilla
+                : unidadIndividualExtraida
+                    ? Number(extraidos.primaNeta) || Number(unidadIndividualExtraida.primaNeta) || 0
+                    : flotillaExtraida
+                        ? importeExtraido('primaNeta', 0)
+                        : importeExtraido('primaNeta', original.primaNeta);
+            const numeroPagosNuevo = tipoPagoNuevo === 'contado'
+                ? 1
+                : Math.ceil(duracionMesesNueva / ({ mensual: 1, trimestral: 3, semestral: 6, anual: 12 }[tipoPagoNuevo] || 12));
+            const primerPagoNuevo = importeExtraido('primerPago', original.primerPago);
+            const saldoAbonos = primaTotalNueva - primerPagoNuevo;
+            const montoAbonoNuevo = numeroPagosNuevo > 1 && primerPagoNuevo > 0 && saldoAbonos >= 0
+                ? Math.round((saldoAbonos / (numeroPagosNuevo - 1) + Number.EPSILON) * 100) / 100
+                : 0;
             const polizaFormulario = {
                 ...original,
                 numeroPoliza: extraidos.numeroPoliza || original.numeroPoliza || '',
@@ -20000,41 +20146,34 @@ Fecha de firma: {{FECHA}}`;
                 inciso: extraidos.inciso || original.inciso || '1',
                 paquete: extraidos.paquete || original.paquete || '',
                 tipoPoliza: tipoPolizaExtraida,
-                unidadesFlotilla: unidadesExtraidas,
-                numeroSerie: extraidos.numeroSerie || extraidos.serie || unidadIndividualExtraida?.serie || original.numeroSerie || '',
-                descripcionVehiculo: extraidos.descripcionVehiculo
-                    || [extraidos.vehiculo, extraidos.modelo].filter(Boolean).join(' ')
-                    || [unidadIndividualExtraida?.vehiculo, unidadIndividualExtraida?.modelo].filter(Boolean).join(' ')
-                    || original.descripcionVehiculo || '',
-                vehiculo: extraidos.vehiculo || unidadIndividualExtraida?.vehiculo || original.vehiculo || original.descripcionVehiculo || '',
-                placas: extraidos.placas || unidadIndividualExtraida?.placas || original.placas || '',
-                motor: extraidos.motor || unidadIndividualExtraida?.motor || original.motor || '',
-                tipoPago: extraidos.tipoPago || original.tipoPago || 'anual',
+                unidadesFlotilla: unidadesParaFormulario,
+                unidadesFlotillaExtraidasPdf: unidadesExtraidas.length > 1,
+                numeroSerie: conservarTextoVehiculo(extraidos.numeroSerie, extraidos.serie, unidadIndividualExtraida?.serie, original.numeroSerie),
+                descripcionVehiculo: conservarTextoVehiculo(
+                    extraidos.descripcionVehiculo,
+                    [textoVehiculoValido(extraidos.vehiculo), textoVehiculoValido(extraidos.modelo)].filter(Boolean).join(' '),
+                    [unidadIndividualExtraida?.vehiculo, unidadIndividualExtraida?.modelo].filter(Boolean).join(' '),
+                    original.descripcionVehiculo
+                ),
+                vehiculo: conservarTextoVehiculo(extraidos.vehiculo, unidadIndividualExtraida?.vehiculo, original.vehiculo, original.descripcionVehiculo),
+                placas: conservarTextoVehiculo(extraidos.placas, unidadIndividualExtraida?.placas, original.placas),
+                motor: conservarTextoVehiculo(extraidos.motor, unidadIndividualExtraida?.motor, original.motor),
+                tipoPago: tipoPagoNuevo,
                 conductoPago: extraidos.conductoPago || extraidos.formaPago || original.conductoPago || '',
-                fechaInicio: fechaInput(extraidos.fechaInicio || extraidos.inicioVigencia) || fechaInput(fechasOriginales.inicio),
-                fechaVencimiento: fechaInput(extraidos.fechaVencimiento || extraidos.finVigencia) || fechaInput(fechasOriginales.vencimiento),
-                primaTotal: unidadesExtraidas.length
-                    ? primaTotalFlotilla
-                    : unidadIndividualExtraida
-                        ? Number(extraidos.primaTotal) || Number(unidadIndividualExtraida.primaTotal) || 0
-                    : flotillaExtraida
-                        ? Number(extraidos.primaTotal) || 0
-                        : importeExtraido('primaTotal', original.primaTotal),
-                primaNeta: unidadesExtraidas.length
-                    ? primaNetaFlotilla
-                    : unidadIndividualExtraida
-                        ? Number(extraidos.primaNeta) || Number(unidadIndividualExtraida.primaNeta) || 0
-                    : flotillaExtraida
-                        ? Number(extraidos.primaNeta) || 0
-                        : importeExtraido('primaNeta', original.primaNeta),
+                fechaInicio: fechaInicioNueva,
+                fechaVencimiento: fechaVencimientoNueva,
+                duracionMeses: duracionMesesNueva,
+                primaTotal: primaTotalNueva,
+                primaNeta: primaNetaNueva,
                 gastosExpedicion: flotillaExtraida
-                    ? Number(extraidos.gastosExpedicion ?? extraidos.derechoPoliza) || 0
-                    : importeExtraido('gastosExpedicion', extraidos.derechoPoliza || original.gastosExpedicion),
+                    ? importeExtraido('gastosExpedicion', extraidos.derechoPoliza ?? 0)
+                    : importeExtraido('gastosExpedicion', extraidos.derechoPoliza ?? original.gastosExpedicion),
                 recargoPagoFraccionado: flotillaExtraida
-                    ? Number(extraidos.recargoPagoFraccionado ?? extraidos.recargos) || 0
-                    : importeExtraido('recargoPagoFraccionado', extraidos.recargos || original.recargoPagoFraccionado),
-                iva: flotillaExtraida ? Number(extraidos.iva) || 0 : importeExtraido('iva', original.iva),
-                primerPago: Number(extraidos.primerPago) || Number(original.primerPago) || 0,
+                    ? importeExtraido('recargoPagoFraccionado', extraidos.recargos ?? 0)
+                    : importeExtraido('recargoPagoFraccionado', extraidos.recargos ?? original.recargoPagoFraccionado),
+                iva: importeExtraido('iva', original.iva),
+                primerPago: primerPagoNuevo,
+                montoAbono: montoAbonoNuevo,
                 proximoPago: extraidos.proximoPago || original.proximoPago || '',
                 asesorId: original.asesorId?._id || original.asesorId || '',
                 asesorNombre: (original.asesorNombre && original.asesorNombre !== 'General')
@@ -20265,30 +20404,7 @@ Fecha de firma: {{FECHA}}`;
             cancelButtonText: 'Cancelar',
             focusConfirm: false,
             showLoaderOnConfirm: true,
-            preConfirm: async () => {
-                const fileInput = document.getElementById('pdfPoliza');
-                const file = fileInput?.files?.[0];
-                if (!file) {
-                    Swal.showValidationMessage('Selecciona un archivo PDF');
-                    return;
-                }
-
-                const formData = new FormData();
-                formData.append('archivo', file);
-
-                const responseBody = await fetchAPI('/api/polizas/extraer-datos', {
-                    method: 'POST',
-                    body: formData,
-                    isFormData: true
-                });
-
-                if (!responseBody || !responseBody.success) {
-                    Swal.showValidationMessage('No se pudo procesar el PDF: ' + (responseBody?.message || 'Error desconocido'));
-                    return;
-                }
-
-                return responseBody.datos || responseBody;
-            }
+            preConfirm: () => extraerDatosPdfPolizaDesdeModal()
         });
 
         if (pdfResult.isConfirmed && pdfResult.value) {

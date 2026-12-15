@@ -269,6 +269,17 @@ const extraerDatosPdf = async (req, res) => {
         return res.json({ success: true, datos });
     } catch (error) {
         console.error('[Extraer Datos PDF] Error:', error.message);
+        const errorDetails = [error.code, error.status, error.statusCode, error.message]
+            .filter(Boolean)
+            .map(value => String(value))
+            .join(' ');
+        if (error.code === 'GEMINI_TEMPORARILY_SATURATED'
+            || /"code"\s*:\s*503|\b503\b|\b429\b|\bUNAVAILABLE\b|\bRESOURCE_EXHAUSTED\b|high\s+demand/i.test(errorDetails)) {
+            return res.status(503).json({
+                success: false,
+                message: 'Los servidores de lectura con IA están saturados en este momento. Presiona "Procesar" nuevamente en unos segundos.'
+            });
+        }
         return res.status(error.statusCode || 500).json({
             success: false,
             message: error.message || 'No se pudo extraer la póliza del PDF.'
