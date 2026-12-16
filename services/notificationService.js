@@ -52,10 +52,14 @@ async function enviarEmail({ empresaId, destinatario, cc, asunto, cuerpo, replyT
     const empresa = await Empresa.findById(empresaId);
     const configEmpresa = empresa?.notificaciones?.email;
     const config = configEmpresa?.enabled ? configEmpresa : {};
-    const apiKey = config.smtpPass || process.env.SMTP_PASS || process.env.BREVO_API_KEY;
+    const apiKey = [
+        process.env.BREVO_API_KEY?.trim(),
+        configEmpresa?.smtpPass?.trim(),
+        process.env.SMTP_PASS?.trim()
+    ].find(key => key?.startsWith('xkeysib-'));
 
     if (!apiKey) {
-        throw new Error('No se configuró la API key de Brevo. Configúrala en las notificaciones de la empresa o en BREVO_API_KEY.');
+        throw new Error('No se encontró una BREVO_API_KEY válida (debe iniciar con xkeysib-).');
     }
 
     const payload = {
