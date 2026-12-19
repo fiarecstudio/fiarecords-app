@@ -10495,6 +10495,27 @@ Fecha de firma: {{FECHA}}`;
     // ==================================================================
     // MODULO DE SEGUROS - MODAL DUAL PARA NUEVA PÓLIZA
     // ==================================================================
+    let archivoPolizaDrivePendiente = null;
+
+    async function subirDocumentoPolizaDrive(polizaId, archivo, tipo) {
+        const formData = new FormData();
+        formData.append('tipo', tipo);
+        formData.append('archivo', archivo, archivo.name || 'poliza.pdf');
+        const respuesta = await fetchAPI(
+            `/api/polizas/${encodeURIComponent(polizaId)}/documentos-drive`,
+            {
+                method: 'POST',
+                body: formData,
+                isFormData: true,
+                skipOfflineQueue: true
+            }
+        );
+        if (!respuesta?.success || !['uploaded', 'reused'].includes(respuesta.driveStatus)) {
+            throw new Error(respuesta?.error || 'Drive no confirmó el almacenamiento del documento.');
+        }
+        return respuesta;
+    }
+
     async function extraerDatosPdfPolizaDesdeModal() {
         const fileInput = document.getElementById('pdfPoliza');
         let timeoutId;
@@ -10522,6 +10543,7 @@ Fecha de firma: {{FECHA}}`;
                 return;
             }
 
+            archivoPolizaDrivePendiente = file;
             return responseBody.datos || responseBody;
         } catch (error) {
             const message = error.name === 'AbortError'
@@ -10537,6 +10559,7 @@ Fecha de firma: {{FECHA}}`;
     }
 
     async function abrirModalNuevaPoliza() {
+        archivoPolizaDrivePendiente = null;
         const result = await Swal.fire({
             title: '¿Cómo deseas registrar la póliza?',
             icon: 'question',
@@ -11321,10 +11344,21 @@ Fecha de firma: {{FECHA}}`;
         if (Number.isNaN(fecha.getTime())) return '—';
         const fechaISO = String(valor);
         const esFechaSinHora = /^\d{4}-\d{2}-\d{2}$/.test(fechaISO)
-            || /^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?Z$/.test(fechaISO);
+            || /^\d{4}-\d{2}-\d{2}T(?:00|12):00:00(?:\.000)?Z$/.test(fechaISO);
         return esFechaSinHora
-            ? fecha.toLocaleDateString('es-MX', { timeZone: 'UTC' })
-            : fecha.toLocaleString('es-MX');
+            ? fecha.toLocaleDateString('es-MX', {
+                day: '2-digit',
+                month: '2-digit',
+                year: 'numeric',
+                timeZone: 'UTC'
+            })
+            : fecha.toLocaleString('es-MX', {
+                day: '2-digit',
+                month: '2-digit',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit'
+            });
     }
 
     function obtenerClaveBorradorPoliza(clienteId) {
@@ -11338,6 +11372,8 @@ Fecha de firma: {{FECHA}}`;
     }
 
     async function abrirModalPoliza(poliza = null, datosIniciales = {}) {
+        const archivoPdfDriveActual = archivoPolizaDrivePendiente;
+        archivoPolizaDrivePendiente = null;
         const editando = Boolean(poliza?._id);
         const datosPrellenadosBase = editando ? {
             ...poliza,
@@ -11402,6 +11438,9 @@ Fecha de firma: {{FECHA}}`;
             }
         }
         const clienteId = datosPrellenados.clienteId || null;
+        const flotillaIdFormulario = datosPrellenados.flotillaId?._id
+            || datosPrellenados.flotillaId
+            || null;
         const estadoFormulario = datosPrellenados.estado || 'Activa';
         const tipoPolizaFormulario = datosPrellenados.tipoPoliza === 'Flotilla'
             || (Array.isArray(datosPrellenados.unidadesFlotilla) && datosPrellenados.unidadesFlotilla.length > 1)
@@ -11474,6 +11513,22 @@ Fecha de firma: {{FECHA}}`;
                         </div>
                     </div>
                     <input type="hidden" id="poliza-cliente-id" value="${escapeHTML(clienteId || '')}">
+                    <div id="poliza-flotilla-selector-wrap" class="mb-3 ${tipoPolizaFormulario === 'Flotilla' ? '' : 'd-none'}">
+                        <label class="form-label" for="poliza-flotilla-select">Agrupar en flotilla (opcional)</label>
+                        <select id="poliza-flotilla-select" class="swal2-input">
+                            <option value="">Sin agrupación</option>
+                            <option value="__crear__">+ Crear nueva flotilla</option>
+                        </select>
+                        <div id="poliza-flotilla-nueva-wrap" class="mt-2 d-none">
+                            <input id="poliza-flotilla-nueva" class="form-control" maxlength="120"
+                                placeholder="Nombre de la nueva flotilla">
+                            <small class="form-text text-muted">La flotilla se asociará a este cliente.</small>
+                        </div>
+                        <small id="poliza-flotilla-sin-cliente" class="form-text text-muted d-none">
+                            Vincula primero la póliza con un cliente para agruparla en una flotilla.
+                        </small>
+                        ${window.polizaARenovar ? '<small class="form-text text-muted d-block">La renovación conserva la flotilla de la póliza anterior.</small>' : ''}
+                    </div>
                     ${resumenFlotillaPdf}
                     <div class="mb-3">
                         <label class="form-label" for="poliza-numero">Número de Póliza *</label>
@@ -11709,8 +11764,43 @@ Fecha de firma: {{FECHA}}`;
                     document.querySelectorAll('.poliza-vehicle-fields').forEach(contenedor => {
                         contenedor.classList.toggle('d-none', esFlotilla);
                     });
+                    document.getElementById('poliza-flotilla-selector-wrap')
+                        ?.classList.toggle('d-none', !esFlotilla);
                 };
-                selectorTipoPoliza?.addEventListener('change', actualizarCamposVehiculo);
+                const selectorFlotilla = document.getElementById('poliza-flotilla-select');
+                const campoNombreFlotilla = document.getElementById('poliza-flotilla-nueva-wrap');
+                const clienteIdFlotilla = document.getElementById('poliza-cliente-id')?.value || '';
+                const actualizarSelectorFlotilla = async () => {
+                    if (!selectorFlotilla || !clienteIdFlotilla) {
+                        document.getElementById('poliza-flotilla-sin-cliente')?.classList.remove('d-none');
+                        if (selectorFlotilla) selectorFlotilla.disabled = true;
+                        return;
+                    }
+                    try {
+                        const respuesta = await fetchAPI(
+                            `/api/polizas/flotillas/cliente/${encodeURIComponent(clienteIdFlotilla)}`
+                        );
+                        const flotillas = Array.isArray(respuesta?.flotillas) ? respuesta.flotillas : [];
+                        selectorFlotilla.innerHTML = `<option value="">Sin agrupación</option>
+                            ${flotillas.map(flotilla => `<option value="${escapeHTML(flotilla._id)}">${escapeHTML(flotilla.nombre)}</option>`).join('')}
+                            <option value="__crear__">+ Crear nueva flotilla</option>`;
+                        if (flotillaIdFormulario) selectorFlotilla.value = String(flotillaIdFormulario);
+                        if (window.polizaARenovar) selectorFlotilla.disabled = true;
+                        document.getElementById('poliza-flotilla-sin-cliente')?.classList.add('d-none');
+                    } catch (error) {
+                        console.error('[abrirModalPoliza] No se pudieron cargar las flotillas:', error);
+                        selectorFlotilla.innerHTML = '<option value="">Sin agrupación</option>';
+                        showToast('No se pudieron cargar las flotillas de este cliente.', 'warning');
+                    }
+                };
+                selectorFlotilla?.addEventListener('change', () => {
+                    campoNombreFlotilla?.classList.toggle('d-none', selectorFlotilla.value !== '__crear__');
+                });
+                if (selectorTipoPoliza?.value === 'Flotilla') await actualizarSelectorFlotilla();
+                selectorTipoPoliza?.addEventListener('change', () => {
+                    actualizarCamposVehiculo();
+                    if (selectorTipoPoliza.value === 'Flotilla') actualizarSelectorFlotilla();
+                });
                 actualizarCamposVehiculo();
                 document.getElementById('btnGestionarFlotilla')?.addEventListener('click', async () => {
                     Swal.close();
@@ -11942,6 +12032,7 @@ Fecha de firma: {{FECHA}}`;
                     || datosPrellenados.asesorId
                     || null;
                 const clienteIdValue = document.getElementById('poliza-cliente-id').value || null;
+                let flotillaIdValue = null;
 
                 if (!numero || !cliente || !aseguradora || !tipoSeguro || !fechaInicio || !fechaVencimiento || !primaTotal) {
                     Swal.showValidationMessage('Por favor completa todos los campos obligatorios');
@@ -11964,6 +12055,33 @@ Fecha de firma: {{FECHA}}`;
                 if (datosTarjeta.length > 120 || contieneCodigoSeguridad) {
                     Swal.showValidationMessage('No ingreses el CVV/CVC y limita los datos de tarjeta a 120 caracteres.');
                     return;
+                }
+                if (tipoPoliza === 'Flotilla') {
+                    const selectorFlotilla = document.getElementById('poliza-flotilla-select');
+                    if (selectorFlotilla?.value === '__crear__') {
+                        const nombreFlotilla = document.getElementById('poliza-flotilla-nueva')?.value.trim() || '';
+                        if (!clienteIdValue) {
+                            Swal.showValidationMessage('Vincula primero la póliza con un cliente para crear una flotilla.');
+                            return;
+                        }
+                        if (!nombreFlotilla || nombreFlotilla.length > 120) {
+                            Swal.showValidationMessage('Escribe un nombre de flotilla de hasta 120 caracteres.');
+                            return;
+                        }
+                        try {
+                            const respuestaFlotilla = await fetchAPI('/api/polizas/flotillas', {
+                                method: 'POST',
+                                body: JSON.stringify({ clienteId: clienteIdValue, nombre: nombreFlotilla })
+                            });
+                            flotillaIdValue = respuestaFlotilla?.flotilla?._id || null;
+                            if (!flotillaIdValue) throw new Error('No se recibió el identificador de la flotilla creada.');
+                        } catch (error) {
+                            Swal.showValidationMessage(error.message || 'No se pudo crear la flotilla.');
+                            return;
+                        }
+                    } else {
+                        flotillaIdValue = selectorFlotilla?.value || null;
+                    }
                 }
 
                 if (editando) asesorIdCambio = asesorId;
@@ -11997,6 +12115,7 @@ Fecha de firma: {{FECHA}}`;
                     paquete,
                     tipoSeguro,
                     tipoPoliza,
+                    flotillaId: flotillaIdValue,
                     ...(!editando
                         && Array.isArray(datosPrellenados.unidadesFlotilla)
                         ? { unidadesFlotilla: datosPrellenados.unidadesFlotilla }
@@ -12166,6 +12285,44 @@ Fecha de firma: {{FECHA}}`;
                 || responseBody?.data?.poliza
                 || responseBody?.data
                 || responseBody;
+            const polizaCreadaId = polizaCreada?._id;
+            let driveDocumentoStatus = responseBody?.driveStatus || 'skipped';
+            let driveDocumentoError = responseBody?.driveError || null;
+            if (!responseBody?.offline
+                && archivoPdfDriveActual
+                && polizaCreadaId
+                && !['uploaded', 'reused', 'error'].includes(driveDocumentoStatus)) {
+                try {
+                    const resultadoDrive = await subirDocumentoPolizaDrive(
+                        polizaCreadaId,
+                        archivoPdfDriveActual,
+                        esRenovacion ? 'renovacion' : 'poliza'
+                    );
+                    driveDocumentoStatus = resultadoDrive.driveStatus;
+                } catch (error) {
+                    driveDocumentoStatus = 'error';
+                    driveDocumentoError = error.message || 'No se pudo guardar el PDF en Drive.';
+                }
+            }
+            if (archivoPdfDriveActual
+                && !polizaCreadaId
+                && !['uploaded', 'reused', 'error'].includes(driveDocumentoStatus)) {
+                driveDocumentoStatus = 'error';
+                driveDocumentoError = responseBody?.offline
+                    ? 'El registro quedó pendiente de sincronización; el PDF no se pudo enviar a Drive sin conexión.'
+                    : 'No se pudo identificar la póliza creada para guardar el PDF en Drive.';
+            }
+            const mensajeEstadoDrive = driveDocumentoStatus === 'uploaded'
+                ? 'El PDF quedó guardado de forma privada en Google Drive.'
+                : driveDocumentoStatus === 'reused'
+                    ? 'El PDF ya existía y se reutilizó el archivo privado de Google Drive.'
+                    : driveDocumentoStatus === 'error'
+                        ? `${responseBody?.offline
+                            ? 'El registro quedó pendiente de sincronización y no se subió el PDF a Google Drive'
+                            : esRenovacion
+                                ? 'La renovación sí se creó, pero falló la subida a Google Drive'
+                                : 'La póliza sí se creó, pero falló la subida a Google Drive'}: ${driveDocumentoError || 'Error desconocido'}`
+                        : 'No se adjuntó un PDF para archivar en Google Drive.';
             if (esRenovacion) {
                 const fechasRenovacion = polizaCreada?.fechas || formValues.fechas || {};
                 const fechaLegible = valor => {
@@ -12182,11 +12339,14 @@ Fecha de firma: {{FECHA}}`;
                     <td>${escapeHTML(recibo.estadoRecibo || 'pendiente')}</td>
                 </tr>`).join('');
                 await Swal.fire({
-                    title: 'Renovación exitosa',
-                    icon: 'success',
+                    title: driveDocumentoStatus === 'error'
+                        ? 'Renovación creada; error en Drive'
+                        : 'Renovación exitosa',
+                    icon: driveDocumentoStatus === 'error' ? 'warning' : 'success',
                     html: `<p class="text-start">Vigencia: <strong>${fechaLegible(fechasRenovacion.inicio)} - ${fechaLegible(fechasRenovacion.vencimiento)}</strong><br>
                         Prima total: <strong>${formatCurrency(polizaCreada.primaTotal || 0, polizaCreada.moneda || formValues.moneda || 'MXN')}</strong><br>
                         Número de recibos: <strong>${recibosRenovacion.length}</strong></p>
+                        <p class="text-start small">${escapeHTML(mensajeEstadoDrive)}</p>
                         <div class="table-responsive text-start" style="max-height: 280px; overflow-y: auto;">
                             <table class="table table-sm table-bordered mb-0"><thead><tr><th>Recibo</th><th>Importe</th><th>Vencimiento</th><th>Estado</th></tr></thead>
                                 <tbody>${filasRecibos || '<tr><td colspan="4">No se generaron recibos.</td></tr>'}</tbody>
@@ -12194,9 +12354,14 @@ Fecha de firma: {{FECHA}}`;
                         </div>`
                 });
             } else {
-                await Swal.fire('Éxito', 'Póliza registrada correctamente', 'success');
+                await Swal.fire({
+                    title: driveDocumentoStatus === 'error'
+                        ? 'Póliza registrada; error en Drive'
+                        : 'Éxito',
+                    text: `Póliza registrada correctamente. ${mensajeEstadoDrive}`,
+                    icon: driveDocumentoStatus === 'error' ? 'warning' : 'success'
+                });
             }
-            const polizaCreadaId = polizaCreada?._id;
             if (!esRenovacion && formValues.tipoPoliza === 'Flotilla' && !responseBody?.offline) {
                 if (polizaCreadaId) {
                     await abrirModalFlotilla(polizaCreadaId);
@@ -12920,6 +13085,10 @@ Fecha de firma: {{FECHA}}`;
                 p.numeroSerie ? `Serie ${p.numeroSerie}` : '',
                 p.tieneSerieDuplicada ? 'Serie duplicada' : ''
             ].filter(Boolean).map(valor => escapeHTML(valor)).join(' • ');
+            const nombreFlotilla = typeof p.flotillaId === 'object' ? p.flotillaId?.nombre : '';
+            const etiquetaFlotilla = nombreFlotilla
+                ? `<span class="badge bg-light text-secondary border ms-1">Flotilla · ${escapeHTML(nombreFlotilla)}</span>`
+                : '';
             const btnRenovar = esPendienteRenovacion
                 ? `<button type="button" class="btn btn-sm btn-warning py-0 px-2 poliza-renew-button" style="font-size: 0.75rem;" data-poliza-action="renew" data-poliza-id="${escapeHTML(p._id)}" title="Renovar póliza">↻ Renovar</button>`
                 : '';
@@ -12928,7 +13097,7 @@ Fecha de firma: {{FECHA}}`;
                 <tr data-policy-id="${polizaId}" class="poliza-row-clickable">
                     <td data-label="Cliente" class="col-cliente">
                         <div class="poliza-cliente-nombre fw-bold">${escapeHTML(p.cliente || 'N/A')}</div>
-                        <div class="poliza-cliente-detalles text-muted">${textoDetallesCliente}${badgeCargoAutomatico}</div>
+                        <div class="poliza-cliente-detalles text-muted">${textoDetallesCliente}${badgeCargoAutomatico}${etiquetaFlotilla}</div>
                     </td>
                     <td data-label="Asesor" class="col-asesor">${escapeHTML(obtenerNombreAsesorPoliza(p) || 'Sin Asesor')}</td>
                     <td data-label="Aseguradora" class="col-aseguradora">${escapeHTML(p.aseguradora || 'N/A')}</td>
@@ -16343,21 +16512,53 @@ Fecha de firma: {{FECHA}}`;
             const tablaHistorialPagos = recibosConHistorialPago.length
                 ? `<h6 class="text-start mt-4">Historial de pagos y comprobantes</h6>
                     <div class="table-responsive">
-                        <table class="table table-sm table-bordered text-start align-middle">
+                        <table class="table table-sm table-bordered text-start align-middle swal-history-table swal-history-payment-table">
+                            <colgroup><col class="history-col-receipt"><col class="history-col-date"><col class="history-col-notes"><col class="history-col-files"></colgroup>
                             <thead><tr><th>Recibo</th><th>Fecha real de pago</th><th>Notas / comentario</th><th>Comprobantes</th></tr></thead>
                             <tbody>${recibosConHistorialPago.map(({ recibo }) => {
+                                const notaTexto = String(recibo.notas || '').trim();
+                                const comentarioTexto = String(recibo.comentarioCobranza || '').trim();
+                                const comentarioDuplicado = notaTexto.localeCompare(comentarioTexto, undefined, { sensitivity: 'accent' }) === 0;
+                                const montoAjuste = Number(recibo.ajuste ?? recibo.diferenciaAjuste);
+                                const comprobantes = [...new Set([
+                                    ...(Array.isArray(recibo.comprobantes) ? recibo.comprobantes : []),
+                                    ...(Array.isArray(recibo.archivosComprobante)
+                                        ? recibo.archivosComprobante.map(archivo => archivo.url)
+                                        : []),
+                                    recibo.comprobante,
+                                    recibo.reciboUrl
+                                ].filter(url => typeof url === 'string' && url.trim()))];
                                 const notas = [
-                                    recibo.referenciaTransaccion ? `<div><strong>Referencia de transacción:</strong> ${escapeHTML(recibo.referenciaTransaccion)}</div>` : '',
-                                    recibo.notas ? `<div><strong>Notas:</strong> ${escapeHTML(recibo.notas)}</div>` : '',
-                                    recibo.comentarioCobranza ? `<div><strong>Comentario:</strong> ${escapeHTML(recibo.comentarioCobranza)}</div>` : ''
+                                    recibo.referenciaTransaccion
+                                        ? `<div class="history-payment-detail"><strong>Referencia:</strong> <span class="history-reference">${escapeHTML(recibo.referenciaTransaccion)}</span></div>`
+                                        : '',
+                                    notaTexto ? `<div><strong>Notas:</strong> ${escapeHTML(notaTexto)}</div>` : '',
+                                    comentarioTexto && !comentarioDuplicado
+                                        ? `<div><strong>Comentario:</strong> ${escapeHTML(comentarioTexto)}</div>`
+                                        : '',
+                                    recibo.liquidadoConAjuste === true
+                                        ? `<div class="small text-muted">Liquidado con ajuste${Number.isFinite(montoAjuste) ? ` (${montoAjuste > 0 ? '+' : ''}${formatCurrency(montoAjuste, poliza.moneda || 'MXN')})` : ''}${recibo.notaAjuste ? ` · ${escapeHTML(recibo.notaAjuste)}` : ''}</div>`
+                                        : ''
                                 ].filter(Boolean).join('');
-                                const comprobantes = Array.isArray(recibo.comprobantes) && recibo.comprobantes.length
-                                    ? recibo.comprobantes
-                                    : [recibo.comprobante || recibo.reciboUrl].filter(Boolean);
-                                const enlaces = comprobantes.map((url, indice) => `
-                                    <button type="button" class="btn btn-sm btn-outline-primary me-1 mb-1"
-                                        onclick="window.descargarComprobantePago('${escapeHTML(url)}')">Doc ${indice + 1}</button>
-                                `).join('');
+                                const enlaces = comprobantes.map((url, indice) => {
+                                    const metadatos = Array.isArray(recibo.archivosComprobante)
+                                        ? recibo.archivosComprobante.find(archivo => archivo.url === url)
+                                        : null;
+                                    const esPdf = metadatos?.mimeType === 'application/pdf'
+                                        || /\.pdf(?:$|\?)/i.test(metadatos?.nombreOriginal || '')
+                                        || /\.pdf(?:$|\?)/i.test(url);
+                                    const mimeType = metadatos?.mimeType || '';
+                                    const nombreArchivo = metadatos?.nombreOriginal || '';
+                                    return `<span class="history-file-actions">
+                                        ${metadatos?.vigencia ? `<small class="text-muted w-100">Vigencia ${escapeHTML(metadatos.vigencia)}</small>` : ''}
+                                        <button type="button" class="btn btn-sm btn-outline-primary me-1 mb-1 history-download-button"
+                                            onclick="window.descargarComprobantePago('${escapeHTML(url)}')">${esPdf ? 'Descargar PDF' : `Descargar ${indice + 1}`}</button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary me-1 mb-1 history-download-button"
+                                            data-history-preview-url="${escapeHTML(url)}"
+                                            data-history-preview-mime="${escapeHTML(mimeType)}"
+                                            data-history-preview-name="${escapeHTML(nombreArchivo)}">Ver</button>
+                                    </span>`;
+                                }).join('');
                                 return `<tr>
                                     <td>${escapeHTML(recibo.numeroRecibo || 'Sin número')}</td>
                                     <td class="text-nowrap">${escapeHTML(formatearFechaPagoReal(recibo.fechaPago))}</td>
@@ -16368,15 +16569,90 @@ Fecha de firma: {{FECHA}}`;
                         </table>
                     </div>`
                 : '<p class="text-muted">No hay pagos con fecha, notas o comprobantes registrados.</p>';
+            const documentosDrive = Array.isArray(poliza.documentosDrive)
+                ? poliza.documentosDrive
+                : [];
+            const polizaAnteriorId = poliza.polizaAnteriorId?._id || poliza.polizaAnteriorId;
+            const seccionRelacionRenovacion = polizaAnteriorId
+                ? `<div class="history-policy-relation text-start mt-4">
+                    <span>Esta póliza es una renovación.</span>
+                    <button type="button" class="btn btn-sm btn-outline-secondary ms-2"
+                        onclick="window.verHistorialPoliza('${escapeHTML(polizaAnteriorId)}')">Ver póliza anterior</button>
+                </div>`
+                : '';
+            const nombreFlotillaHistorial = typeof poliza.flotillaId === 'object'
+                ? poliza.flotillaId?.nombre
+                : '';
+            const seccionDocumentosPoliza = `<h6 class="text-start mt-4">Documentos de la póliza
+                    <button type="button" class="btn btn-sm btn-outline-primary ms-2"
+                        onclick="window.subirDocumentoDesdeHistorial('${escapeHTML(poliza._id)}')">Subir documento</button>
+                </h6>
+                ${documentosDrive.length
+                ? `<div class="list-group text-start">
+                        ${documentosDrive.map(documento => {
+                            const tipoDocumento = {
+                                poliza: 'Póliza',
+                                renovacion: 'Renovación',
+                                endoso: 'Endoso',
+                                otro: 'Otro'
+                            }[documento.tipo] || 'Documento';
+                            const origenDocumento = documento.origen === 'sistema' ? 'Interno' : 'Oficial';
+                            const subtipoDocumento = {
+                                endoso: 'Endoso',
+                                alta: 'Alta',
+                                baja: 'Baja',
+                                alta_masiva: 'Alta masiva'
+                            }[documento.subtipo] || '';
+                            const fechaDocumento = documento.subidoEn
+                                ? formatearFechaPagoReal(documento.subidoEn)
+                                : 'Sin fecha';
+                            const vigenciaDocumento = documento.vigencia
+                                || (poliza.fechas?.inicio && poliza.fechas?.vencimiento
+                                    ? `${new Date(poliza.fechas.inicio).getFullYear()}-${new Date(poliza.fechas.vencimiento).getFullYear()}`
+                                    : '');
+                            const urlDocumento = `/api/polizas/${encodeURIComponent(poliza._id)}/documentos-drive/${encodeURIComponent(documento.driveFileId || '')}`;
+                            const esPdf = documento.mimeType === 'application/pdf'
+                                || /\.pdf$/i.test(documento.nombreOriginal || '');
+                            return `<div class="list-group-item d-flex align-items-center justify-content-between gap-2 py-2">
+                                <span class="text-truncate"><strong>${escapeHTML(tipoDocumento)}:</strong> ${escapeHTML(documento.nombreOriginal || 'Documento')}
+                                    <span class="badge ${origenDocumento === 'Interno' ? 'bg-info-subtle text-info-emphasis' : 'bg-secondary-subtle text-secondary-emphasis'}">${origenDocumento}</span>
+                                    ${subtipoDocumento ? `<span class="badge bg-light text-secondary border">${escapeHTML(subtipoDocumento)}</span>` : ''}
+                                    ${vigenciaDocumento ? `<span class="small text-muted ms-1">· ${escapeHTML(vigenciaDocumento)}</span>` : ''}</span>
+                                <span class="small text-muted text-nowrap">${escapeHTML(fechaDocumento)}</span>
+                                <span class="history-file-actions">
+                                    <button type="button" class="btn btn-sm btn-outline-primary history-download-button"
+                                        onclick="window.descargarComprobantePago('${escapeHTML(urlDocumento)}')">${esPdf ? 'Descargar PDF' : 'Descargar'}</button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary history-download-button"
+                                        data-history-preview-url="${escapeHTML(urlDocumento)}"
+                                        data-history-preview-mime="${escapeHTML(documento.mimeType || '')}"
+                                        data-history-preview-name="${escapeHTML(documento.nombreOriginal || '')}">Ver</button>
+                                    <button type="button" class="btn btn-sm btn-outline-danger history-download-button"
+                                        onclick="window.quitarDocumentoDesdeHistorial('${escapeHTML(poliza._id)}', '${escapeHTML(documento.driveFileId || '')}')">Quitar</button>
+                                </span>
+                            </div>`;
+                        }).join('')}
+                    </div>`
+                : '<p class="small text-muted mb-0">No hay documentos de Drive registrados para esta póliza.</p>'}`;
             const html = `<div class="swal-history-content swal-history-content--large">
+                ${seccionRelacionRenovacion}
                 ${tablaComentarios}
                 ${tablaHistorialPagos}
+                ${seccionDocumentosPoliza}
             </div>`;
             await Swal.fire({
-                title: `Historial · ${escapeHTML(poliza.numeroPoliza || 'Póliza')}`,
+                title: `Historial · ${escapeHTML(poliza.numeroPoliza || 'Póliza')}${nombreFlotillaHistorial ? ` · Flotilla: ${escapeHTML(nombreFlotillaHistorial)}` : ''}`,
                 html,
-                width: 'min(90vw, 760px)',
-                confirmButtonText: 'Cerrar'
+                width: 'min(96vw, 1080px)',
+                confirmButtonText: 'Cerrar',
+                didOpen: popup => {
+                    popup.querySelectorAll('[data-history-preview-url]').forEach(button => {
+                        button.addEventListener('click', () => previsualizarDocumentoPrivado(
+                            button.dataset.historyPreviewUrl,
+                            button.dataset.historyPreviewMime,
+                            button.dataset.historyPreviewName
+                        ));
+                    });
+                }
             });
         } catch (error) {
             console.error('[verHistorialPoliza] Error:', error);
@@ -16466,7 +16742,9 @@ Fecha de firma: {{FECHA}}`;
 
     async function descargarComprobantePago(url) {
         const referencia = String(url || '');
-        if (!/^\/api\/polizas\/comprobantes\/[a-f0-9]{36}\.(?:pdf|jpg|png|xml)$/.test(referencia)) {
+        if (!/^\/api\/polizas\/comprobantes\/[a-f0-9]{36}\.(?:pdf|jpg|png|xml)$/.test(referencia)
+            && !/^\/api\/polizas\/comprobantes-drive\/[a-zA-Z0-9_-]{1,200}$/.test(referencia)
+            && !/^\/api\/polizas\/[a-zA-Z0-9_-]{1,100}\/documentos-drive\/[a-zA-Z0-9_-]{1,200}$/.test(referencia)) {
             await Swal.fire('Error', 'El enlace del comprobante no es válido.', 'error');
             return;
         }
@@ -16477,9 +16755,19 @@ Fecha de firma: {{FECHA}}`;
             });
             if (!response.ok) throw new Error('No se pudo descargar el comprobante.');
             const blob = await response.blob();
+            const disposition = response.headers.get('Content-Disposition') || '';
+            const nombreCodificado = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+            let nombreDescarga = nombreCodificado || referencia.split('/').pop();
+            if (nombreCodificado) {
+                try {
+                    nombreDescarga = decodeURIComponent(nombreCodificado);
+                } catch (_error) {
+                    nombreDescarga = referencia.split('/').pop();
+                }
+            }
             const enlace = document.createElement('a');
             enlace.href = URL.createObjectURL(blob);
-            enlace.download = referencia.split('/').pop();
+            enlace.download = nombreDescarga;
             document.body.appendChild(enlace);
             enlace.click();
             enlace.remove();
@@ -16490,7 +16778,173 @@ Fecha de firma: {{FECHA}}`;
         }
     }
 
+    function esReferenciaDocumentoPrivadoValida(referencia) {
+        return /^\/api\/polizas\/comprobantes\/[a-f0-9]{36}\.(?:pdf|jpg|png|xml)$/.test(referencia)
+            || /^\/api\/polizas\/comprobantes-drive\/[a-zA-Z0-9_-]{1,200}$/.test(referencia)
+            || /^\/api\/polizas\/[a-zA-Z0-9_-]{1,100}\/documentos-drive\/[a-zA-Z0-9_-]{1,200}$/.test(referencia);
+    }
+
+    async function previsualizarDocumentoPrivado(url, mimeType = '', nombreOriginal = '') {
+        const referencia = String(url || '');
+        if (!esReferenciaDocumentoPrivadoValida(referencia)) {
+            await Swal.fire('Error', 'El enlace del documento no es válido.', 'error');
+            return;
+        }
+        let blobUrl = null;
+        try {
+            const inlineUrl = `${referencia}?inline=1`;
+            const blob = await fetchAPI(inlineUrl, {
+                responseType: 'blob',
+                sensitive: true,
+                silent: true
+            });
+            if (!(blob instanceof Blob)) throw new Error('El servidor no devolvió un archivo válido.');
+            blobUrl = URL.createObjectURL(blob);
+            const mime = String(mimeType || blob.type || '').toLowerCase();
+            const nombre = String(nombreOriginal || referencia.split('/').pop() || 'documento')
+                .replace(/[\\/\r\n"]/g, '_');
+            const esPdf = mime === 'application/pdf' || /\.pdf(?:$|\?)/i.test(nombre);
+            const esImagen = ['image/jpeg', 'image/png'].includes(mime)
+                || /\.(?:jpg|jpeg|png)$/i.test(nombre);
+            const vistaPrevia = esPdf
+                ? `<iframe class="history-preview-frame" src="${blobUrl}" title="Vista previa del documento PDF"></iframe>`
+                : esImagen
+                    ? `<img class="history-preview-image" src="${blobUrl}" alt="${escapeHTML(nombre)}">`
+                    : '<p class="text-muted mb-0">No hay vista previa disponible para este formato. Puedes descargar el archivo.</p>';
+            await Swal.fire({
+                title: escapeHTML(nombre),
+                html: `<div class="history-preview-content">${vistaPrevia}</div>
+                    <div class="history-preview-actions">
+                        <button type="button" class="btn btn-primary" data-history-preview-download>Descargar</button>
+                        ${esPdf || esImagen
+                            ? '<button type="button" class="btn btn-outline-secondary" data-history-preview-open>Abrir en pestaña</button>'
+                            : ''}
+                    </div>`,
+                width: 'min(96vw, 1100px)',
+                confirmButtonText: 'Cerrar',
+                didOpen: popup => {
+                    popup.querySelector('[data-history-preview-download]')?.addEventListener('click', () => {
+                        const enlace = document.createElement('a');
+                        enlace.href = blobUrl;
+                        enlace.download = nombre;
+                        document.body.appendChild(enlace);
+                        enlace.click();
+                        enlace.remove();
+                    });
+                    popup.querySelector('[data-history-preview-open]')?.addEventListener('click', () => {
+                        window.open(blobUrl, '_blank', 'noopener');
+                    });
+                },
+                willClose: () => {
+                    if (blobUrl) {
+                        URL.revokeObjectURL(blobUrl);
+                        blobUrl = null;
+                    }
+                }
+            });
+        } catch (error) {
+            console.error('[previsualizarDocumentoPrivado] Error:', error);
+            await Swal.fire('Error', error.message || 'No se pudo cargar la vista previa.', 'error');
+        } finally {
+            if (blobUrl) URL.revokeObjectURL(blobUrl);
+        }
+    }
+
+    async function subirDocumentoDesdeHistorial(polizaId) {
+        const resultado = await Swal.fire({
+            title: 'Subir documento',
+            html: `<div class="text-start">
+                <label class="form-label" for="history-drive-document-type">Tipo</label>
+                <select id="history-drive-document-type" class="form-select mb-3">
+                    <option value="poliza">Póliza</option>
+                    <option value="renovacion">Renovación</option>
+                    <option value="endoso">Endoso</option>
+                    <option value="otro">Otro</option>
+                </select>
+                <label class="form-label" for="history-drive-document-file">Archivo PDF (máximo 5 MB)</label>
+                <input id="history-drive-document-file" type="file" class="form-control" accept="application/pdf,.pdf">
+            </div>`,
+            showCancelButton: true,
+            confirmButtonText: 'Subir',
+            cancelButtonText: 'Cancelar',
+            preConfirm: () => {
+                const tipo = document.getElementById('history-drive-document-type')?.value || '';
+                const archivo = document.getElementById('history-drive-document-file')?.files?.[0];
+                if (!archivo) {
+                    Swal.showValidationMessage('Selecciona un archivo PDF.');
+                    return false;
+                }
+                if (archivo.type !== 'application/pdf' || archivo.size > 5 * 1024 * 1024) {
+                    Swal.showValidationMessage('El archivo debe ser un PDF válido de máximo 5 MB.');
+                    return false;
+                }
+                return { tipo, archivo };
+            }
+        });
+        if (!resultado.isConfirmed || !resultado.value) return;
+
+        try {
+            const formData = new FormData();
+            formData.append('tipo', resultado.value.tipo);
+            formData.append('archivo', resultado.value.archivo);
+            const respuesta = await fetchAPI(
+                `/api/polizas/${encodeURIComponent(polizaId)}/documentos-drive`,
+                { method: 'POST', body: formData, isFormData: true }
+            );
+            if (!respuesta?.success) throw new Error(respuesta?.error || 'No se pudo subir el documento.');
+            await Swal.fire(
+                respuesta.driveStatus === 'reused' ? 'Documento reutilizado' : 'Documento subido',
+                respuesta.driveStatus === 'reused'
+                    ? 'El mismo archivo ya estaba en la carpeta privada de esta póliza.'
+                    : 'El documento se guardó en la carpeta privada de Drive.',
+                'success'
+            );
+            await verHistorialPoliza(polizaId);
+        } catch (error) {
+            console.error('[subirDocumentoDesdeHistorial] Error:', error);
+            await Swal.fire('Error', error.message || 'No se pudo subir el documento a Drive.', 'error');
+        }
+    }
+
+    async function quitarDocumentoDesdeHistorial(polizaId, fileId) {
+        const confirmacion = await Swal.fire({
+            title: '¿Quitar este documento?',
+            text: 'Se quitará del historial. Drive lo enviará a la papelera solo si ningún otro registro lo utiliza.',
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonText: 'Quitar documento',
+            cancelButtonText: 'Cancelar',
+            confirmButtonColor: '#dc3545'
+        });
+        if (!confirmacion.isConfirmed) return;
+        try {
+            const respuesta = await fetchAPI(
+                `/api/polizas/${encodeURIComponent(polizaId)}/documentos-drive/${encodeURIComponent(fileId)}`,
+                { method: 'DELETE' }
+            );
+            if (!respuesta?.success) throw new Error(respuesta?.error || 'No se pudo quitar el documento.');
+            const detalle = respuesta.driveDetails?.find(item => item.driveFileId === fileId);
+            const mensaje = respuesta.driveStatus === 'trashed'
+                ? 'El documento se quitó y se envió a la papelera de Drive.'
+                : respuesta.driveStatus === 'trash_error'
+                    ? `El documento se quitó del historial, pero no se pudo enviar a la papelera: ${detalle?.error || 'error de Drive'}.`
+                    : 'El documento se quitó del historial; el archivo se conserva porque todavía tiene referencias activas.';
+            await Swal.fire(
+                respuesta.driveStatus === 'trash_error' ? 'Documento quitado con aviso' : 'Documento quitado',
+                mensaje,
+                respuesta.driveStatus === 'trash_error' ? 'warning' : 'success'
+            );
+            await verHistorialPoliza(polizaId);
+        } catch (error) {
+            console.error('[quitarDocumentoDesdeHistorial] Error:', error);
+            await Swal.fire('Error', error.message || 'No se pudo quitar el documento.', 'error');
+        }
+    }
+
     window.descargarComprobantePago = descargarComprobantePago;
+    window.verDocumentoPrivado = previsualizarDocumentoPrivado;
+    window.subirDocumentoDesdeHistorial = subirDocumentoDesdeHistorial;
+    window.quitarDocumentoDesdeHistorial = quitarDocumentoDesdeHistorial;
 
     async function actualizarDatosPagoRecibo(polizaId, reciboIndex, datosPago, tipoCobranza = 'recibo') {
         const respuesta = await fetchAPI(
@@ -16909,7 +17363,7 @@ Fecha de firma: {{FECHA}}`;
         const notaDerechoDevengado = derechoSinCambioDevengado
             ? ' <span class="badge text-bg-secondary ms-2">Sin cambio · derecho ya devengado en 1er recibo</span>'
             : '';
-        const { isConfirmed } = await Swal.fire({
+        const { isConfirmed, value } = await Swal.fire({
             title: `Confirmar ${tipo.toLowerCase()} de unidad`,
             width: 'min(95vw, 700px)',
             html: `<div class="table-responsive text-start">
@@ -16932,13 +17386,24 @@ Fecha de firma: {{FECHA}}`;
                     </tbody>
                 </table>
                 <p class="small text-muted mt-2 mb-0">Los recibos pagados permanecen intactos; el saldo se redistribuye entre los pendientes.</p>
+                <label class="form-label mt-2" for="movimiento-motivo">Motivo (opcional)</label>
+                <input id="movimiento-motivo" class="form-control" maxlength="500" value="${escapeHTML(tipo.toLowerCase().startsWith('baja') ? 'Baja de unidad' : 'Alta de unidad')}">
+                <label class="form-label mt-2" for="movimiento-folio-aseguradora">Folio aseguradora (opcional)</label>
+                <input id="movimiento-folio-aseguradora" class="form-control" maxlength="120">
+                <label class="form-label mt-2" for="movimiento-notas">Notas (opcional)</label>
+                <textarea id="movimiento-notas" class="form-control" maxlength="2000"></textarea>
             </div>`,
             showCancelButton: true,
             confirmButtonText: 'Confirmar y guardar',
             cancelButtonText: 'Cancelar',
-            focusConfirm: false
+            focusConfirm: false,
+            preConfirm: () => ({
+                motivo: document.getElementById('movimiento-motivo')?.value.trim() || '',
+                folioAseguradora: document.getElementById('movimiento-folio-aseguradora')?.value.trim() || '',
+                notas: document.getElementById('movimiento-notas')?.value.trim() || ''
+            })
         });
-        return isConfirmed;
+        return isConfirmed ? value : null;
     }
 
     function obtenerTotalesUnidadesActivas(unidades) {
@@ -17281,12 +17746,12 @@ Fecha de firma: {{FECHA}}`;
                                 }
                             }
                             const unidadBaja = unidades.find(item => String(item._id) === String(unidadId));
-                            const confirma = await confirmarVistaPreviaMovimiento(
+                            const confirmacion = await confirmarVistaPreviaMovimiento(
                                 `Baja · inciso ${unidadBaja?.inciso || ''}`,
                                 vistaPrevia.preview,
                                 poliza.moneda || 'MXN'
                             );
-                            if (!confirma) {
+                            if (!confirmacion) {
                                 await abrirModalFlotilla(polizaId);
                                 return;
                             }
@@ -17294,12 +17759,17 @@ Fecha de firma: {{FECHA}}`;
                                 method: 'PATCH',
                                 body: JSON.stringify({
                                     confirmarMovimiento: true,
+                                    ...confirmacion,
                                     ...(montoEndosoManual !== undefined ? { montoEndosoManual } : {})
                                 })
                             });
                             if (!baja?.success) throw new Error(baja?.error || 'No se pudo dar de baja la unidad.');
                             await cargarPolizaFrescaEndosos(polizaId);
-                            await Swal.fire('Unidad dada de baja', baja.message || 'La unidad quedó dada de baja.', 'success');
+                            await Swal.fire(
+                                baja.driveStatus === 'error' ? 'Baja registrada con aviso' : 'Unidad dada de baja',
+                                `${baja.message || 'La unidad quedó dada de baja.'} ${mensajeDriveMovimiento(baja)}`,
+                                baja.driveStatus === 'error' ? 'warning' : 'success'
+                            );
                             await abrirModalFlotilla(polizaId);
                         } catch (error) {
                             await Swal.fire('Error', error.message || 'No se pudo dar de baja la unidad.', 'error');
@@ -17537,22 +18007,27 @@ Fecha de firma: {{FECHA}}`;
             if (!vistaPrevia?.success || !vistaPrevia.preview) {
                 throw new Error(vistaPrevia?.error || 'No se pudo calcular la vista previa del alta.');
             }
-            if (!await confirmarVistaPreviaMovimiento(
+            const confirmacion = await confirmarVistaPreviaMovimiento(
                 `Alta · inciso ${unidad.inciso}`,
                 vistaPrevia.preview,
                 moneda
-            )) return;
+            );
+            if (!confirmacion) return;
             const respuesta = await fetchAPI(ruta, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ...unidad, confirmarMovimiento: true })
+                body: JSON.stringify({
+                    ...unidad,
+                    ...confirmacion,
+                    confirmarMovimiento: true
+                })
             });
             if (!respuesta?.success) throw new Error(respuesta?.error || 'No se pudo guardar la unidad.');
             await cargarPolizaFrescaEndosos(polizaId);
             await Swal.fire(
-                'Unidad agregada',
-                respuesta.message || 'La unidad se agregó correctamente.',
-                'success'
+                respuesta.driveStatus === 'error' ? 'Alta registrada con aviso' : 'Unidad agregada',
+                `${respuesta.message || 'La unidad se agregó correctamente.'} ${mensajeDriveMovimiento(respuesta)}`,
+                respuesta.driveStatus === 'error' ? 'warning' : 'success'
             );
             await abrirModalFlotilla(polizaId);
         } catch (error) {
@@ -17826,9 +18301,9 @@ Fecha de firma: {{FECHA}}`;
                     throw new Error(respuesta?.error || 'No se pudieron importar las unidades.');
                 }
                 await Swal.fire(
-                    'Importación completa',
-                    respuesta.message || `Se importaron ${respuesta.importedCount} unidades en alta silenciosa.`,
-                    'success'
+                    respuesta.driveStatus === 'error' ? 'Importación completa con aviso' : 'Importación completa',
+                    `${respuesta.message || `Se importaron ${respuesta.importedCount} unidades en alta silenciosa.`} ${mensajeDriveMovimiento(respuesta)}`,
+                    respuesta.driveStatus === 'error' ? 'warning' : 'success'
                 );
                 await abrirModalFlotilla(polizaId);
             } catch (error) {
@@ -17867,12 +18342,34 @@ Fecha de firma: {{FECHA}}`;
                     const pendiente = ['pendiente', 'atrasado'].includes(String(endoso.estadoRecibo || '').toLowerCase());
                     const estadoClass = pendiente ? 'warning text-dark' : 'success';
                     const vencimiento = endoso.fechaVencimientoRecibo
-                        ? new Date(endoso.fechaVencimientoRecibo).toLocaleDateString('es-MX')
+                        ? new Date(endoso.fechaVencimientoRecibo).toLocaleDateString('es-MX', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            year: 'numeric'
+                        })
                         : 'N/A';
                     const movimiento = endoso.movimientoUnidad;
-                    const concepto = movimiento
-                        ? `${movimiento.tipo} · Inciso ${movimiento.inciso} · ${movimiento.vehiculo || ''}`
-                        : endoso.periodoCobertura || endoso.numeroRecibo || 'Endoso';
+                    const tipoMovimiento = String(movimiento?.tipo || '').trim();
+                    const incisoMovimiento = String(movimiento?.inciso || '').trim();
+                    const vehiculoMovimiento = String(movimiento?.vehiculo || '').trim();
+                    const partesMovimiento = [
+                        tipoMovimiento,
+                        incisoMovimiento ? `Inciso ${incisoMovimiento}` : '',
+                        vehiculoMovimiento
+                    ].filter(Boolean);
+                    const numeroRecibo = String(endoso.numeroRecibo || '').trim();
+                    const periodoCobertura = String(endoso.periodoCobertura || '').trim();
+                    const tieneMovimiento = Boolean(tipoMovimiento || incisoMovimiento || vehiculoMovimiento);
+                    const conceptoManual = periodoCobertura
+                        || String(endoso.concepto || '').trim()
+                        || String(endoso.motivo || '').trim()
+                        || numeroRecibo
+                        || 'Endoso';
+                    const concepto = tieneMovimiento
+                        ? partesMovimiento.join(' · ')
+                        : periodoCobertura && numeroRecibo
+                            ? [numeroRecibo, periodoCobertura].filter(Boolean).join(' · ')
+                            : conceptoManual;
                     return `<tr>
                         <td>${escapeHTML(concepto)}</td>
                         <td>${formatCurrency(movimiento?.montoAjuste ?? endoso.montoRecibo, poliza.moneda || 'MXN')}</td>
@@ -17881,10 +18378,10 @@ Fecha de firma: {{FECHA}}`;
                         <td><span class="badge bg-${estadoClass}">${escapeHTML(endoso.estadoRecibo || 'N/A')}</span></td>
                         <td class="text-nowrap">
                             ${pendiente
-                                ? `<button class="btn btn-sm btn-success me-1" title="Registrar como pagado" onclick="marcarEndosoPagado('${escapeHTML(polizaId)}', '${endosoId}', '${origen}')"><i class="fas fa-check"></i></button>`
+                                ? `<button class="btn btn-sm btn-success me-1" title="Registrar como pagado" aria-label="Registrar como pagado" onclick="marcarEndosoPagado('${escapeHTML(polizaId)}', '${endosoId}', '${origen}')"><i class="fas fa-check" aria-hidden="true"></i> <span>Pagado</span></button>`
                                 : '<span class="text-muted me-1"><i class="fas fa-check-circle"></i></span>'}
                             ${pendiente
-                                ? `<button class="btn btn-sm btn-danger" title="Eliminar endoso" onclick="eliminarEndosoPoliza('${escapeHTML(polizaId)}', '${endosoId}')"><i class="fas fa-trash"></i></button>`
+                                ? `<button class="btn btn-sm btn-danger" title="Eliminar endoso" aria-label="Eliminar endoso" onclick="eliminarEndosoPoliza('${escapeHTML(polizaId)}', '${endosoId}')"><i class="fas fa-trash" aria-hidden="true"></i> <span>Eliminar</span></button>`
                                 : ''}
                         </td>
                     </tr>`;
@@ -17989,12 +18486,32 @@ Fecha de firma: {{FECHA}}`;
             );
             if (!respuesta?.success) throw new Error(respuesta?.error || 'No se pudo eliminar el endoso.');
             await cargarPolizaFrescaEndosos(polizaId);
-            await Swal.fire('Eliminado', 'El endoso se eliminó correctamente.', 'success');
+            const mensajesDrive = {
+                trashed: 'Los archivos sin otras referencias se enviaron a la Papelera de Drive.',
+                reused_keep: 'El archivo se conservó en Drive porque todavía tiene referencias activas.',
+                skipped: 'No había archivos de Drive asociados al endoso.',
+                trash_error: 'El endoso se eliminó, pero Drive no pudo enviar uno o más archivos a la Papelera.'
+            };
+            const driveStatus = respuesta.driveStatus || 'skipped';
+            await Swal.fire(
+                'Endoso eliminado',
+                `El endoso se eliminó correctamente. ${mensajesDrive[driveStatus] || mensajesDrive.skipped}`,
+                driveStatus === 'trash_error' ? 'warning' : 'success'
+            );
             await abrirModalVerEndosos(polizaId);
         } catch (error) {
             console.error('[eliminarEndosoPoliza] Error:', error);
             await Swal.fire('Error', error.message || 'No se pudo eliminar el endoso.', 'error');
         }
+    }
+
+    function mensajeDriveMovimiento(respuesta) {
+        if (respuesta?.driveStatus === 'uploaded') return 'PDF interno guardado en Google Drive privado.';
+        if (respuesta?.driveStatus === 'reused') return 'Se reutilizó el PDF privado ya guardado en Google Drive.';
+        if (respuesta?.driveStatus === 'error') {
+            return `El registro se guardó, pero Drive no pudo guardar el PDF: ${respuesta.driveError || 'error no especificado'}.`;
+        }
+        return 'El movimiento quedó guardado sin PDF en Drive.';
     }
 
     async function agregarEndosoPoliza(polizaId) {
@@ -18013,6 +18530,19 @@ Fecha de firma: {{FECHA}}`;
 
                     <label for="swal-vencimiento" class="swal-endoso-label">Fecha de Vencimiento</label>
                     <input id="swal-vencimiento" type="date" class="swal2-input">
+
+                    <label for="swal-folio-aseguradora" class="swal-endoso-label">Folio aseguradora (opcional)</label>
+                    <input id="swal-folio-aseguradora" class="swal2-input" maxlength="120">
+
+                    <label for="swal-motivo-endoso" class="swal-endoso-label">Motivo (opcional)</label>
+                    <input id="swal-motivo-endoso" class="swal2-input" maxlength="500">
+
+                    <label for="swal-notas-endoso" class="swal-endoso-label">Notas (opcional)</label>
+                    <textarea id="swal-notas-endoso" class="swal2-textarea" maxlength="2000"></textarea>
+
+                    <label for="swal-pdf-endoso" class="swal-endoso-label">PDF oficial (opcional, máximo 5 MB)</label>
+                    <input id="swal-pdf-endoso" type="file" class="form-control" accept="application/pdf,.pdf">
+                    <small class="form-text text-muted">Si no subes PDF, el sistema generará un comprobante interno automático.</small>
                 </div>
             `,
             focusConfirm: false,
@@ -18026,28 +18556,49 @@ Fecha de firma: {{FECHA}}`;
                 const primaTotal = Number(primaTotalEntrada);
                 const primaNeta = Number(primaNetaEntrada);
                 const vencimiento = document.getElementById('swal-vencimiento')?.value || '';
+                const folioAseguradora = document.getElementById('swal-folio-aseguradora')?.value.trim() || '';
+                const motivo = document.getElementById('swal-motivo-endoso')?.value.trim() || '';
+                const notas = document.getElementById('swal-notas-endoso')?.value.trim() || '';
+                const archivo = document.getElementById('swal-pdf-endoso')?.files?.[0] || null;
                 if (!periodo || !primaTotalEntrada || !primaNetaEntrada
                     || !Number.isFinite(primaTotal) || primaTotal <= 0
                     || !Number.isFinite(primaNeta) || primaNeta < 0 || !vencimiento) {
                     Swal.showValidationMessage('Completa el concepto, ambas primas válidas y la fecha de vencimiento.');
                     return false;
                 }
-                return { periodo, primaTotal, primaNeta, vencimiento };
+                if (folioAseguradora.length > 120 || motivo.length > 500 || notas.length > 2000) {
+                    Swal.showValidationMessage('El folio, motivo o notas exceden la longitud permitida.');
+                    return false;
+                }
+                if (archivo && (archivo.size > 5 * 1024 * 1024 || archivo.type !== 'application/pdf')) {
+                    Swal.showValidationMessage('El documento debe ser PDF y no exceder 5 MB.');
+                    return false;
+                }
+                return { periodo, primaTotal, primaNeta, vencimiento, folioAseguradora, motivo, notas, archivo };
             }
         });
 
         if (!endoso) return;
         try {
+            const formData = new FormData();
+            ['periodo', 'primaTotal', 'primaNeta', 'vencimiento', 'folioAseguradora', 'motivo', 'notas']
+                .forEach(campo => formData.append(campo, endoso[campo] ?? ''));
+            if (endoso.archivo) formData.append('pdfOficial', endoso.archivo, endoso.archivo.name);
             const respuesta = await fetchAPI(`/api/polizas/${encodeURIComponent(polizaId)}/endosos`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(endoso)
+                body: formData,
+                isFormData: true,
+                skipOfflineQueue: true
             });
             if (!respuesta?.success || !respuesta.poliza) {
                 throw new Error(respuesta?.error || 'No se pudo agregar el endoso.');
             }
             await cargarPolizaFrescaEndosos(polizaId);
-            await Swal.fire('Guardado', 'El endoso se agregó correctamente.', 'success');
+            await Swal.fire(
+                respuesta.driveStatus === 'error' ? 'Endoso guardado con aviso' : 'Guardado',
+                `El endoso se agregó correctamente. ${mensajeDriveMovimiento(respuesta)}`,
+                respuesta.driveStatus === 'error' ? 'warning' : 'success'
+            );
             await abrirModalVerEndosos(polizaId);
         } catch (error) {
             console.error('[agregarEndosoPoliza] Error:', error);
@@ -18180,15 +18731,15 @@ Fecha de firma: {{FECHA}}`;
                         <option value="asesor">Asesor</option>
                         <option value="cobranza">Cobranza Interna</option>
                     </select>
+                    <label for="archivoComprobante" style="display: block; font-weight: bold; margin-bottom: 5px;">Guardar comprobante en Google Drive (Opcional)</label>
+                    <input type="file" id="archivoComprobante" multiple accept=".pdf,.png,.jpg,.jpeg,.xml,application/pdf,image/jpeg,image/png,application/xml,text/xml" style="width: 100%; box-sizing: border-box; padding: 8px; margin-bottom: 8px; color: #fff;">
+                    <div id="archivosComprobanteSeleccionados" class="small mb-3" aria-live="polite"></div>
                     <div id="seccionCorreoDinamico" style="display: ${enviarCorreoInicial ? 'block' : 'none'};">
                         <label for="correoDestino" style="display: block; font-weight: bold; margin-bottom: 5px;">Correo Destino</label>
                         <div style="display: flex; align-items: stretch; gap: 8px; width: 100%; box-sizing: border-box; margin-bottom: 15px;">
                             <input type="email" id="correoDestino" value="${escapeHTML(correoDefault)}" style="flex: 1; min-width: 0; width: 100%; box-sizing: border-box; margin: 0;">
                             <button type="button" id="guardarCorreoAseguradora" class="swal2-styled" style="margin: 0; padding: 8px 12px; white-space: nowrap; background: #6c757d;">Guardar dirección</button>
                         </div>
-                        <label for="archivoComprobante" style="display: block; font-weight: bold; margin-bottom: 5px;">Adjuntar Comprobante (Opcional)</label>
-                        <input type="file" id="archivoComprobante" multiple accept=".pdf,.png,.jpg,.jpeg,.xml,application/pdf,image/jpeg,image/png,application/xml,text/xml" style="width: 100%; box-sizing: border-box; padding: 8px; margin-bottom: 8px; color: #fff;">
-                        <div id="archivosComprobanteSeleccionados" class="small mb-3" aria-live="polite"></div>
                         <label for="selectPlantilla" style="display: block; font-weight: bold; margin-bottom: 5px;">Plantilla de correo</label>
                         <select id="selectPlantilla" class="swal2-input" style="width: 100%; box-sizing: border-box; margin-bottom: 15px;">
                             <option value="">Aviso predeterminado</option>
@@ -18262,6 +18813,54 @@ Fecha de firma: {{FECHA}}`;
                     }
                     if (statusAutoFill) statusAutoFill.textContent = '';
                 };
+                const inputComprobantes = popup.querySelector('#archivoComprobante');
+                const listaComprobantes = popup.querySelector('#archivosComprobanteSeleccionados');
+                const renderizarComprobantesSeleccionados = () => {
+                    if (!listaComprobantes) return;
+                    listaComprobantes.innerHTML = archivosSeleccionados.length
+                        ? archivosSeleccionados.map((archivo, indice) => `
+                            <div class="d-flex align-items-center justify-content-between gap-2 border rounded px-2 py-1 mb-1">
+                                <span class="text-truncate">${escapeHTML(archivo.name)} <span class="text-muted">(${(archivo.size / 1024).toFixed(1)} KB)</span></span>
+                                <button type="button" class="btn btn-sm btn-outline-secondary py-0" data-quitar-comprobante="${indice}" aria-label="Quitar ${escapeHTML(archivo.name)}">✕</button>
+                            </div>
+                        `).join('')
+                        : '<span class="text-muted">No hay archivos seleccionados.</span>';
+                };
+                const agregarArchivoComprobante = archivo => {
+                    if (archivo.size > 5 * 1024 * 1024) {
+                        showToast(`El archivo ${archivo.name} excede 5 MB y no se adjuntó a Drive.`, 'warning');
+                        return false;
+                    }
+                    if (!['application/pdf', 'image/jpeg', 'image/png', 'application/xml', 'text/xml'].includes(archivo.type)) {
+                        showToast(`El archivo ${archivo.name} debe ser PDF, PNG, JPEG o XML para archivarse.`, 'warning');
+                        return false;
+                    }
+                    const duplicado = archivosSeleccionados.some(item =>
+                        item.name === archivo.name && item.size === archivo.size && item.lastModified === archivo.lastModified
+                    );
+                    if (duplicado) return false;
+                    if (archivosSeleccionados.length >= 10) {
+                        showToast('Se permiten hasta 10 archivos por pago.', 'warning');
+                        return false;
+                    }
+                    archivosSeleccionados.push(archivo);
+                    renderizarComprobantesSeleccionados();
+                    return true;
+                };
+                inputComprobantes?.addEventListener('change', () => {
+                    for (const archivo of Array.from(inputComprobantes.files || [])) {
+                        agregarArchivoComprobante(archivo);
+                    }
+                    inputComprobantes.value = '';
+                    renderizarComprobantesSeleccionados();
+                });
+                listaComprobantes?.addEventListener('click', event => {
+                    const boton = event.target.closest('[data-quitar-comprobante]');
+                    if (!boton) return;
+                    archivosSeleccionados.splice(Number(boton.dataset.quitarComprobante), 1);
+                    renderizarComprobantesSeleccionados();
+                });
+                renderizarComprobantesSeleccionados();
                 const analizarComprobante = async archivo => {
                     const tiposPermitidos = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
                     if (!tiposPermitidos.includes(archivo.type)) {
@@ -18332,7 +18931,14 @@ Fecha de firma: {{FECHA}}`;
                 inputAutoFill?.addEventListener('change', () => {
                     const archivo = inputAutoFill.files?.[0];
                     inputAutoFill.value = '';
-                    if (archivo) analizarComprobante(archivo);
+                    if (archivo) {
+                        if (['application/pdf', 'image/jpeg', 'image/png'].includes(archivo.type)) {
+                            agregarArchivoComprobante(archivo);
+                        } else if (archivo.type === 'image/webp') {
+                            showToast('WEBP se usará solo para OCR; no se archiva en Google Drive.', 'info');
+                        }
+                        analizarComprobante(archivo);
+                    }
                 });
                 popup.querySelector('#pago-comprobante-autofill-clear')?.addEventListener('click', limpiarAutoFill);
                 popup.addEventListener('paste', event => {
@@ -18352,36 +18958,6 @@ Fecha de firma: {{FECHA}}`;
                 });
                 const checkbox = document.getElementById('enviarCorreo');
                 if (checkbox) checkbox.checked = enviarCorreoInicial;
-                const inputComprobantes = popup.querySelector('#archivoComprobante');
-                const listaComprobantes = popup.querySelector('#archivosComprobanteSeleccionados');
-                const renderizarComprobantesSeleccionados = () => {
-                    if (!listaComprobantes) return;
-                    listaComprobantes.innerHTML = archivosSeleccionados.length
-                        ? archivosSeleccionados.map((archivo, indice) => `
-                            <div class="d-flex align-items-center justify-content-between gap-2 border rounded px-2 py-1 mb-1">
-                                <span class="text-truncate">${escapeHTML(archivo.name)} <span class="text-muted">(${(archivo.size / 1024).toFixed(1)} KB)</span></span>
-                                <button type="button" class="btn btn-sm btn-outline-secondary py-0" data-quitar-comprobante="${indice}" aria-label="Quitar ${escapeHTML(archivo.name)}">✕</button>
-                            </div>
-                        `).join('')
-                        : '<span class="text-muted">No hay archivos seleccionados.</span>';
-                };
-                inputComprobantes?.addEventListener('change', () => {
-                    for (const archivo of Array.from(inputComprobantes.files || [])) {
-                        const duplicado = archivosSeleccionados.some(item =>
-                            item.name === archivo.name && item.size === archivo.size && item.lastModified === archivo.lastModified
-                        );
-                        if (!duplicado) archivosSeleccionados.push(archivo);
-                    }
-                    inputComprobantes.value = '';
-                    renderizarComprobantesSeleccionados();
-                });
-                listaComprobantes?.addEventListener('click', event => {
-                    const boton = event.target.closest('[data-quitar-comprobante]');
-                    if (!boton) return;
-                    archivosSeleccionados.splice(Number(boton.dataset.quitarComprobante), 1);
-                    renderizarComprobantesSeleccionados();
-                });
-                renderizarComprobantesSeleccionados();
                 const seccionCorreoDinamico = popup.querySelector('#seccionCorreoDinamico');
                 const actualizarVisibilidadCorreo = () => {
                     if (seccionCorreoDinamico) {
@@ -18641,25 +19217,32 @@ Fecha de firma: {{FECHA}}`;
                 }
             }
 
+            const mensajeEstadoDrive = resultado.driveStatus === 'uploaded'
+                ? 'El comprobante se subió a Google Drive.'
+                : resultado.driveStatus === 'reused'
+                    ? 'El comprobante duplicado se reutilizó en Google Drive.'
+                    : resultado.driveStatus === 'error'
+                        ? `Drive reportó un error: ${resultado.driveError || resultado.error || 'Error desconocido'}.`
+                        : 'Pago registrado sin comprobante adjunto.';
             if (errorEnvioCorreo) {
                 await Swal.fire({
                     title: 'Pago registrado; correo no enviado',
-                    text: errorEnvioCorreo.message || 'No se pudo enviar el correo. El pago quedó registrado.',
+                    text: `${errorEnvioCorreo.message || 'No se pudo enviar el correo. El pago quedó registrado.'} ${mensajeEstadoDrive}`,
                     icon: 'error'
                 });
             } else if (!correoEnviado) {
                 await Swal.fire({
                     title: '✅ Pago Registrado',
                     text: correoPagoParaRevisar
-                        ? 'El pago se registró. El correo no fue enviado.'
-                        : 'El pago se registró correctamente.',
-                    icon: 'success',
+                        ? `El pago se registró. El correo no fue enviado. ${mensajeEstadoDrive}`
+                        : `El pago se registró correctamente. ${mensajeEstadoDrive}`,
+                    icon: resultado.driveStatus === 'error' ? 'warning' : 'success',
                     confirmButtonColor: '#28a745'
                 });
             } else {
                 await Swal.fire({
                     title: '✅ Pago y correo registrados',
-                    text: 'El pago se registró y el aviso fue enviado.',
+                    text: `El pago se registró y el aviso fue enviado. ${mensajeEstadoDrive}`,
                     icon: 'success',
                     confirmButtonColor: '#28a745'
                 });
@@ -19046,9 +19629,19 @@ Fecha de firma: {{FECHA}}`;
 
         if (!resultado.isConfirmed || !resultado.value) return;
         await Promise.all([cargarCobranzaDiaria(true), cargarPolizas(true)]);
+        const estadoComprobante = resultado.value.driveStatus;
+        const haySubidas = resultado.value.driveDetails?.some(item => item.status === 'uploaded');
+        const hayReutilizados = resultado.value.driveDetails?.some(item => item.status === 'reused');
+        const detalleDrive = estadoComprobante === 'skipped'
+            ? ' Los pagos se registraron sin comprobante adjunto.'
+            : haySubidas && hayReutilizados
+                ? ' El comprobante se subió en algunas pólizas y se reutilizó por hash en otras.'
+                : hayReutilizados
+                    ? ' El comprobante ya existía en Drive y se reutilizó por hash en las pólizas correspondientes.'
+                    : ' El comprobante se subió a Drive en las carpetas de las pólizas correspondientes.';
         await Swal.fire({
             title: 'Pagos registrados',
-            text: `${resultado.value.recibosPagados} recibos liquidados en ${resultado.value.polizasActualizadas} pólizas.`,
+            text: `${resultado.value.recibosPagados} recibos liquidados en ${resultado.value.polizasActualizadas} pólizas.${detalleDrive}`,
             icon: 'success',
             confirmButtonColor: '#198754'
         });
@@ -19111,7 +19704,19 @@ Fecha de firma: {{FECHA}}`;
             if (!response?.success) throw new Error(response?.error || 'No se pudo revertir el pago');
 
             await cargarPolizas(true);
-            await Swal.fire('Éxito', 'El recibo volvió a estado pendiente', 'success');
+            const errorPapelera = response.driveDetails?.find(item => item.status === 'trash_error')?.error;
+            const mensajeDrive = response.driveStatus === 'trash_error'
+                ? ` El pago se revirtió, pero Drive no pudo enviar el comprobante a la papelera: ${errorPapelera || 'error de Drive'}.`
+                : response.driveStatus === 'trashed'
+                    ? ' El comprobante sin otras referencias se movió a la papelera de Drive.'
+                    : response.driveStatus === 'reused_keep'
+                        ? ' El archivo se conservó en Drive porque todavía tiene referencias activas.'
+                        : '';
+            await Swal.fire(
+                response.driveStatus === 'trash_error' ? 'Pago revertido con aviso' : 'Éxito',
+                `El recibo volvió a estado pendiente.${mensajeDrive}`,
+                response.driveStatus === 'trash_error' ? 'warning' : 'success'
+            );
             if (response.poliza) await abrirModalPagos(response.poliza);
         } catch (error) {
             console.error('[revertirPago] Error:', error);
@@ -19966,6 +20571,7 @@ Fecha de firma: {{FECHA}}`;
     }
 
     async function renovarPoliza(polizaId) {
+        archivoPolizaDrivePendiente = null;
         try {
             window.polizaRenovacionDatos = await fetchAPI(`/api/polizas/${polizaId}`);
             await abrirModalRenovarPoliza(polizaId);
@@ -20147,6 +20753,7 @@ Fecha de firma: {{FECHA}}`;
             if (!response?.success || !response.datos) {
                 throw new Error(response?.message || 'No se pudieron extraer los datos del PDF');
             }
+            archivoPolizaDrivePendiente = pdfFile;
 
             const original = window.polizaRenovacionDatos || {};
             const extraidos = response.datos;
@@ -20324,6 +20931,7 @@ Fecha de firma: {{FECHA}}`;
             console.error('[procesarRenovacion] Error:', error);
             Swal.fire('Error', error.message || 'No se pudo leer la carátula PDF', 'error');
         } finally {
+            archivoPolizaDrivePendiente = null;
             window.procesandoRenovacion = false;
         }
     }
@@ -20495,6 +21103,7 @@ Fecha de firma: {{FECHA}}`;
     }
 
     async function abrirModalNuevaPolizaConCliente(clienteId, clienteNombre) {
+        archivoPolizaDrivePendiente = null;
         // Obtener datos del cliente para sincronizar correo y teléfono
         let clienteEmail = '';
         let clienteTelefono = '';

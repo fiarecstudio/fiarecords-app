@@ -368,6 +368,7 @@ async function cambiarPermisoPublico(fileId) {
 module.exports = {
     subirBackupsADrive,
     listarBackupsEnDrive,
+    getDriveClient,
     buscarOCrearCarpeta,
     subirArchivoADrive,
     generarURLAutorizacion,

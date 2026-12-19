@@ -1,5 +1,38 @@
 const mongoose = require('mongoose');
 
+const archivoComprobanteSchema = new mongoose.Schema({
+    driveFileId: { type: String, required: true, trim: true },
+    url: { type: String, required: true, trim: true },
+    nombreOriginal: { type: String, required: true, trim: true, maxlength: 200 },
+    mimeType: { type: String, required: true, trim: true, maxlength: 100 },
+    peso: { type: Number, required: true, min: 0 },
+    hash: { type: String, trim: true, maxlength: 64 },
+    vigencia: { type: String, trim: true, maxlength: 20 }
+}, { _id: true });
+
+const documentoDriveSchema = new mongoose.Schema({
+    driveFileId: { type: String, required: true, trim: true },
+    tipo: { type: String, enum: ['poliza', 'renovacion', 'endoso', 'otro'], required: true },
+    url: { type: String, required: true, trim: true },
+    nombreOriginal: { type: String, required: true, trim: true, maxlength: 200 },
+    mimeType: { type: String, required: true, trim: true, maxlength: 100 },
+    peso: { type: Number, required: true, min: 0 },
+    hash: { type: String, required: true, trim: true, maxlength: 64 },
+    vigencia: { type: String, trim: true, maxlength: 20 },
+    origen: { type: String, enum: ['sistema', 'aseguradora'], default: 'aseguradora' },
+    subtipo: { type: String, enum: ['endoso', 'alta', 'baja', 'alta_masiva', null], default: null },
+    referenciaMovimientoId: { type: String, trim: true, default: null },
+    subidoEn: { type: Date, default: Date.now }
+}, { _id: true });
+
+const driveSubcarpetasSchema = new mongoose.Schema({
+    poliza: { type: String, trim: true },
+    pagos: { type: String, trim: true },
+    endosos: { type: String, trim: true },
+    otros: { type: String, trim: true },
+    movimientosFlotilla: { type: String, trim: true }
+}, { _id: false });
+
 // ==========================================
 // SUBDOCUMENTO: RECIBO (FASE 1 - NUEVO)
 // ==========================================
@@ -113,6 +146,10 @@ const reciboSchema = new mongoose.Schema({
         type: [{ type: String, trim: true }],
         default: []
     },
+    archivosComprobante: {
+        type: [archivoComprobanteSchema],
+        default: []
+    },
     notas: {
         type: String,
         trim: true
@@ -144,6 +181,9 @@ const reciboSchema = new mongoose.Schema({
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Usuario'
     },
+    registradoPorNombre: { type: String, trim: true, maxlength: 120 },
+    folioAseguradora: { type: String, trim: true, maxlength: 120 },
+    motivo: { type: String, trim: true, maxlength: 500 },
     historialNotificaciones: [{
         fecha: {
             type: Date,
@@ -185,6 +225,10 @@ const reciboSchema = new mongoose.Schema({
         tipo: { type: String, enum: ['Alta', 'Baja'] },
         inciso: { type: String, trim: true },
         vehiculo: { type: String, trim: true },
+        placas: { type: String, trim: true },
+        serie: { type: String, trim: true },
+        motor: { type: String, trim: true },
+        modelo: { type: String, trim: true },
         fechaEfecto: { type: Date },
         primaNetaUnidad: { type: Number, min: 0 },
         derechoUnidad: { type: Number, min: 0 },
@@ -192,7 +236,12 @@ const reciboSchema = new mongoose.Schema({
         derechoConservado: { type: Number, min: 0, default: 0 },
         montoAjuste: { type: Number, min: 0 },
         primaTotalAntes: { type: Number, min: 0 },
-        primaTotalDespues: { type: Number, min: 0 }
+        primaTotalDespues: { type: Number, min: 0 },
+        motivo: { type: String, trim: true, maxlength: 500 },
+        folioAseguradora: { type: String, trim: true, maxlength: 120 },
+        notas: { type: String, trim: true, maxlength: 2000 },
+        registradoPorNombre: { type: String, trim: true, maxlength: 120 },
+        registradoPor: { type: mongoose.Schema.Types.ObjectId, ref: 'Usuario' }
     }
 }, { _id: true });
 
@@ -280,6 +329,12 @@ const polizaSchema = new mongoose.Schema({
     clienteId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Cliente',
+        index: true
+    },
+    flotillaId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Flotilla',
+        default: null,
         index: true
     },
     polizaAnteriorId: {
@@ -466,6 +521,31 @@ const polizaSchema = new mongoose.Schema({
         type: String,
         trim: true
     },
+    documentosDrive: {
+        type: [documentoDriveSchema],
+        default: []
+    },
+    driveEmpresaFolderId: {
+        type: String,
+        trim: true
+    },
+    driveClienteFolderId: {
+        type: String,
+        trim: true
+    },
+    driveFlotillaFolderId: {
+        type: String,
+        trim: true,
+        default: null
+    },
+    drivePolizaFolderId: {
+        type: String,
+        trim: true
+    },
+    driveSubcarpetas: {
+        type: driveSubcarpetasSchema,
+        default: () => ({})
+    },
     // FASE 1: SOFT DELETE Y GESTIÓN DE PAGOS
     deletedAt: {
         type: Date,
@@ -491,7 +571,8 @@ const polizaSchema = new mongoose.Schema({
         notas: { type: String, trim: true, default: '' },
         reciboUrl: { type: String },
         comprobante: { type: String },
-        comprobantes: { type: [{ type: String, trim: true }], default: [] }
+        comprobantes: { type: [{ type: String, trim: true }], default: [] },
+        archivosComprobante: { type: [archivoComprobanteSchema], default: [] }
     }],
     proximoPago: {
         type: Date

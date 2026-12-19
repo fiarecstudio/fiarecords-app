@@ -293,6 +293,7 @@
     // ==================================================================
     async function fetchAPI(url, options = {}) {
         if (!url.startsWith('/') && !url.startsWith('http')) { url = '/' + url; }
+        const responseType = options.responseType || 'json';
         let token = localStorage.getItem('token');
         if (token && scheduledToken !== token) programarRenovacionProactiva(token);
         const isPublic = url.includes('/auth/') || url.includes('/configuracion/public');
@@ -325,6 +326,11 @@
         // --- MODO OFFLINE (LECTURA DE CACHÉ) ---
         if ((!options.method || options.method === 'GET')) {
             if (!navigator.onLine) {
+                if (responseType === 'blob') {
+                    const offlineError = new Error('Esta descarga requiere conexión segura al servidor.');
+                    offlineError.offline = true;
+                    throw offlineError;
+                }
                 if (isSensitiveRequest) {
                     const offlineError = new Error('Esta consulta requiere conexión segura al servidor.');
                     offlineError.offline = true;
@@ -369,6 +375,7 @@
         delete requestOptions.silent;
         delete requestOptions.sensitive;
         delete requestOptions.isFormData;
+        delete requestOptions.responseType;
         const fetchOptions = { ...requestOptions, headers };
 
         if (token && window.EmpresaContext && window.EmpresaContext.isSuperAdmin() && window.EmpresaContext.getSelected()) {
@@ -402,7 +409,9 @@
             if (res.status === 401 && url.includes('/configuracion')) { return null; }
             if (res.status === 204) return { ok: true };
 
-            const data = await res.json();
+            const data = responseType === 'blob' && res.ok
+                ? await res.blob()
+                : await res.json();
             if (!res.ok && data?.offline === true) {
                 if (isSensitiveRequest) {
                     const offlineError = new Error('Esta consulta requiere conexión segura al servidor.');
@@ -454,7 +463,7 @@
             const esFalloRed = e instanceof TypeError
                 || /failed to fetch|networkerror|load failed|fetch failed/i.test(e.message || '');
             if ((!options.method || options.method === 'GET') && (e.offline || esFalloRed || !navigator.onLine)) {
-                if (isSensitiveRequest) {
+                if (responseType === 'blob' || isSensitiveRequest) {
                     const offlineError = new Error('Esta consulta requiere conexión segura al servidor.');
                     offlineError.offline = true;
                     throw offlineError;

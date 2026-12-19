@@ -8,12 +8,15 @@ const Usuario = require('../models/Usuario');
 const Cliente = require('../models/Cliente');
 const Empresa = require('../models/Empresa');
 const Configuracion = require('../models/Configuracion');
+const Flotilla = require('../models/Flotilla');
 const PlantillaCorreo = require('../models/PlantillaCorreo');
 const ExcelJS = require('exceljs');
 const PDFDocument = require('pdfkit');
 const financialCalculator = require('../services/financialCalculator');
 const pdfPolizaExtractor = require('../services/pdfPolizaExtractor');
 const notificationService = require('../services/notificationService');
+const comprobanteStorageService = require('../services/comprobanteStorageService');
+const pdfMovimientoService = require('../services/pdfMovimientoService');
 const { saveSentCopy } = require('./bandejaEntradaController');
 const cryptoHelper = require('../utils/cryptoHelper');
 const {
@@ -21,6 +24,40 @@ const {
 } = require('../services/plantillaCorreoService');
 const DIAS_GRACIA_RECIBO_MS = 30 * 24 * 60 * 60 * 1000;
 const REFERENCIA_TARJETA_MASCARADA = '••••••••';
+
+function obtenerNombreUsuarioRegistro(usuario) {
+    return String(usuario?.nombre || usuario?.username || usuario?.name || '').trim()
+        || 'Usuario del sistema';
+}
+
+async function buscarFlotillaDeCliente({ flotillaId, empresaId, clienteId, tipoPoliza }) {
+    if (!flotillaId) return null;
+    if (tipoPoliza !== 'Flotilla') {
+        throw Object.assign(new Error('Solo las pólizas de flotilla pueden vincularse a una flotilla.'), { statusCode: 400 });
+    }
+    if (!mongoose.Types.ObjectId.isValid(flotillaId)) {
+        throw Object.assign(new Error('El identificador de flotilla no es válido.'), { statusCode: 400 });
+    }
+    const flotilla = await Flotilla.findOne({
+        _id: flotillaId,
+        empresaId,
+        clienteId,
+        deletedAt: null
+    }).select('nombre driveFolderId');
+    if (!flotilla) {
+        throw Object.assign(new Error('La flotilla no pertenece al cliente y empresa de la póliza.'), { statusCode: 400 });
+    }
+    return flotilla;
+}
+
+function normalizarNombreArchivoDrive(nombre, fallback) {
+    const seguro = String(nombre || fallback)
+        .replace(/[\\/\r\n"]/g, '_')
+        .replace(/[<>:*?|]/g, '_')
+        .trim()
+        .slice(0, 180);
+    return seguro.toLowerCase().endsWith('.pdf') ? seguro : `${seguro}.pdf`;
+}
 
 const leerFilasExcel = async (buffer, nombreArchivo, mimetype) => {
     const extension = path.extname(nombreArchivo || '').toLowerCase();
@@ -1165,7 +1202,12 @@ function agregarRegistroMovimientoFlotilla(poliza, {
     primaTotalAntes,
     primaTotalDespues,
     derechoDevengado = false,
-    derechoConservado = 0
+    derechoConservado = 0,
+    motivo = '',
+    folioAseguradora = '',
+    notas = '',
+    registradoPor = null,
+    registradoPorNombre = ''
 }) {
     const endososPrevios = [
         ...(poliza.endosos || []),
@@ -1185,10 +1227,19 @@ function agregarRegistroMovimientoFlotilla(poliza, {
         fechaVencimientoRecibo: fechaEfecto,
         fechaFinGraciaRecibo: fechaEfecto,
         estadoRecibo: 'cancelado',
+        folioAseguradora,
+        motivo,
+        notas,
+        registradoPor,
+        registradoPorNombre,
         movimientoUnidad: {
             tipo,
             inciso: unidad.inciso,
             vehiculo: unidad.vehiculo,
+            placas: unidad.placas,
+            serie: unidad.serie,
+            motor: unidad.motor,
+            modelo: unidad.modelo,
             fechaEfecto,
             primaNetaUnidad: Number(unidad.primaNetaOriginal ?? unidad.primaNeta) || 0,
             derechoUnidad: Number(unidad.gastosExpedicion) || 0,
@@ -1196,7 +1247,12 @@ function agregarRegistroMovimientoFlotilla(poliza, {
             derechoConservado: financialCalculator.roundMoney(derechoConservado),
             montoAjuste: ajuste.monto,
             primaTotalAntes,
-            primaTotalDespues
+            primaTotalDespues,
+            motivo,
+            folioAseguradora,
+            notas,
+            registradoPor,
+            registradoPorNombre
         }
     });
     poliza.historialComentarios = poliza.historialComentarios || [];
@@ -1205,6 +1261,7 @@ function agregarRegistroMovimientoFlotilla(poliza, {
         tipo: 'sistema',
         fecha: fechaEfecto
     });
+    return poliza.endosos[poliza.endosos.length - 1];
 }
 
 function crearVistaPreviaMovimientoFlotilla(poliza, {
@@ -1830,6 +1887,91 @@ async function vincularOCrearCliente({
     return datosClienteDesdeModelo(cliente);
 }
 
+const obtenerFlotillasCliente = async (req, res) => {
+    const empresaId = req.tenantFilter?.empresaId || req.user?.empresaId || req.usuario?.empresaId;
+    const clienteId = String(req.params.clienteId || '');
+    if (!empresaId) return res.status(403).json({ success: false, error: 'No se pudo determinar la empresa del usuario.' });
+    if (!mongoose.Types.ObjectId.isValid(clienteId)) {
+        return res.status(400).json({ success: false, error: 'El identificador del cliente no es válido.' });
+    }
+    try {
+        const cliente = await Cliente.exists({ _id: clienteId, empresaId, deletedAt: null });
+        if (!cliente) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+        const flotillas = await Flotilla.find({ empresaId, clienteId, deletedAt: null })
+            .select('_id nombre descripcion')
+            .sort({ nombre: 1 })
+            .lean();
+        return res.json({ success: true, flotillas });
+    } catch (error) {
+        console.error('[obtenerFlotillasCliente] Error:', mensajeDriveSeguro(error));
+        return res.status(500).json({ success: false, error: 'No se pudieron obtener las flotillas del cliente.' });
+    }
+};
+
+const crearFlotilla = async (req, res) => {
+    const empresaId = req.tenantFilter?.empresaId || req.user?.empresaId || req.usuario?.empresaId;
+    const clienteId = String(req.body?.clienteId || '');
+    const nombre = typeof req.body?.nombre === 'string' ? req.body.nombre.trim() : '';
+    const descripcion = typeof req.body?.descripcion === 'string' ? req.body.descripcion.trim() : '';
+    if (!empresaId) return res.status(403).json({ success: false, error: 'No se pudo determinar la empresa del usuario.' });
+    if (!mongoose.Types.ObjectId.isValid(clienteId) || !nombre || nombre.length > 120 || descripcion.length > 500) {
+        return res.status(400).json({ success: false, error: 'El cliente, nombre y descripción de la flotilla deben ser válidos.' });
+    }
+    try {
+        const cliente = await Cliente.exists({ _id: clienteId, empresaId, deletedAt: null });
+        if (!cliente) return res.status(404).json({ success: false, error: 'Cliente no encontrado.' });
+        const nombreDuplicado = await Flotilla.exists({
+            empresaId,
+            clienteId,
+            deletedAt: null,
+            nombre: new RegExp(`^${nombre.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')
+        });
+        if (nombreDuplicado) {
+            return res.status(409).json({ success: false, error: 'Ya existe una flotilla con ese nombre para el cliente.' });
+        }
+        const flotilla = await Flotilla.create({ empresaId, clienteId, nombre, descripcion });
+        return res.status(201).json({ success: true, flotilla });
+    } catch (error) {
+        console.error('[crearFlotilla] Error:', mensajeDriveSeguro(error));
+        return res.status(500).json({ success: false, error: 'No se pudo crear la flotilla.' });
+    }
+};
+
+const actualizarFlotilla = async (req, res) => {
+    const empresaId = req.tenantFilter?.empresaId || req.user?.empresaId || req.usuario?.empresaId;
+    const flotillaId = String(req.params.flotillaId || '');
+    const nombre = typeof req.body?.nombre === 'string' ? req.body.nombre.trim() : '';
+    const descripcion = typeof req.body?.descripcion === 'string' ? req.body.descripcion.trim() : undefined;
+    if (!empresaId) return res.status(403).json({ success: false, error: 'No se pudo determinar la empresa del usuario.' });
+    if (!mongoose.Types.ObjectId.isValid(flotillaId)
+        || !nombre
+        || nombre.length > 120
+        || descripcion !== undefined && descripcion.length > 500) {
+        return res.status(400).json({ success: false, error: 'El identificador, nombre o descripción de la flotilla no son válidos.' });
+    }
+    try {
+        const flotilla = await Flotilla.findOne({ _id: flotillaId, empresaId, deletedAt: null });
+        if (!flotilla) return res.status(404).json({ success: false, error: 'Flotilla no encontrada.' });
+        const nombreDuplicado = await Flotilla.exists({
+            _id: { $ne: flotilla._id },
+            empresaId,
+            clienteId: flotilla.clienteId,
+            deletedAt: null,
+            nombre: new RegExp(`^${nombre.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')
+        });
+        if (nombreDuplicado) {
+            return res.status(409).json({ success: false, error: 'Ya existe una flotilla con ese nombre para el cliente.' });
+        }
+        flotilla.nombre = nombre;
+        if (descripcion !== undefined) flotilla.descripcion = descripcion;
+        await flotilla.save();
+        return res.json({ success: true, flotilla });
+    } catch (error) {
+        console.error('[actualizarFlotilla] Error:', mensajeDriveSeguro(error));
+        return res.status(500).json({ success: false, error: 'No se pudo actualizar la flotilla.' });
+    }
+};
+
 const crearPoliza = async (req, res) => {
     let nuevaPoliza;
     let polizaAnteriorRenovada = null;
@@ -2104,6 +2246,12 @@ const crearPoliza = async (req, res) => {
             clienteTelefono: clienteTelefonoNormalizado || undefined,
             clienteId
         });
+        const flotillaVinculada = await buscarFlotillaDeCliente({
+            flotillaId: req.body.flotillaId,
+            empresaId,
+            clienteId: clienteVinculado.clienteId,
+            tipoPoliza: tipoPolizaFinal
+        });
 
         let proximoPago = null;
         if (fechasNormalizadas?.inicio) {
@@ -2135,6 +2283,8 @@ const crearPoliza = async (req, res) => {
             duracionMeses,
             tipoSeguro,
             tipoPoliza: tipoPolizaFinal,
+            flotillaId: flotillaVinculada?._id || null,
+            driveFlotillaFolderId: flotillaVinculada?.driveFolderId || null,
             unidadesFlotilla,
             cantidadUnidadesActivas: unidadesFlotilla.filter(unidad => unidad.estado === 'activa').length,
             aseguradora,
@@ -2217,7 +2367,10 @@ const crearPoliza = async (req, res) => {
             polizaAnteriorRenovada.yaRenovada = yaRenovadaAnterior;
         }
         console.error('Error al crear póliza:', error);
-        res.status(500).json({ error: 'Error al crear la póliza', details: error.message });
+        res.status(error.statusCode || 500).json({
+            error: error.statusCode ? error.message : 'Error al crear la póliza',
+            details: error.statusCode ? undefined : error.message
+        });
     }
 };
 
@@ -3382,6 +3535,7 @@ const obtenerPolizas = async (req, res) => {
         const [polizas, total, seriesDuplicadas, aseguradoras, nombresAsesores, usuariosAsesores, tienePolizasSinAsesor] = await Promise.all([
             Poliza.find(filtro)
                 .populate('asesorId', 'username')
+                .populate('flotillaId', 'nombre')
                 .sort({ 'fechas.inicio': -1, createdAt: -1 })
                 .skip((page - 1) * limit)
                 .limit(limit)
@@ -3726,12 +3880,34 @@ const actualizarPoliza = async (req, res) => {
             }
         }
 
+        const tipoPolizaActualizada = datosActualizacion.tipoPoliza || polizaExistente.tipoPoliza;
+        if (tipoPolizaActualizada === 'Individual') {
+            datosActualizacion.flotillaId = null;
+            datosActualizacion.driveFlotillaFolderId = null;
+        } else if (tipoPolizaActualizada === 'Flotilla'
+            || Object.prototype.hasOwnProperty.call(req.body, 'flotillaId')) {
+            const flotillaIdSolicitada = Object.prototype.hasOwnProperty.call(req.body, 'flotillaId')
+                ? req.body.flotillaId
+                : polizaExistente.flotillaId;
+            const flotillaVinculada = await buscarFlotillaDeCliente({
+                flotillaId: flotillaIdSolicitada,
+                empresaId,
+                clienteId: datosActualizacion.clienteId || polizaExistente.clienteId,
+                tipoPoliza: tipoPolizaActualizada
+            });
+            datosActualizacion.flotillaId = flotillaVinculada?._id || null;
+            datosActualizacion.driveFlotillaFolderId = flotillaVinculada?.driveFolderId || null;
+        }
+
         polizaExistente.set(datosActualizacion);
         const poliza = await polizaExistente.save();
         res.json(poliza);
     } catch (error) {
         console.error('Error al actualizar póliza:', error);
-        res.status(500).json({ error: 'Error al actualizar la póliza', details: error.message });
+        res.status(error.statusCode || 500).json({
+            error: error.statusCode ? error.message : 'Error al actualizar la póliza',
+            details: error.statusCode ? undefined : error.message
+        });
     }
 };
 const recalcularRecibos = async (req, res) => {
@@ -3930,6 +4106,7 @@ const obtenerPolizaPorId = async (req, res) => {
             .select('+datosTarjeta')
             .populate('clienteId', 'nombre telefono email')
             .populate('asesorId', 'username nombre email')
+            .populate('flotillaId', 'nombre')
             .lean();
         
         if (!poliza) {
@@ -5361,6 +5538,159 @@ const renovarPago = async (req, res) => {
     }
 };
 
+function extraerReferenciasDriveComprobante(item) {
+    const ids = new Set();
+    const urls = new Set();
+    if (!item) return { ids, urls };
+    for (const archivo of item.archivosComprobante || []) {
+        if (archivo.driveFileId) ids.add(String(archivo.driveFileId));
+        if (archivo.url) urls.add(String(archivo.url));
+    }
+    for (const campo of ['reciboUrl', 'comprobante', 'comprobantes']) {
+        const valores = Array.isArray(item[campo]) ? item[campo] : [item[campo]];
+        for (const valor of valores) {
+            if (typeof valor !== 'string' || !valor) continue;
+            urls.add(valor);
+            const coincidencias = valor.matchAll(/\/(?:comprobantes-drive|documentos-drive)\/([a-zA-Z0-9_-]+)/g);
+            for (const coincidencia of coincidencias) ids.add(coincidencia[1]);
+        }
+    }
+    return { ids, urls };
+}
+
+function combinarReferenciasComprobante(...referencias) {
+    return referencias.reduce((resultado, referencia) => {
+        for (const id of referencia.ids) resultado.ids.add(id);
+        for (const url of referencia.urls) resultado.urls.add(url);
+        return resultado;
+    }, { ids: new Set(), urls: new Set() });
+}
+
+function desligarReferenciasComprobante(item, referencias) {
+    if (!item) return;
+    const coincide = valor => typeof valor === 'string'
+        && (referencias.urls.has(valor)
+            || [...referencias.ids].some(id => valor.includes(`/comprobantes-drive/${id}`)
+                || valor.includes(`/documentos-drive/${id}`)));
+    item.archivosComprobante = (item.archivosComprobante || []).filter(archivo =>
+        !referencias.ids.has(String(archivo.driveFileId || ''))
+        && !coincide(archivo.url)
+    );
+    item.comprobantes = (item.comprobantes || []).filter(url => !coincide(url));
+    if (coincide(item.comprobante)) item.comprobante = null;
+    if (coincide(item.reciboUrl)) item.reciboUrl = null;
+}
+
+function quitarTodasReferenciasComprobante(item) {
+    if (!item) return;
+    item.archivosComprobante = [];
+    item.comprobantes = [];
+    item.comprobante = null;
+    item.reciboUrl = null;
+}
+
+async function procesarPapeleraComprobantesDrive(poliza, fileIds) {
+    const detalles = [];
+    for (const driveFileId of new Set(fileIds)) {
+        try {
+            const idEscapado = String(driveFileId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const comprobanteRegex = new RegExp(`/(?:comprobantes-drive|documentos-drive)/${idEscapado}(?:$|[?#])`);
+            const documentoRegex = comprobanteRegex;
+            const referenciasActivas = await Poliza.countDocuments({
+                empresaId: poliza.empresaId,
+                deletedAt: null,
+                $or: [
+                    { documentoDriveId: driveFileId },
+                    { 'documentosDrive.driveFileId': driveFileId },
+                    { 'documentosDrive.url': documentoRegex },
+                    { 'recibos.archivosComprobante.driveFileId': driveFileId },
+                    { 'recibos.archivosComprobante.url': comprobanteRegex },
+                    { 'recibos.reciboUrl': comprobanteRegex },
+                    { 'recibos.comprobante': comprobanteRegex },
+                    { 'recibos.comprobantes': comprobanteRegex },
+                    { 'endosos.archivosComprobante.driveFileId': driveFileId },
+                    { 'endosos.archivosComprobante.url': comprobanteRegex },
+                    { 'endosos.reciboUrl': comprobanteRegex },
+                    { 'endosos.comprobante': comprobanteRegex },
+                    { 'endosos.comprobantes': comprobanteRegex },
+                    { 'pagos.archivosComprobante.driveFileId': driveFileId },
+                    { 'pagos.archivosComprobante.url': comprobanteRegex },
+                    { 'pagos.reciboUrl': comprobanteRegex },
+                    { 'pagos.comprobante': comprobanteRegex },
+                    { 'pagos.comprobantes': comprobanteRegex }
+                ]
+            });
+            if (referenciasActivas > 0) {
+                console.info('[Drive pólizas]', {
+                    event: 'reused_keep',
+                    polizaId: String(poliza._id),
+                    driveFileId,
+                    polizasConReferencia: referenciasActivas
+                });
+                detalles.push({ driveFileId, status: 'reused_keep', polizasConReferencia: referenciasActivas });
+                continue;
+            }
+            await comprobanteStorageService.mandarArchivoPapelera(driveFileId);
+            console.info('[Drive pólizas]', {
+                event: 'trashed',
+                polizaId: String(poliza._id),
+                driveFileId
+            });
+            detalles.push({ driveFileId, status: 'trashed' });
+        } catch (error) {
+            const message = mensajeDriveSeguro(error);
+            console.error('[Drive pólizas]', {
+                event: 'trash_error',
+                polizaId: String(poliza._id),
+                driveFileId,
+                code: error.code || error.response?.status || null,
+                message
+            });
+            detalles.push({ driveFileId, status: 'trash_error', error: message });
+        }
+    }
+    const driveStatus = detalles.some(detalle => detalle.status === 'trash_error')
+        ? 'trash_error'
+        : detalles.some(detalle => detalle.status === 'trashed')
+            ? 'trashed'
+            : detalles.length ? 'reused_keep' : 'skipped';
+    return { driveStatus, driveDetails: detalles };
+}
+
+function registrarHistorialPagoRevertido(poliza, recibo, userId, texto) {
+    if (!Array.isArray(poliza.historialComentarios)) poliza.historialComentarios = [];
+    const evento = { texto, gestor: userId, tipo: 'sistema', fecha: new Date() };
+    poliza.historialComentarios.push(evento);
+    if (recibo) {
+        if (!Array.isArray(recibo.historialComentarios)) recibo.historialComentarios = [];
+        recibo.historialComentarios.push(evento);
+    }
+}
+
+function recalcularSaldoPolizaDespuesDeReversion(poliza) {
+    const recibos = [...(poliza.recibos || []), ...(poliza.endosos || [])];
+    const pendientes = recibos.filter(recibo =>
+        ['pendiente', 'atrasado'].includes(
+            String(recibo.estadoRecibo || recibo.estado || '').toLowerCase()
+        )
+    );
+    poliza.saldoRestante = pendientes.reduce(
+        (total, recibo) => total + Math.max(
+            0,
+            (Number(recibo.montoRecibo) || 0) - (Number(recibo.montoPagado) || 0)
+        ),
+        0
+    );
+    poliza.saldoPendiente = poliza.saldoRestante;
+    poliza.proximoPago = pendientes
+        .map(recibo => recibo.fechaVencimientoRecibo || recibo.fechaVencimiento)
+        .filter(Boolean)
+        .sort((a, b) => new Date(a) - new Date(b))[0] || null;
+    poliza.estadoPago = recibos.some(recibo =>
+        String(recibo.estadoRecibo || recibo.estado || '').toLowerCase() === 'pagado'
+    ) ? 'al_corriente' : 'pendiente';
+}
+
 // ENDPOINT: Eliminar pago específico del historial
 const eliminarPago = async (req, res) => {
     try {
@@ -5372,7 +5702,8 @@ const eliminarPago = async (req, res) => {
         if (!poliza) {
             return res.status(404).json({ error: 'Póliza no encontrada' });
         }
-        
+        const userId = req.user?._id || req.usuario?._id;
+        const driveIdsDesligados = new Set();
         const indiceReciboSolicitado = req.params.reciboIndex ?? req.body?.reciboIndex;
         if (indiceReciboSolicitado !== undefined && indiceReciboSolicitado !== null) {
             const indiceRecibo = Number(indiceReciboSolicitado);
@@ -5417,11 +5748,17 @@ const eliminarPago = async (req, res) => {
             const montoRevertir = pagosAsociados.length
                 ? pagosAsociados.reduce((total, pago) => total + (Number(pago.monto) || 0), 0)
                 : Number(reciboRevertido.montoPagado) || Number(reciboRevertido.montoRecibo) || 0;
+            const referenciasDesligadas = combinarReferenciasComprobante(
+                extraerReferenciasDriveComprobante(reciboRevertido),
+                ...pagosAsociados.map(extraerReferenciasDriveComprobante)
+            );
+            referenciasDesligadas.ids.forEach(fileId => driveIdsDesligados.add(fileId));
             const idsPagosAsociados = new Set(pagosAsociados.map(pago => String(pago._id)));
             poliza.pagos = (poliza.pagos || []).filter(pago =>
                 (pago.reciboId && String(pago.reciboId) !== reciboId)
                 || (!pago.reciboId && !idsPagosAsociados.has(String(pago._id)))
             );
+            quitarTodasReferenciasComprobante(reciboRevertido);
 
             reciboRevertido.estadoRecibo = 'pendiente';
             if (reciboRevertido.liquidadoConAjuste === true && montoOriginalValido) {
@@ -5440,26 +5777,13 @@ const eliminarPago = async (req, res) => {
             reciboRevertido.gestorCobranza = null;
             reciboRevertido.comentarioCobranza = null;
 
-            const recibosPendientes = (poliza.recibos || []).filter(recibo =>
-                ['pendiente', 'atrasado'].includes(
-                    String(recibo.estadoRecibo || recibo.estado || '').toLowerCase()
-                )
+            registrarHistorialPagoRevertido(
+                poliza,
+                reciboRevertido,
+                userId,
+                `Pago del recibo ${reciboRevertido.numeroRecibo || indiceRecibo + 1} revertido.`
             );
-            poliza.saldoRestante = recibosPendientes.reduce(
-                (total, recibo) => total + Math.max(
-                    0,
-                    (Number(recibo.montoRecibo) || 0) - (Number(recibo.montoPagado) || 0)
-                ),
-                0
-            );
-            poliza.saldoPendiente = poliza.saldoRestante;
-            poliza.proximoPago = recibosPendientes
-                .map(recibo => recibo.fechaVencimientoRecibo || recibo.fechaVencimiento)
-                .filter(Boolean)
-                .sort((a, b) => new Date(a) - new Date(b))[0] || null;
-            poliza.estadoPago = poliza.recibos.some(recibo =>
-                String(recibo.estadoRecibo || recibo.estado || '').toLowerCase() === 'pagado'
-            ) ? 'al_corriente' : 'pendiente';
+            recalcularSaldoPolizaDespuesDeReversion(poliza);
             if (montoRevertir <= 0) {
                 console.warn(`[eliminarPago] Recibo ${reciboId} se revirtió sin pagos asociados.`);
             }
@@ -5470,26 +5794,87 @@ const eliminarPago = async (req, res) => {
             }
             const pagoABorrar = poliza.pagos[indicePago];
             const montoRevertir = Number(pagoABorrar?.monto) || 0;
-            poliza.saldoRestante = (Number(poliza.saldoRestante) || 0) + montoRevertir;
-            poliza.pagos.splice(indicePago, 1);
-            if (poliza.proximoPago) {
-                const proximoPago = new Date(poliza.proximoPago);
-                proximoPago.setMonth(proximoPago.getMonth() - 1);
-                poliza.proximoPago = proximoPago;
-            }
-            const vencimientoPoliza = poliza.fechas?.vencimiento
-                ? new Date(poliza.fechas.vencimiento)
+            const referenciasDesligadas = extraerReferenciasDriveComprobante(pagoABorrar);
+            referenciasDesligadas.ids.forEach(fileId => driveIdsDesligados.add(fileId));
+            const reciboVinculado = pagoABorrar.reciboId
+                ? (poliza.recibos || []).find(recibo => String(recibo._id) === String(pagoABorrar.reciboId))
+                    || (poliza.endosos || []).find(recibo => String(recibo._id) === String(pagoABorrar.reciboId))
                 : null;
-            poliza.estado = poliza.yaRenovada === true
-                ? (poliza.estado === 'Cancelada'
-                    ? 'Cancelada'
-                    : vencimientoPoliza && vencimientoPoliza > new Date() ? 'Activa' : 'Renovada')
-                : 'PendienteRenovacion';
-            poliza.estadoPago = 'pendiente';
+            poliza.pagos.splice(indicePago, 1);
+            if (reciboVinculado) {
+                const pagosRestantes = (poliza.pagos || []).filter(pago =>
+                    String(pago.reciboId || '') === String(reciboVinculado._id)
+                );
+                if (pagosRestantes.length) {
+                    desligarReferenciasComprobante(reciboVinculado, referenciasDesligadas);
+                    reciboVinculado.montoPagado = pagosRestantes.reduce(
+                        (total, pago) => total + (Number(pago.monto) || 0),
+                        0
+                    );
+                    reciboVinculado.estadoRecibo = reciboVinculado.montoPagado
+                        >= (Number(reciboVinculado.montoRecibo) || 0) ? 'pagado' : 'pendiente';
+                    if (reciboVinculado.estadoRecibo !== 'pagado') reciboVinculado.fechaPago = null;
+                } else {
+                    const referenciasRecibo = extraerReferenciasDriveComprobante(reciboVinculado);
+                    referenciasRecibo.ids.forEach(fileId => driveIdsDesligados.add(fileId));
+                    quitarTodasReferenciasComprobante(reciboVinculado);
+                    if (reciboVinculado.liquidadoConAjuste === true) {
+                        const montoOriginal = Number(
+                            reciboVinculado.montoOriginal ?? reciboVinculado.montoOriginalRecibo
+                        );
+                        if (Number.isFinite(montoOriginal) && montoOriginal >= 0) {
+                            reciboVinculado.montoRecibo = montoOriginal;
+                        }
+                    }
+                    reciboVinculado.estadoRecibo = 'pendiente';
+                    reciboVinculado.fechaPago = null;
+                    reciboVinculado.metodoPago = null;
+                    reciboVinculado.montoPagado = 0;
+                    reciboVinculado.montoOriginal = null;
+                    reciboVinculado.montoOriginalRecibo = null;
+                    reciboVinculado.ajuste = 0;
+                    reciboVinculado.liquidadoConAjuste = false;
+                    reciboVinculado.diferenciaAjuste = 0;
+                    reciboVinculado.notaAjuste = '';
+                    reciboVinculado.registradoPor = null;
+                    reciboVinculado.gestorCobranza = null;
+                    reciboVinculado.comentarioCobranza = null;
+                }
+                registrarHistorialPagoRevertido(
+                    poliza,
+                    reciboVinculado,
+                    userId,
+                    `Pago eliminado del recibo ${reciboVinculado.numeroRecibo || ''}.`
+                );
+                recalcularSaldoPolizaDespuesDeReversion(poliza);
+            } else {
+                poliza.saldoRestante = (Number(poliza.saldoRestante) || 0) + montoRevertir;
+                if (poliza.proximoPago) {
+                    const proximoPago = new Date(poliza.proximoPago);
+                    proximoPago.setMonth(proximoPago.getMonth() - 1);
+                    poliza.proximoPago = proximoPago;
+                }
+                const vencimientoPoliza = poliza.fechas?.vencimiento
+                    ? new Date(poliza.fechas.vencimiento)
+                    : null;
+                poliza.estado = poliza.yaRenovada === true
+                    ? (poliza.estado === 'Cancelada'
+                        ? 'Cancelada'
+                        : vencimientoPoliza && vencimientoPoliza > new Date() ? 'Activa' : 'Renovada')
+                    : 'PendienteRenovacion';
+                poliza.estadoPago = 'pendiente';
+                registrarHistorialPagoRevertido(poliza, null, userId, 'Pago eliminado del historial.');
+            }
         }
         await poliza.save();
-        
-        res.json({ success: true, message: 'Pago eliminado correctamente', poliza });
+        const drive = await procesarPapeleraComprobantesDrive(poliza, driveIdsDesligados);
+        res.json({
+            success: true,
+            message: 'Pago eliminado correctamente',
+            poliza,
+            driveStatus: drive.driveStatus,
+            driveDetails: drive.driveDetails
+        });
     } catch (error) {
         console.error('[eliminarPago] Error:', error);
         res.status(500).json({ error: 'Error al eliminar pago', details: error.message });
@@ -7847,8 +8232,16 @@ const renovarPoliza = async (req, res) => {
                     ? polizaAntigua.asesorNombre
                     : req.body.asesorNombre || 'General'),
             clienteId: polizaAntigua.clienteId, // Mantener el mismo clienteId si existe
+            flotillaId: polizaAntigua.flotillaId || null,
+            driveFlotillaFolderId: polizaAntigua.driveFlotillaFolderId || null,
             polizaAnteriorId: polizaAntigua._id,
             ...datosNuevaPoliza,
+            driveEmpresaFolderId: polizaAntigua.driveEmpresaFolderId,
+            driveClienteFolderId: polizaAntigua.driveClienteFolderId,
+            drivePolizaFolderId: undefined,
+            driveSubcarpetas: {},
+            documentosDrive: [],
+            documentoDriveId: undefined,
             duracionMeses: duracionMesesNueva,
             estado: 'Activa',
             proximoPago: datosNuevaPoliza.proximoPago || datosNuevaPoliza.fechas?.inicio || new Date()
@@ -7885,9 +8278,33 @@ const renovarPoliza = async (req, res) => {
         await nuevaPoliza.save();
         nuevaPolizaGuardada = true;
 
+        let driveStatus = 'skipped';
+        let driveError = null;
+        let driveDetails = [];
+        if (req.file) {
+            try {
+                const documentoGuardado = await guardarDocumentoPolizaDrive(nuevaPoliza, req.file, 'renovacion');
+                driveStatus = documentoGuardado.status;
+                driveDetails = documentoGuardado.driveDetails;
+            } catch (error) {
+                driveStatus = 'error';
+                driveError = mensajeDriveSeguro(error);
+            }
+        } else {
+            console.info('[Drive pólizas]', {
+                event: 'skipped',
+                tipo: 'renovacion',
+                polizaId: String(nuevaPoliza._id),
+                message: 'No se recibió PDF de renovación.'
+            });
+        }
+
         res.status(201).json({
             success: true,
             message: 'Renovación exitosa',
+            driveStatus,
+            driveDetails,
+            ...(driveError ? { driveError } : {}),
             poliza: nuevaPoliza,
             polizaAntigua: {
                 id: polizaAntigua._id,
@@ -9368,8 +9785,353 @@ const actualizarEnlacePago = async (req, res) => {
 };
 
 
-const guardarComprobantesPago = async archivos => {
-    if (!archivos.length) return { urls: [], paths: [] };
+const obtenerUrlComprobanteDrive = fileId => `/api/polizas/comprobantes-drive/${encodeURIComponent(fileId)}`;
+const obtenerUrlDocumentoPolizaDrive = (polizaId, fileId) =>
+    `/api/polizas/${encodeURIComponent(polizaId)}/documentos-drive/${encodeURIComponent(fileId)}`;
+
+function obtenerVigenciaPoliza(poliza) {
+    const inicio = poliza?.fechas?.inicio ? new Date(poliza.fechas.inicio) : null;
+    const fin = poliza?.fechas?.vencimiento ? new Date(poliza.fechas.vencimiento) : null;
+    if (!inicio || !fin || Number.isNaN(inicio.getTime()) || Number.isNaN(fin.getTime())) return '';
+    return `${inicio.getFullYear()}-${fin.getFullYear()}`;
+}
+
+async function obtenerCarpetasDrivePoliza(poliza) {
+    const empresaId = poliza.empresaId;
+    const flotillaId = poliza.flotillaId?._id || poliza.flotillaId || null;
+    const [empresa, cliente, flotilla] = await Promise.all([
+        Empresa.findById(empresaId).select('nombre').lean(),
+        poliza.clienteId
+            ? Cliente.findOne({ _id: poliza.clienteId, empresaId }).select('nombre').lean()
+            : Promise.resolve(null),
+        flotillaId
+            ? Flotilla.findOne({
+                _id: flotillaId,
+                empresaId,
+                clienteId: poliza.clienteId?._id || poliza.clienteId,
+                deletedAt: null
+            }).select('nombre driveFolderId')
+            : Promise.resolve(null)
+    ]);
+    if (flotillaId && !flotilla) {
+        throw Object.assign(new Error('No se encontró la flotilla asignada a esta póliza.'), { statusCode: 404 });
+    }
+    const carpetas = await comprobanteStorageService.asegurarCarpetasPoliza({
+        nombreEmpresa: empresa?.nombre,
+        nombreCliente: cliente?.nombre || poliza.cliente,
+        numeroPoliza: poliza.numeroPoliza,
+        fechaInicio: poliza.fechas?.inicio,
+        fechaFin: poliza.fechas?.vencimiento,
+        empresaId,
+        clienteId: poliza.clienteId,
+        polizaId: poliza._id,
+        driveEmpresaFolderId: poliza.driveEmpresaFolderId,
+        driveClienteFolderId: poliza.driveClienteFolderId,
+        drivePolizaFolderId: poliza.drivePolizaFolderId,
+        flotillaNombre: flotilla?.nombre,
+        driveFlotillaFolderId: poliza.driveFlotillaFolderId || flotilla?.driveFolderId
+    });
+    Object.assign(poliza, carpetas);
+    if (flotilla && carpetas.driveFlotillaFolderId
+        && String(flotilla.driveFolderId || '') !== carpetas.driveFlotillaFolderId) {
+        flotilla.driveFolderId = carpetas.driveFlotillaFolderId;
+        await flotilla.save();
+    }
+    return carpetas;
+}
+
+async function asegurarSubcarpetaDrivePoliza(poliza, tipo) {
+    const carpetas = await obtenerCarpetasDrivePoliza(poliza);
+    const claveSubcarpeta = tipo === 'comprobante' ? 'pagos'
+        : ['poliza', 'renovacion'].includes(tipo) ? 'poliza'
+            : tipo === 'endoso' ? 'endosos'
+                : tipo === 'movimientosFlotilla' ? 'movimientosFlotilla'
+                    : 'otros';
+    const subcarpeta = await comprobanteStorageService.asegurarSubcarpetaPoliza({
+        polizaFolderId: carpetas.drivePolizaFolderId,
+        tipo,
+        folderId: poliza.driveSubcarpetas?.[claveSubcarpeta],
+        endososFolderId: poliza.driveSubcarpetas?.endosos
+    });
+    if (!poliza.driveSubcarpetas) poliza.driveSubcarpetas = {};
+    poliza.driveSubcarpetas[subcarpeta.clave] = subcarpeta.id;
+    poliza.markModified('driveSubcarpetas');
+    return { ...carpetas, driveSubcarpetaFolderId: subcarpeta.id };
+}
+
+async function guardarDocumentoPolizaDrive(poliza, archivo, tipo, opciones = {}) {
+    const tiposValidos = new Set(['poliza', 'renovacion', 'endoso', 'otro']);
+    if (!tiposValidos.has(tipo)) {
+        throw Object.assign(new Error('El tipo de documento no es válido.'), { statusCode: 400 });
+    }
+    if (!archivo || !Buffer.isBuffer(archivo.buffer)
+        || archivo.buffer.length === 0
+        || archivo.buffer.length > 5 * 1024 * 1024
+        || archivo.size !== archivo.buffer.length
+        || archivo.mimetype !== 'application/pdf'
+        || archivo.buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        throw Object.assign(new Error('El documento debe ser un PDF válido y no exceder 5 MB.'), { statusCode: 400 });
+    }
+    if (!poliza.empresaId) {
+        throw Object.assign(new Error('No se pudo determinar la empresa para almacenar el documento.'), { statusCode: 403 });
+    }
+
+    const tipoCarpeta = opciones.tipoCarpeta || tipo;
+    const referenciaMovimientoId = opciones.referenciaMovimientoId
+        ? String(opciones.referenciaMovimientoId)
+        : null;
+    if (referenciaMovimientoId) {
+        const documentoExistente = (poliza.documentosDrive || []).find(documento =>
+            documento.referenciaMovimientoId === referenciaMovimientoId
+        );
+        if (documentoExistente) {
+            return {
+                documento: documentoExistente,
+                status: 'reused',
+                driveDetails: [{
+                    status: 'reused',
+                    tipo,
+                    polizaId: String(poliza._id),
+                    driveFileId: documentoExistente.driveFileId,
+                    nombreOriginal: documentoExistente.nombreOriginal
+                }]
+            };
+        }
+    }
+    let folderId = poliza.drivePolizaFolderId || null;
+    try {
+        const carpetas = await asegurarSubcarpetaDrivePoliza(poliza, tipoCarpeta);
+        folderId = carpetas.driveSubcarpetaFolderId;
+        await poliza.save();
+
+        const hash = crypto.createHash('sha256').update(archivo.buffer).digest('hex');
+        let driveFileId = tipoCarpeta === 'movimientosFlotilla'
+            ? null
+            : await buscarArchivoDriveCompartido(poliza, hash, tipo);
+        let status = 'reused';
+        const prefijos = {
+            poliza: 'POLIZA',
+            renovacion: 'RENOVACION',
+            endoso: 'ENDOSO',
+            otro: 'OTRO'
+        };
+        const etiquetaPoliza = String(poliza.numeroPoliza || poliza._id)
+            .replace(/[^a-zA-Z0-9_-]+/g, '_')
+            .slice(0, 60) || String(poliza._id);
+        const fechaArchivo = new Date().toISOString().slice(0, 10);
+        const nombreDrive = normalizarNombreArchivoDrive(
+            opciones.nombreArchivo,
+            `${prefijos[tipo]}_${etiquetaPoliza}_${fechaArchivo}.pdf`
+        );
+        if (!driveFileId) {
+            const resultadoDrive = await comprobanteStorageService.subirComprobante({
+                folderId,
+                nombre: nombreDrive,
+                body: archivo.buffer,
+                mimeType: archivo.mimetype,
+                hash,
+                tipo,
+                polizaId: poliza._id,
+                referenceMovementId: referenciaMovimientoId
+            });
+            driveFileId = resultadoDrive.driveFileId;
+            status = resultadoDrive.status;
+        } else {
+            console.info('[Drive pólizas]', {
+                event: 'reused',
+                tipo,
+                polizaId: String(poliza._id),
+                folderId,
+                driveFileId
+            });
+        }
+
+        const nombreOriginal = String(opciones.nombreOriginal || archivo.originalname || nombreDrive)
+            .replace(/[\\/\r\n]/g, '_')
+            .slice(0, 200);
+        const documentoNuevo = {
+            driveFileId,
+            tipo,
+            url: obtenerUrlDocumentoPolizaDrive(poliza._id, driveFileId),
+            nombreOriginal,
+            mimeType: archivo.mimetype,
+            peso: archivo.buffer.length,
+            hash,
+            vigencia: obtenerVigenciaPoliza(poliza),
+            origen: opciones.origen || 'aseguradora',
+            subtipo: opciones.subtipo || null,
+            referenciaMovimientoId,
+            subidoEn: new Date()
+        };
+        if (!Array.isArray(poliza.documentosDrive)) poliza.documentosDrive = [];
+        const documento = poliza.documentosDrive.find(item =>
+            item.driveFileId === driveFileId && item.tipo === tipo
+        ) || documentoNuevo;
+        if (documento === documentoNuevo) poliza.documentosDrive.push(documentoNuevo);
+        if (tipo === 'poliza' || !poliza.documentoDriveId) {
+            poliza.documentoDriveId = driveFileId;
+        }
+        await poliza.save();
+        return {
+            documento,
+            status,
+            driveDetails: [{
+                status,
+                tipo,
+                polizaId: String(poliza._id),
+                driveFileId,
+                nombreOriginal: documento.nombreOriginal
+            }]
+        };
+    } catch (error) {
+        console.error('[Drive pólizas]', {
+            event: 'failed',
+            tipo,
+            polizaId: String(poliza._id),
+            folderId,
+            code: error.code || error.response?.status || null,
+            message: mensajeDriveSeguro(error)
+        });
+        throw error;
+    }
+}
+
+async function guardarPdfMovimientoPoliza(poliza, {
+    tipo,
+    registro,
+    unidades = [],
+    archivo = null,
+    usuarioNombre,
+    origen = 'sistema',
+    tipoCarpeta = 'endoso',
+    nombreArchivo
+}) {
+    const referenciaMovimientoId = registro?._id ? String(registro._id) : null;
+    const documentoExistente = referenciaMovimientoId
+        ? (poliza.documentosDrive || []).find(documento =>
+            documento.referenciaMovimientoId === referenciaMovimientoId
+        )
+        : null;
+    if (documentoExistente) {
+        return {
+            documento: documentoExistente,
+            status: 'reused',
+            driveDetails: [{
+                status: 'reused',
+                tipo: 'endoso',
+                polizaId: String(poliza._id),
+                driveFileId: documentoExistente.driveFileId,
+                nombreOriginal: documentoExistente.nombreOriginal
+            }]
+        };
+    }
+
+    const fechaArchivo = new Date().toISOString().slice(0, 10);
+    const numeroPoliza = String(poliza.numeroPoliza || poliza._id)
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .slice(0, 60);
+    const inciso = String(registro?.movimientoUnidad?.inciso || 'NA')
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .slice(0, 40);
+    const nombresTipo = {
+        endoso: `INTERNO_ENDOSO_${numeroPoliza}_${registro?.numeroRecibo || 'END'}_${fechaArchivo}.pdf`,
+        alta: `INTERNO_ALTA_${numeroPoliza}_INC-${inciso}_${fechaArchivo}.pdf`,
+        baja: `INTERNO_BAJA_${numeroPoliza}_INC-${inciso}_${fechaArchivo}.pdf`,
+        alta_masiva: `INTERNO_ALTA_MASIVA_${numeroPoliza}_${fechaArchivo}.pdf`
+    };
+    const nombre = normalizarNombreArchivoDrive(nombreArchivo || nombresTipo[tipo], 'INTERNO_MOVIMIENTO.pdf');
+    let archivoPdf = archivo;
+    if (!archivoPdf) {
+        const buffer = await pdfMovimientoService.generarPdfMovimiento({
+            poliza,
+            tipo,
+            endoso: registro?.toObject ? registro.toObject() : registro,
+            unidades,
+            usuarioNombre
+        });
+        archivoPdf = {
+            buffer,
+            size: buffer.length,
+            mimetype: 'application/pdf',
+            originalname: nombre
+        };
+    }
+
+    return guardarDocumentoPolizaDrive(poliza, archivoPdf, 'endoso', {
+        tipoCarpeta,
+        origen,
+        subtipo: tipo,
+        referenciaMovimientoId,
+        nombreArchivo: nombre,
+        nombreOriginal: nombre
+    });
+}
+
+async function buscarArchivoDriveCompartido(poliza, hash, tipo) {
+    const camposComprobante = tipo === 'comprobante';
+    const tiposDocumentoCompatibles = ['poliza', 'renovacion'].includes(tipo)
+        ? ['poliza', 'renovacion']
+        : [tipo];
+    const polizaConArchivo = await Poliza.findOne({
+        _id: poliza._id,
+        empresaId: poliza.empresaId,
+        $or: camposComprobante
+            ? [
+                { 'recibos.archivosComprobante.hash': hash },
+                { 'endosos.archivosComprobante.hash': hash },
+                { 'pagos.archivosComprobante.hash': hash }
+            ]
+            : [{
+                'documentosDrive.hash': hash,
+                'documentosDrive.tipo': { $in: tiposDocumentoCompatibles }
+            }]
+    }).select(camposComprobante
+        ? 'recibos.archivosComprobante endosos.archivosComprobante pagos.archivosComprobante'
+        : 'documentosDrive').lean();
+    if (!polizaConArchivo) return null;
+
+    const archivos = camposComprobante
+        ? [
+            ...(polizaConArchivo.recibos || []).flatMap(item => item.archivosComprobante || []),
+            ...(polizaConArchivo.endosos || []).flatMap(item => item.archivosComprobante || []),
+            ...(polizaConArchivo.pagos || []).flatMap(item => item.archivosComprobante || [])
+        ]
+        : (polizaConArchivo.documentosDrive || []).filter(documento =>
+            tiposDocumentoCompatibles.includes(documento.tipo)
+        );
+    for (const archivo of archivos) {
+        if (archivo.hash !== hash || !archivo.driveFileId) continue;
+        const existente = await comprobanteStorageService.obtenerMetadatosArchivo(archivo.driveFileId);
+        if (existente) return archivo.driveFileId;
+    }
+    return null;
+}
+
+function mensajeDriveSeguro(error) {
+    return String(error?.message || 'Error desconocido')
+        .replace(/Bearer\s+\S+/gi, 'Bearer [dato omitido]')
+        .replace(/\b(?:ya29\.[\w.-]+|1\/\/[\w.-]+|GOCSPX-[\w-]+|AIza[\w-]{30,})\b/g, '[dato omitido]')
+        .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/g, '[dato omitido]')
+        .replace(/([?&](?:access_token|refresh_token|token|key|client_secret)=)[^&\s]+/gi, '$1[dato omitido]')
+        .replace(/(["']?(?:access[_ ]?token|refresh[_ ]?token|client[_ ]?secret|authorization|api[_ ]?key)["']?\s*[:=]\s*["']?)[^,\s"'}]+/gi, '$1[dato omitido]')
+        .slice(0, 500);
+}
+
+function resumirEstadoDrive(detalles) {
+    if (!detalles.length) return 'skipped';
+    return detalles.some(detalle => detalle.status === 'uploaded') ? 'uploaded' : 'reused';
+}
+
+const guardarComprobantesPago = async (archivos, poliza, numeroRecibo = '') => {
+    if (!archivos.length) {
+        console.info('[Drive pólizas]', {
+            event: 'skipped',
+            tipo: 'comprobante',
+            polizaId: String(poliza._id),
+            message: 'No se recibieron archivos.'
+        });
+        return { urls: [], archivos: [], driveStatus: 'skipped', driveDetails: [] };
+    }
     if (archivos.length > 10) {
         throw new Error('Se permiten hasta 10 comprobantes por pago.');
     }
@@ -9383,33 +10145,100 @@ const guardarComprobantesPago = async archivos => {
     };
     const archivosValidados = archivos.map(archivo => {
         const tipo = tiposPermitidos[archivo.mimetype];
-        if (!tipo || archivo.size > 5 * 1024 * 1024 || !tipo.valido(archivo.buffer)) {
+        if (!tipo || !Buffer.isBuffer(archivo.buffer)
+            || archivo.buffer.length > 5 * 1024 * 1024
+            || archivo.size !== archivo.buffer.length
+            || !tipo.valido(archivo.buffer)) {
             throw new Error('Cada comprobante debe ser PDF, JPG, PNG o XML válido y no exceder 5 MB.');
         }
         return { archivo, tipo };
     });
 
-    const directorio = path.join(__dirname, '..', 'uploads', 'comprobantes-pago');
-    await fs.promises.mkdir(directorio, { recursive: true });
-    const paths = [];
+    const empresaId = poliza.empresaId;
+    if (!empresaId) throw new Error('No se pudo determinar la empresa para almacenar los comprobantes.');
     const urls = [];
+    const archivosGuardados = [];
+    const driveDetails = [];
+    const driveIdsPorHash = new Map();
+    let folderId = poliza.driveSubcarpetas?.pagos || null;
     try {
+        const carpetas = await asegurarSubcarpetaDrivePoliza(poliza, 'comprobante');
+        folderId = carpetas.driveSubcarpetaFolderId;
         for (const { archivo, tipo } of archivosValidados) {
-            const nombreArchivo = `${crypto.randomBytes(18).toString('hex')}.${tipo.extension}`;
-            const archivoPath = path.join(directorio, nombreArchivo);
-            await fs.promises.writeFile(archivoPath, archivo.buffer, { flag: 'wx' });
-            paths.push(archivoPath);
-            urls.push(`/api/polizas/comprobantes/${nombreArchivo}`);
-        }
-        return { urls, paths };
-    } catch (error) {
-        await Promise.all(paths.map(archivoPath => fs.promises.unlink(archivoPath).catch(cleanupError => {
-            if (cleanupError.code !== 'ENOENT') {
-                console.error('[guardarComprobantesPago] No se pudo limpiar un archivo:', cleanupError);
+            const hash = crypto.createHash('sha256').update(archivo.buffer).digest('hex');
+            const dentroSolicitud = driveIdsPorHash.get(hash);
+            const existenteCompartido = dentroSolicitud
+                || await buscarArchivoDriveCompartido(poliza, hash, 'comprobante');
+            const etiquetaPoliza = String(poliza.numeroPoliza || poliza._id)
+                .replace(/[^a-zA-Z0-9_-]+/g, '_')
+                .slice(0, 60) || String(poliza._id);
+            const etiquetaRecibo = String(numeroRecibo || 'SIN-RECIBO')
+                .replace(/[^a-zA-Z0-9_-]+/g, '_')
+                .slice(0, 40);
+            const fechaArchivo = new Date().toISOString().slice(0, 10);
+            const nombreDrive = `REC-${etiquetaRecibo}_${etiquetaPoliza}_${fechaArchivo}.${tipo.extension}`;
+            let driveFileId = existenteCompartido;
+            let status = 'reused';
+            if (!driveFileId) {
+                const resultadoDrive = await comprobanteStorageService.subirComprobante({
+                    folderId,
+                    nombre: nombreDrive,
+                    body: archivo.buffer,
+                    mimeType: archivo.mimetype,
+                    hash,
+                    tipo: 'comprobante',
+                    polizaId: poliza._id
+                });
+                driveFileId = resultadoDrive.driveFileId;
+                status = resultadoDrive.status;
+            } else {
+                console.info('[Drive pólizas]', {
+                    event: 'reused',
+                    tipo: 'comprobante',
+                    polizaId: String(poliza._id),
+                    folderId,
+                    driveFileId
+                });
             }
-        })));
+            driveIdsPorHash.set(hash, driveFileId);
+            const url = obtenerUrlComprobanteDrive(driveFileId);
+            urls.push(url);
+            const metadatos = {
+                driveFileId,
+                url,
+                nombreOriginal: String(archivo.originalname || `comprobante.${tipo.extension}`)
+                    .replace(/[\\/]/g, '_').slice(0, 200),
+                mimeType: archivo.mimetype,
+                peso: archivo.buffer.length,
+                hash,
+                vigencia: obtenerVigenciaPoliza(poliza)
+            };
+            archivosGuardados.push(metadatos);
+            driveDetails.push({
+                status,
+                tipo: 'comprobante',
+                polizaId: String(poliza._id),
+                driveFileId,
+                nombreOriginal: metadatos.nombreOriginal
+            });
+        }
+    } catch (error) {
+        console.error('[Drive pólizas]', {
+            event: 'failed',
+            tipo: 'comprobante',
+            polizaId: String(poliza._id),
+            folderId,
+            code: error.code || error.response?.status || null,
+            message: mensajeDriveSeguro(error)
+        });
         throw error;
     }
+    return {
+        urls,
+        archivos: archivosGuardados,
+        driveStatus: resumirEstadoDrive(driveDetails),
+        driveDetails
+    };
 };
 
 function validarContenidoXml(buffer) {
@@ -9421,15 +10250,19 @@ function validarContenidoXml(buffer) {
 }
 
 const resolverCobranzaConPago = async (req, res) => {
-    let pathsComprobantes = [];
-    let archivosReferenciados = false;
+    let driveStatus = 'skipped';
+    let driveDetails = [];
+    const archivosSubidos = [
+        ...(req.files?.comprobantes || []),
+        ...(req.files?.comprobante || [])
+    ];
     try {
-        const archivosSubidos = [
-            ...(req.files?.comprobantes || []),
-            ...(req.files?.comprobante || [])
-        ];
         if (archivosSubidos.length > 10) {
-            return res.status(400).json({ success: false, error: 'Se permiten hasta 10 comprobantes por pago.' });
+            return res.status(400).json({
+                success: false,
+                error: 'Se permiten hasta 10 comprobantes por pago.',
+                driveStatus: 'error'
+            });
         }
         const empresaId = req.user?.empresaId || req.usuario?.empresaId;
         const userId = req.user?._id || req.user?.id || req.usuario?._id || req.usuario?.id;
@@ -9529,8 +10362,13 @@ const resolverCobranzaConPago = async (req, res) => {
                 ? (poliza.montoAbono || poliza.primaTotal)
                 : (poliza.primerPago || poliza.montoAbono || poliza.primaTotal)) || 0);
             const gestorLegacy = tipoGestor === 'asesor' ? poliza.asesorId : userId;
-            const comprobantesGuardados = await guardarComprobantesPago(archivosSubidos);
-            pathsComprobantes = comprobantesGuardados.paths;
+            const comprobantesGuardados = await guardarComprobantesPago(
+                archivosSubidos,
+                poliza,
+                reciboPendiente?.numeroRecibo
+            );
+            driveStatus = comprobantesGuardados.driveStatus;
+            driveDetails = comprobantesGuardados.driveDetails;
             const primerComprobante = comprobantesGuardados.urls[0];
 
             poliza.pagos.push({
@@ -9543,7 +10381,8 @@ const resolverCobranzaConPago = async (req, res) => {
                 ...(comprobantesGuardados.urls.length ? {
                     comprobantes: comprobantesGuardados.urls,
                     comprobante: primerComprobante,
-                    reciboUrl: primerComprobante
+                    reciboUrl: primerComprobante,
+                    archivosComprobante: comprobantesGuardados.archivos
                 } : {})
             });
             if (!Array.isArray(poliza.historialComentarios)) poliza.historialComentarios = [];
@@ -9559,12 +10398,13 @@ const resolverCobranzaConPago = async (req, res) => {
                 poliza.proximoPago = calcularProximoPago(prox, poliza.tipoPago);
             }
             await poliza.save();
-            archivosReferenciados = true;
             return res.json({
                 success: true,
                 message: 'Cobranza legacy resuelta',
                 poliza,
-                comprobantes: comprobantesGuardados.urls
+                comprobantes: comprobantesGuardados.urls,
+                driveStatus,
+                driveDetails
             });
         }
         
@@ -9594,8 +10434,13 @@ const resolverCobranzaConPago = async (req, res) => {
         const reciboLiquidado = liquidadoConAjuste || endosoSeleccionado || endosoLegacySeleccionado
             || montoPagadoAcumulado >= montoReciboTotal;
         const metodoPago = req.body?.metodoPago || 'efectivo';
-        const comprobantesGuardados = await guardarComprobantesPago(archivosSubidos);
-        pathsComprobantes = comprobantesGuardados.paths;
+        const comprobantesGuardados = await guardarComprobantesPago(
+            archivosSubidos,
+            poliza,
+            recibo.numeroRecibo
+        );
+        driveStatus = comprobantesGuardados.driveStatus;
+        driveDetails = comprobantesGuardados.driveDetails;
         if (comprobantesGuardados.urls.length) {
             const anteriores = Array.isArray(recibo.comprobantes) && recibo.comprobantes.length
                 ? recibo.comprobantes
@@ -9603,6 +10448,13 @@ const resolverCobranzaConPago = async (req, res) => {
             recibo.comprobantes = [...new Set([...anteriores, ...comprobantesGuardados.urls])];
             recibo.comprobante = recibo.comprobantes[0];
             recibo.reciboUrl = recibo.comprobantes[0];
+            const archivosPrevios = Array.isArray(recibo.archivosComprobante)
+                ? recibo.archivosComprobante
+                : [];
+            recibo.archivosComprobante = [
+                ...archivosPrevios.filter(archivo => !comprobantesGuardados.archivos.some(nuevo => nuevo.driveFileId === archivo.driveFileId)),
+                ...comprobantesGuardados.archivos
+            ];
         }
         recibo.estadoRecibo = reciboLiquidado
             ? 'pagado'
@@ -9655,7 +10507,8 @@ const resolverCobranzaConPago = async (req, res) => {
             ...(recibo.comprobantes?.length ? {
                 comprobantes: recibo.comprobantes,
                 comprobante: recibo.comprobantes[0],
-                reciboUrl: recibo.comprobantes[0]
+                reciboUrl: recibo.comprobantes[0],
+                archivosComprobante: recibo.archivosComprobante
             } : {})
         });
 
@@ -9681,30 +10534,36 @@ const resolverCobranzaConPago = async (req, res) => {
         if (endosoSeleccionado) poliza.markModified('endosos');
 
         await poliza.save();
-        archivosReferenciados = true;
         res.json({
             success: true,
             message: 'Pago registrado correctamente',
             poliza,
-            comprobantes: comprobantesGuardados.urls
+            comprobantes: comprobantesGuardados.urls,
+            driveStatus,
+            driveDetails
         });
     } catch (error) {
-        if (!archivosReferenciados && pathsComprobantes.length) {
-            await Promise.all(pathsComprobantes.map(archivoPath => fs.promises.unlink(archivoPath).catch(cleanupError => {
-                if (cleanupError.code !== 'ENOENT') {
-                    console.error('[resolverCobranzaConPago] No se pudo limpiar un comprobante:', cleanupError);
-                }
-            })));
-        }
-        console.error('[RESCUE ERROR PAGO]:', error);
+        driveStatus = archivosSubidos.length ? 'error' : 'skipped';
+        const errorMessage = mensajeDriveSeguro(error);
+        console.error('[RESCUE ERROR PAGO]:', {
+            polizaId: String(req.params.id || req.params.polizaId || ''),
+            code: error.code || error.response?.status || null,
+            message: errorMessage
+        });
         const esErrorValidacionArchivo = /comprobante|comprobantes/i.test(error.message || '');
-        res.status(esErrorValidacionArchivo ? 400 : 500).json({ success: false, error: error.message });
+        res.status(esErrorValidacionArchivo ? 400 : 500).json({
+            success: false,
+            error: errorMessage,
+            driveStatus,
+            ...(archivosSubidos.length ? { driveError: errorMessage } : {})
+        });
     }
 };
 
 const registrarPagosMasivos = async (req, res) => {
-    let archivoComprobantePath = null;
-    let archivoReferenciado = false;
+    let driveStatus = 'skipped';
+    const driveDetails = [];
+    let polizaActualId = '';
     try {
         const userId = req.user?._id || req.user?.id || req.usuario?._id || req.usuario?.id;
         const empresaId = req.user?.empresaId || req.usuario?.empresaId;
@@ -9761,6 +10620,7 @@ const registrarPagosMasivos = async (req, res) => {
 
         const polizasPreparadas = [];
         for (const [polizaId, recibosSolicitados] of grupos) {
+            polizaActualId = polizaId;
             const poliza = await Poliza.findOne({
                 _id: polizaId,
                 ...filtroTenant,
@@ -9785,7 +10645,7 @@ const registrarPagosMasivos = async (req, res) => {
             polizasPreparadas.push({ poliza, recibos: recibosPreparados });
         }
 
-        let comprobanteUrl = '';
+        const comprobantesPorPoliza = new Map();
         if (req.file) {
             const tiposPermitidos = {
                 'application/pdf': { extension: 'pdf', valido: buffer => buffer.subarray(0, 5).toString('ascii') === '%PDF-' },
@@ -9794,17 +10654,33 @@ const registrarPagosMasivos = async (req, res) => {
             };
             const tipo = tiposPermitidos[req.file.mimetype];
             if (!tipo || req.file.size > 5 * 1024 * 1024 || !tipo.valido(req.file.buffer)) {
-                return res.status(400).json({ ok: false, error: 'El comprobante debe ser PDF, JPG o PNG válido y no exceder 5 MB.' });
+                return res.status(400).json({
+                    ok: false,
+                    error: 'El comprobante debe ser PDF, JPG o PNG válido y no exceder 5 MB.',
+                    driveStatus: 'error'
+                });
             }
-            const nombreArchivo = `${crypto.randomBytes(18).toString('hex')}.${tipo.extension}`;
-            const directorioComprobantes = path.join(__dirname, '..', 'uploads', 'comprobantes-pago');
-            archivoComprobantePath = path.join(directorioComprobantes, nombreArchivo);
-            await fs.promises.mkdir(directorioComprobantes, { recursive: true });
-            await fs.promises.writeFile(archivoComprobantePath, req.file.buffer, { flag: 'wx' });
-            comprobanteUrl = `/api/polizas/comprobantes/${nombreArchivo}`;
+            for (const { poliza, recibos } of polizasPreparadas) {
+                polizaActualId = String(poliza._id);
+                const guardados = await guardarComprobantesPago(
+                    [req.file],
+                    poliza,
+                    recibos[0]?.recibo.numeroRecibo
+                );
+                comprobantesPorPoliza.set(String(poliza._id), {
+                    url: guardados.urls[0],
+                    archivo: guardados.archivos[0],
+                    driveStatus: guardados.driveStatus,
+                    driveDetails: guardados.driveDetails
+                });
+                driveDetails.push(...guardados.driveDetails);
+            }
         }
 
         for (const { poliza, recibos } of polizasPreparadas) {
+            const comprobante = comprobantesPorPoliza.get(String(poliza._id));
+            const comprobanteUrl = comprobante?.url;
+            const archivoComprobanteDrive = comprobante?.archivo;
             for (const { recibo, montoPagado } of recibos) {
                 const indiceRecibo = poliza.recibos.findIndex(
                     reciboPoliza => String(reciboPoliza._id) === String(recibo._id)
@@ -9832,8 +10708,17 @@ const registrarPagosMasivos = async (req, res) => {
                 recibo.registradoPor = userId;
                 recibo.gestorCobranza = poliza.asesorId || userId;
                 if (comprobanteUrl) {
-                    recibo.comprobante = comprobanteUrl;
-                    recibo.reciboUrl = comprobanteUrl;
+                    recibo.comprobantes = [...new Set([
+                        ...(Array.isArray(recibo.comprobantes) ? recibo.comprobantes : []),
+                        comprobanteUrl
+                    ])];
+                    recibo.comprobante = recibo.comprobantes[0];
+                    recibo.reciboUrl = recibo.comprobantes[0];
+                    recibo.archivosComprobante = [
+                        ...(Array.isArray(recibo.archivosComprobante) ? recibo.archivosComprobante : [])
+                            .filter(archivo => archivo.driveFileId !== archivoComprobanteDrive.driveFileId),
+                        archivoComprobanteDrive
+                    ];
                 }
                 if (!Array.isArray(recibo.historialComentarios)) recibo.historialComentarios = [];
                 recibo.historialComentarios.push({
@@ -9847,7 +10732,12 @@ const registrarPagosMasivos = async (req, res) => {
                     monto: montoPagado,
                     estado: 'pagado',
                     metodoPago,
-                    ...(comprobanteUrl ? { reciboUrl: comprobanteUrl, comprobante: comprobanteUrl } : {})
+                    ...(comprobanteUrl ? {
+                        reciboUrl: comprobanteUrl,
+                        comprobante: comprobanteUrl,
+                        comprobantes: [comprobanteUrl],
+                        archivosComprobante: [archivoComprobanteDrive]
+                    } : {})
                 });
             }
 
@@ -9868,28 +10758,51 @@ const registrarPagosMasivos = async (req, res) => {
                 .sort((a, b) => new Date(a) - new Date(b))[0] || null;
 
             await poliza.save();
-            if (comprobanteUrl) archivoReferenciado = true;
         }
 
+        const estadosDrive = [...comprobantesPorPoliza.values()];
+        driveStatus = estadosDrive.some(item => item.driveStatus === 'uploaded')
+            ? 'uploaded'
+            : estadosDrive.some(item => item.driveStatus === 'reused') ? 'reused' : 'skipped';
         return res.json({
             ok: true,
             polizasActualizadas: polizasPreparadas.length,
-            recibosPagados: items.length
+            recibosPagados: items.length,
+            driveStatus,
+            driveDetails
         });
     } catch (error) {
-        if (archivoComprobantePath && !archivoReferenciado) {
-            try {
-                await fs.promises.unlink(archivoComprobantePath);
-            } catch (cleanupError) {
-                if (cleanupError.code !== 'ENOENT') {
-                    console.error('[registrarPagosMasivos] No se pudo limpiar el comprobante:', cleanupError);
-                }
-            }
-        }
-        console.error('[registrarPagosMasivos] Error:', error);
-        return res.status(500).json({ ok: false, error: 'Error al registrar los pagos masivos.' });
+        const errorMessage = mensajeDriveSeguro(error);
+        console.error('[Drive pólizas]', {
+            event: 'failed',
+            tipo: 'comprobante',
+            polizaId: polizaActualId,
+            code: error.code || error.response?.status || null,
+            message: errorMessage
+        });
+        return res.status(500).json({
+            ok: false,
+            error: errorMessage || 'Error al registrar los pagos masivos.',
+            driveStatus: req.file ? 'error' : driveStatus,
+            ...(req.file ? { driveError: errorMessage } : {})
+        });
     }
 };
+
+function establecerCabecerasArchivoPrivado(res, nombre, mimeType, inline) {
+    const nombreSeguro = String(nombre || 'documento')
+        .replace(/[\\/\r\n"]/g, '_');
+    const nombreAscii = nombreSeguro
+        .replace(/[^\x20-\x7E]/g, '_')
+        .replace(/["\\;]/g, '_');
+    const disposition = inline ? 'inline' : 'attachment';
+    res.setHeader('Content-Type', mimeType || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+        'Content-Disposition',
+        `${disposition}; filename="${nombreAscii}"; filename*=UTF-8''${encodeURIComponent(nombreSeguro)}`
+    );
+}
 
 const obtenerComprobantePago = async (req, res) => {
     try {
@@ -9922,18 +10835,224 @@ const obtenerComprobantePago = async (req, res) => {
             return res.status(404).json({ error: 'Comprobante no encontrado.' });
         }
         const archivo = path.join(__dirname, '..', 'uploads', 'comprobantes-pago', nombreArchivo);
+        const inline = req.query.inline === '1';
+        const tiposPorExtension = {
+            '.pdf': 'application/pdf',
+            '.jpg': 'image/jpeg',
+            '.png': 'image/png',
+            '.xml': 'application/xml'
+        };
+        establecerCabecerasArchivoPrivado(
+            res,
+            nombreArchivo,
+            tiposPorExtension[path.extname(nombreArchivo).toLowerCase()],
+            inline
+        );
         const callbackEnvio = error => {
             if (error) {
                 console.error('[obtenerComprobantePago] Error al leer el archivo:', error);
                 if (!res.headersSent) res.status(error.statusCode || 404).json({ error: 'No se pudo obtener el comprobante.' });
             }
         };
-        return nombreArchivo.endsWith('.xml')
-            ? res.download(archivo, nombreArchivo, callbackEnvio)
-            : res.sendFile(archivo, callbackEnvio);
+        return inline
+            ? res.sendFile(archivo, callbackEnvio)
+            : res.download(archivo, nombreArchivo, callbackEnvio);
     } catch (error) {
         console.error('[obtenerComprobantePago] Error:', error);
         return res.status(500).json({ error: 'Error al obtener el comprobante.' });
+    }
+};
+
+const obtenerComprobantePagoDrive = async (req, res) => {
+    try {
+        const fileId = String(req.params.fileId || '');
+        if (!/^[a-zA-Z0-9_-]{1,200}$/.test(fileId)) {
+            return res.status(404).json({ error: 'Comprobante no encontrado.' });
+        }
+        const empresaId = req.user?.empresaId || req.usuario?.empresaId;
+        if (!empresaId) {
+            return res.status(403).json({ error: 'No se pudo determinar la empresa del usuario.' });
+        }
+        const poliza = await Poliza.findOne({
+            empresaId,
+            deletedAt: null,
+            $or: [
+                { 'recibos.archivosComprobante.driveFileId': fileId },
+                { 'endosos.archivosComprobante.driveFileId': fileId },
+                { 'pagos.archivosComprobante.driveFileId': fileId }
+            ]
+        }).select('recibos.archivosComprobante endosos.archivosComprobante pagos.archivosComprobante');
+        if (!poliza) {
+            return res.status(404).json({ error: 'Comprobante no encontrado.' });
+        }
+        const archivo = [
+            ...(poliza.recibos || []),
+            ...(poliza.endosos || []),
+            ...(poliza.pagos || [])
+        ].flatMap(item => item.archivosComprobante || [])
+            .find(item => item.driveFileId === fileId);
+        if (!archivo) {
+            return res.status(404).json({ error: 'Comprobante no encontrado.' });
+        }
+        const stream = await comprobanteStorageService.obtenerStreamArchivo(fileId);
+        const nombre = String(archivo.nombreOriginal || 'comprobante')
+            .replace(/[\\/\r\n"]/g, '_');
+        establecerCabecerasArchivoPrivado(res, nombre, archivo.mimeType, req.query.inline === '1');
+        stream.on('error', error => {
+            console.error('[obtenerComprobantePagoDrive] Error al leer el archivo:', error);
+            if (!res.headersSent) res.status(500).end();
+            else res.destroy(error);
+        });
+        return stream.pipe(res);
+    } catch (error) {
+        console.error('[obtenerComprobantePagoDrive] Error:', error);
+        return res.status(500).json({ error: 'Error al obtener el comprobante.' });
+    }
+};
+
+const subirDocumentoPolizaDrive = async (req, res) => {
+    const polizaId = String(req.params.id || '');
+    const tipo = String(req.body?.tipo || 'poliza');
+    try {
+        if (!req.file) {
+            console.info('[Drive pólizas]', {
+                event: 'skipped',
+                tipo,
+                polizaId,
+                message: 'No se recibió un archivo para guardar.'
+            });
+            return res.status(400).json({
+                success: false,
+                driveStatus: 'error',
+                error: 'Selecciona un documento PDF de hasta 5 MB.'
+            });
+        }
+        const empresaId = req.tenantFilter?.empresaId || req.user?.empresaId || req.usuario?.empresaId;
+        const filtroTenant = req.tenantFilter ?? (empresaId ? { empresaId } : null);
+        if (!filtroTenant) {
+            return res.status(403).json({
+                success: false,
+                driveStatus: 'error',
+                error: 'No se pudo determinar la empresa del usuario.'
+            });
+        }
+        const poliza = await Poliza.findOne({ _id: polizaId, ...filtroTenant, deletedAt: null });
+        if (!poliza) {
+            return res.status(404).json({
+                success: false,
+                driveStatus: 'error',
+                error: 'Póliza no encontrada.'
+            });
+        }
+        const guardado = await guardarDocumentoPolizaDrive(poliza, req.file, tipo);
+        return res.json({
+            success: true,
+            driveStatus: guardado.status,
+            driveDetails: guardado.driveDetails,
+            documento: guardado.documento
+        });
+    } catch (error) {
+        const errorMessage = mensajeDriveSeguro(error);
+        console.error('[Drive pólizas]', {
+            event: 'failed',
+            tipo,
+            polizaId,
+            code: error.code || error.response?.status || null,
+            message: errorMessage
+        });
+        return res.status(error.statusCode || 500).json({
+            success: false,
+            driveStatus: 'error',
+            error: errorMessage
+        });
+    }
+};
+
+const obtenerDocumentoPolizaDrive = async (req, res) => {
+    try {
+        const fileId = String(req.params.fileId || '');
+        const polizaId = String(req.params.id || '');
+        if (!/^[a-zA-Z0-9_-]{1,200}$/.test(fileId)) {
+            return res.status(404).json({ error: 'Documento no encontrado.' });
+        }
+        const empresaId = req.tenantFilter?.empresaId || req.user?.empresaId || req.usuario?.empresaId;
+        if (!empresaId) {
+            return res.status(403).json({ error: 'No se pudo determinar la empresa del usuario.' });
+        }
+        const poliza = await Poliza.findOne({
+            _id: polizaId,
+            empresaId,
+            deletedAt: null,
+            'documentosDrive.driveFileId': fileId
+        }).select('documentosDrive');
+        const documento = poliza?.documentosDrive?.find(item => item.driveFileId === fileId);
+        if (!documento) {
+            return res.status(404).json({ error: 'Documento no encontrado.' });
+        }
+        const stream = await comprobanteStorageService.obtenerStreamArchivo(fileId);
+        const nombre = String(documento.nombreOriginal || 'documento.pdf')
+            .replace(/[\\/\r\n"]/g, '_');
+        establecerCabecerasArchivoPrivado(res, nombre, documento.mimeType || 'application/pdf', req.query.inline === '1');
+        stream.on('error', error => {
+            console.error('[obtenerDocumentoPolizaDrive] Error al leer el archivo:', mensajeDriveSeguro(error));
+            if (!res.headersSent) res.status(500).end();
+            else res.destroy(error);
+        });
+        return stream.pipe(res);
+    } catch (error) {
+        console.error('[obtenerDocumentoPolizaDrive] Error:', mensajeDriveSeguro(error));
+        return res.status(500).json({ error: 'Error al obtener el documento.' });
+    }
+};
+
+const quitarDocumentoPolizaDrive = async (req, res) => {
+    try {
+        const polizaId = String(req.params.id || '');
+        const fileId = String(req.params.fileId || '');
+        const empresaId = req.tenantFilter?.empresaId || req.user?.empresaId || req.usuario?.empresaId;
+        if (!/^[a-zA-Z0-9_-]{1,200}$/.test(fileId)) {
+            return res.status(404).json({ success: false, error: 'Documento no encontrado.' });
+        }
+        if (!empresaId) {
+            return res.status(403).json({ success: false, error: 'No se pudo determinar la empresa del usuario.' });
+        }
+        const poliza = await Poliza.findOne({ _id: polizaId, empresaId, deletedAt: null });
+        if (!poliza) {
+            return res.status(404).json({ success: false, error: 'Póliza no encontrada.' });
+        }
+        const indice = (poliza.documentosDrive || []).findIndex(documento =>
+            documento.driveFileId === fileId
+        );
+        if (indice < 0) {
+            return res.status(404).json({ success: false, error: 'Documento no encontrado.' });
+        }
+        const [documento] = poliza.documentosDrive.splice(indice, 1);
+        if (poliza.documentoDriveId === fileId) {
+            poliza.documentoDriveId = poliza.documentosDrive.find(item => item.tipo === 'poliza')?.driveFileId
+                || poliza.documentosDrive[0]?.driveFileId
+                || null;
+        }
+        if (!Array.isArray(poliza.historialComentarios)) poliza.historialComentarios = [];
+        poliza.historialComentarios.push({
+            texto: `Se quitó el documento ${documento.nombreOriginal || documento.tipo} de la póliza.`,
+            gestor: req.user?._id || req.usuario?._id,
+            tipo: 'sistema',
+            fecha: new Date()
+        });
+        await poliza.save();
+        const drive = await procesarPapeleraComprobantesDrive(poliza, [fileId]);
+        return res.json({
+            success: true,
+            message: 'Documento quitado del historial.',
+            driveStatus: drive.driveStatus,
+            driveDetails: drive.driveDetails
+        });
+    } catch (error) {
+        console.error('[quitarDocumentoPolizaDrive] Error:', mensajeDriveSeguro(error));
+        return res.status(500).json({
+            success: false,
+            error: 'No se pudo quitar el documento de la póliza.'
+        });
     }
 };
 
@@ -10012,6 +11131,7 @@ const enviarAvisoPago = async (req, res) => {
 
         if (comprobantesReferenciados.length) {
             const referenciasGuardadas = new Set();
+            const archivosDrivePorUrl = new Map();
             for (const recibo of [...(poliza.recibos || []), ...(poliza.endosos || []), ...(poliza.pagos || [])]) {
                 for (const url of [
                     ...(Array.isArray(recibo.comprobantes) ? recibo.comprobantes : []),
@@ -10020,18 +11140,41 @@ const enviarAvisoPago = async (req, res) => {
                 ]) {
                     if (typeof url === 'string') referenciasGuardadas.add(url);
                 }
+                for (const archivo of recibo.archivosComprobante || []) {
+                    if (archivo?.url) {
+                        referenciasGuardadas.add(archivo.url);
+                        archivosDrivePorUrl.set(archivo.url, archivo);
+                    }
+                }
             }
             for (const url of comprobantesReferenciados) {
-                const coincidencia = typeof url === 'string'
-                    ? url.match(/^\/api\/polizas\/comprobantes\/([a-f0-9]{36}\.(?:pdf|jpg|png|xml))$/)
-                    : null;
-                if (!coincidencia || !referenciasGuardadas.has(url)) {
+                if (typeof url !== 'string' || !referenciasGuardadas.has(url)) {
                     return res.status(400).json({ success: false, error: 'Uno de los comprobantes seleccionados no pertenece a esta póliza.' });
                 }
-                const nombre = coincidencia[1];
-                const contenido = await fs.promises.readFile(
-                    path.join(__dirname, '..', 'uploads', 'comprobantes-pago', nombre)
-                );
+                const coincidenciaLegacy = url.match(/^\/api\/polizas\/comprobantes\/([a-f0-9]{36}\.(?:pdf|jpg|png|xml))$/);
+                const coincidenciaDrive = url.match(/^\/api\/polizas\/comprobantes-drive\/([a-zA-Z0-9_-]{1,200})$/);
+                let contenido;
+                let nombre;
+                if (coincidenciaLegacy) {
+                    nombre = coincidenciaLegacy[1];
+                    contenido = await fs.promises.readFile(
+                        path.join(__dirname, '..', 'uploads', 'comprobantes-pago', nombre)
+                    );
+                } else if (coincidenciaDrive
+                    && archivosDrivePorUrl.get(url)?.driveFileId === coincidenciaDrive[1]) {
+                    const metadata = archivosDrivePorUrl.get(url);
+                    if (Number(metadata.peso) > 5 * 1024 * 1024) {
+                        return res.status(400).json({ success: false, error: 'Cada comprobante no debe exceder 5 MB.' });
+                    }
+                    const stream = await comprobanteStorageService.obtenerStreamArchivo(metadata.driveFileId);
+                    const partes = [];
+                    for await (const parte of stream) partes.push(Buffer.from(parte));
+                    contenido = Buffer.concat(partes);
+                    nombre = String(metadata.nombreOriginal || 'comprobante')
+                        .replace(/[\\/]/g, '_').slice(0, 120);
+                } else {
+                    return res.status(400).json({ success: false, error: 'Uno de los comprobantes seleccionados no es válido.' });
+                }
                 if (contenido.length > 5 * 1024 * 1024) {
                     return res.status(400).json({ success: false, error: 'Cada comprobante no debe exceder 5 MB.' });
                 }
@@ -10112,6 +11255,11 @@ const agregarEndoso = async (req, res) => {
         const primaNetaEntrada = req.body?.primaNeta;
         const monto = Number(primaTotalEntrada);
         const primaNeta = Number(primaNetaEntrada);
+        const motivo = typeof req.body?.motivo === 'string' ? req.body.motivo.trim() : '';
+        const folioAseguradora = typeof req.body?.folioAseguradora === 'string'
+            ? req.body.folioAseguradora.trim()
+            : '';
+        const notas = typeof req.body?.notas === 'string' ? req.body.notas.trim() : '';
         const vencimientoEntrada = req.body?.vencimiento;
         if (!periodo || periodo.length > 200) {
             return res.status(400).json({ success: false, error: 'El concepto o periodo es obligatorio y no debe exceder 200 caracteres.' });
@@ -10125,6 +11273,16 @@ const agregarEndoso = async (req, res) => {
         }
         if (primaNeta > monto) {
             return res.status(400).json({ success: false, error: 'La prima neta no puede ser mayor que la prima total.' });
+        }
+        if (motivo.length > 500 || folioAseguradora.length > 120 || notas.length > 2000) {
+            return res.status(400).json({ success: false, error: 'Motivo, folio de aseguradora o notas exceden la longitud permitida.' });
+        }
+        if (req.file && (!Buffer.isBuffer(req.file.buffer)
+            || req.file.buffer.length === 0
+            || req.file.buffer.length > 5 * 1024 * 1024
+            || req.file.mimetype !== 'application/pdf'
+            || req.file.buffer.subarray(0, 5).toString('ascii') !== '%PDF-')) {
+            return res.status(400).json({ success: false, error: 'El documento oficial debe ser un PDF válido de hasta 5 MB.' });
         }
         if (typeof vencimientoEntrada !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(vencimientoEntrada)) {
             return res.status(400).json({ success: false, error: 'La fecha de vencimiento no es válida.' });
@@ -10170,7 +11328,12 @@ const agregarEndoso = async (req, res) => {
             fechaEmision: new Date(),
             fechaVencimientoRecibo: vencimiento,
             fechaFinGraciaRecibo: vencimiento,
-            estadoRecibo: 'pendiente'
+            estadoRecibo: 'pendiente',
+            folioAseguradora,
+            motivo,
+            notas,
+            registradoPor: req.user?._id || req.user?.id || req.usuario?._id || req.usuario?.id,
+            registradoPorNombre: obtenerNombreUsuarioRegistro(req.user || req.usuario)
         };
         const indiceInsercion = endosos.findIndex(recibo => {
             if (!recibo.fechaVencimientoRecibo) return false;
@@ -10198,9 +11361,45 @@ const agregarEndoso = async (req, res) => {
         ) ? 'al_corriente' : 'pendiente';
 
         await poliza.save();
+        const endosoGuardado = poliza.endosos.find(item =>
+            item.numeroRecibo === reciboEndoso.numeroRecibo
+        );
+        let driveStatus = 'error';
+        let driveError = null;
+        let driveDetails = [];
+        try {
+            const fechaArchivo = new Date().toISOString().slice(0, 10);
+            const numeroSeguro = String(poliza.numeroPoliza || poliza._id).replace(/[^a-zA-Z0-9_-]+/g, '_');
+            const nombreArchivo = req.file
+                ? `ENDOSO_${numeroSeguro}_${endosoGuardado.numeroRecibo}_${fechaArchivo}.pdf`
+                : undefined;
+            const resultadoDrive = await guardarPdfMovimientoPoliza(poliza, {
+                tipo: 'endoso',
+                registro: endosoGuardado,
+                archivo: req.file || null,
+                usuarioNombre: endosoGuardado.registradoPorNombre,
+                origen: req.file ? 'aseguradora' : 'sistema',
+                tipoCarpeta: 'endoso',
+                nombreArchivo
+            });
+            driveStatus = resultadoDrive.status;
+            driveDetails = resultadoDrive.driveDetails;
+        } catch (error) {
+            driveError = mensajeDriveSeguro(error);
+            console.error('[Drive movimiento]', {
+                event: 'failed',
+                tipo: 'endoso',
+                polizaId: String(poliza._id),
+                referenciaMovimientoId: String(endosoGuardado?._id || ''),
+                message: driveError
+            });
+        }
         return res.status(201).json({
             success: true,
             message: 'Endoso agregado correctamente.',
+            driveStatus,
+            driveDetails,
+            ...(driveError ? { driveError } : {}),
             poliza
         });
     } catch (error) {
@@ -10234,8 +11433,21 @@ const agregarUnidadFlotilla = async (req, res) => {
             fechaEfecto: fechaEfectoEntrada,
             prorratearPrima: prorratearPrimaEntrada = false,
             generarEndosoCobro,
-            actualizarPrimaGlobal = false
+            actualizarPrimaGlobal = false,
+            motivo: motivoEntrada,
+            folioAseguradora: folioAseguradoraEntrada,
+            notas: notasEntrada
         } = req.body || {};
+        const motivoMovimiento = typeof motivoEntrada === 'string' ? motivoEntrada.trim() : 'Alta de unidad';
+        const folioAseguradoraMovimiento = typeof folioAseguradoraEntrada === 'string'
+            ? folioAseguradoraEntrada.trim()
+            : '';
+        const notasMovimiento = typeof notasEntrada === 'string' ? notasEntrada.trim() : '';
+        if (motivoMovimiento.length > 500
+            || folioAseguradoraMovimiento.length > 120
+            || notasMovimiento.length > 2000) {
+            return res.status(400).json({ success: false, error: 'El motivo o las notas exceden la longitud permitida.' });
+        }
         if (prorratearPrimaEntrada !== undefined && typeof prorratearPrimaEntrada !== 'boolean') {
             return res.status(400).json({ success: false, error: 'La opción de prorrateo no es válida.' });
         }
@@ -10424,13 +11636,18 @@ const agregarUnidadFlotilla = async (req, res) => {
             });
         }
         ajuste.monto = financialCalculator.roundMoney(Math.abs(primaTotalAntes - poliza.primaTotal));
-        agregarRegistroMovimientoFlotilla(poliza, {
+        const registroMovimiento = agregarRegistroMovimientoFlotilla(poliza, {
             tipo: 'Alta',
             unidad,
             fechaEfecto,
             ajuste,
             primaTotalAntes,
-            primaTotalDespues: poliza.primaTotal
+            primaTotalDespues: poliza.primaTotal,
+            motivo: motivoMovimiento,
+            folioAseguradora: folioAseguradoraMovimiento,
+            notas: notasMovimiento,
+            registradoPor: req.user?._id || req.user?.id || req.usuario?._id || req.usuario?.id,
+            registradoPorNombre: obtenerNombreUsuarioRegistro(req.user || req.usuario)
         });
 
         try {
@@ -10446,9 +11663,34 @@ const agregarUnidadFlotilla = async (req, res) => {
         }
 
         const unidadGuardada = poliza.unidadesFlotilla[poliza.unidadesFlotilla.length - 1];
+        let driveStatus = 'error';
+        let driveError = null;
+        let driveDetails = [];
+        try {
+            const resultadoDrive = await guardarPdfMovimientoPoliza(poliza, {
+                tipo: 'alta',
+                registro: registroMovimiento,
+                usuarioNombre: obtenerNombreUsuarioRegistro(req.user || req.usuario),
+                tipoCarpeta: 'movimientosFlotilla'
+            });
+            driveStatus = resultadoDrive.status;
+            driveDetails = resultadoDrive.driveDetails;
+        } catch (error) {
+            driveError = mensajeDriveSeguro(error);
+            console.error('[Drive movimiento]', {
+                event: 'failed',
+                tipo: 'alta',
+                polizaId: String(poliza._id),
+                referenciaMovimientoId: String(registroMovimiento?._id || ''),
+                message: driveError
+            });
+        }
         return res.status(201).json({
             success: true,
             message: 'Unidad agregada, recibos pendientes recalculados y endoso registrado.',
+            driveStatus,
+            driveDetails,
+            ...(driveError ? { driveError } : {}),
             primaGlobalActualizada: true,
             unidad: unidadGuardada,
             poliza
@@ -10576,6 +11818,7 @@ const importarUnidadesFlotillaMasivo = async (req, res) => {
             .map(unidad => [normalizarClaveInciso(unidad.inciso), unidad]));
         let actualizadas = 0;
         let creadas = 0;
+        const unidadesImportadas = [];
         for (let indice = 0; indice < unidadesEntrada.length; indice++) {
             let unidadNormalizada;
             try {
@@ -10606,10 +11849,12 @@ const importarUnidadesFlotillaMasivo = async (req, res) => {
                     primaNeta: unidadNormalizada.primaNeta,
                     primaTotal: unidadNormalizada.primaTotal
                 });
+                unidadesImportadas.push(unidadExistente.toObject());
                 actualizadas++;
             } else {
                 poliza.unidadesFlotilla.push(unidadNormalizada);
                 unidadesActivasPorInciso.set(incisoClave, unidadNormalizada);
+                unidadesImportadas.push(unidadNormalizada);
                 creadas++;
             }
         }
@@ -10618,6 +11863,14 @@ const importarUnidadesFlotillaMasivo = async (req, res) => {
         if (actualizarPrimaGlobal) {
             recalcularPrimaGlobalFlotilla(poliza, { incluirDerechoPoliza: false });
         }
+        poliza.historialComentarios = poliza.historialComentarios || [];
+        poliza.historialComentarios.push({
+            texto: `Importación masiva de unidades: ${actualizadas} actualizadas y ${creadas} agregadas.`,
+            fecha: new Date(),
+            gestor: req.user?._id || req.user?.id || req.usuario?._id || req.usuario?.id,
+            tipo: 'sistema'
+        });
+        const registroImportacion = poliza.historialComentarios[poliza.historialComentarios.length - 1];
         try {
             await poliza.save();
         } catch (error) {
@@ -10629,6 +11882,29 @@ const importarUnidadesFlotillaMasivo = async (req, res) => {
             }
             throw error;
         }
+        let driveStatus = 'error';
+        let driveError = null;
+        let driveDetails = [];
+        try {
+            const resultadoDrive = await guardarPdfMovimientoPoliza(poliza, {
+                tipo: 'alta_masiva',
+                registro: registroImportacion,
+                unidades: unidadesImportadas,
+                usuarioNombre: obtenerNombreUsuarioRegistro(req.user || req.usuario),
+                tipoCarpeta: 'movimientosFlotilla'
+            });
+            driveStatus = resultadoDrive.status;
+            driveDetails = resultadoDrive.driveDetails;
+        } catch (error) {
+            driveError = mensajeDriveSeguro(error);
+            console.error('[Drive movimiento]', {
+                event: 'failed',
+                tipo: 'alta_masiva',
+                polizaId: String(poliza._id),
+                referenciaMovimientoId: String(registroImportacion?._id || ''),
+                message: driveError
+            });
+        }
         return res.json({
             success: true,
             message: actualizarPrimaGlobal
@@ -10637,6 +11913,9 @@ const importarUnidadesFlotillaMasivo = async (req, res) => {
             importedCount: actualizadas + creadas,
             updatedCount: actualizadas,
             createdCount: creadas,
+            driveStatus,
+            driveDetails,
+            ...(driveError ? { driveError } : {}),
             cantidadUnidadesActivas,
             primaGlobalActualizada: actualizarPrimaGlobal,
             primaNeta: poliza.primaNeta,
@@ -10665,6 +11944,18 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
         if (req.body?.descontarPrimaGlobal !== undefined
             && typeof req.body.descontarPrimaGlobal !== 'boolean') {
             return res.status(400).json({ success: false, error: 'La opción de descuento de prima debe ser booleana.' });
+        }
+        const motivoMovimiento = typeof req.body?.motivo === 'string'
+            ? req.body.motivo.trim()
+            : 'Baja de unidad';
+        const folioAseguradoraMovimiento = typeof req.body?.folioAseguradora === 'string'
+            ? req.body.folioAseguradora.trim()
+            : '';
+        const notasMovimiento = typeof req.body?.notas === 'string' ? req.body.notas.trim() : '';
+        if (motivoMovimiento.length > 500
+            || folioAseguradoraMovimiento.length > 120
+            || notasMovimiento.length > 2000) {
+            return res.status(400).json({ success: false, error: 'El motivo o las notas exceden la longitud permitida.' });
         }
         const montoEndosoManual = req.body?.montoEndosoManual === undefined
             || req.body?.montoEndosoManual === null
@@ -10748,7 +12039,7 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
             redistribuirRecibosPendientesMovimiento(poliza, { tipo: 'Baja' });
         }
         ajuste.monto = financialCalculator.roundMoney(Math.abs(primaTotalAntes - poliza.primaTotal));
-        agregarRegistroMovimientoFlotilla(poliza, {
+        const registroMovimiento = agregarRegistroMovimientoFlotilla(poliza, {
             tipo: 'Baja',
             unidad,
             fechaEfecto: unidad.fechaBaja,
@@ -10756,7 +12047,12 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
             primaTotalAntes,
             primaTotalDespues: poliza.primaTotal,
             derechoDevengado,
-            derechoConservado
+            derechoConservado,
+            motivo: motivoMovimiento,
+            folioAseguradora: folioAseguradoraMovimiento,
+            notas: notasMovimiento,
+            registradoPor: req.user?._id || req.user?.id || req.usuario?._id || req.usuario?.id,
+            registradoPorNombre: obtenerNombreUsuarioRegistro(req.user || req.usuario)
         });
         try {
             await poliza.save();
@@ -10769,9 +12065,34 @@ const darDeBajaUnidadFlotilla = async (req, res) => {
             }
             throw error;
         }
+        let driveStatus = 'error';
+        let driveError = null;
+        let driveDetails = [];
+        try {
+            const resultadoDrive = await guardarPdfMovimientoPoliza(poliza, {
+                tipo: 'baja',
+                registro: registroMovimiento,
+                usuarioNombre: obtenerNombreUsuarioRegistro(req.user || req.usuario),
+                tipoCarpeta: 'movimientosFlotilla'
+            });
+            driveStatus = resultadoDrive.status;
+            driveDetails = resultadoDrive.driveDetails;
+        } catch (error) {
+            driveError = mensajeDriveSeguro(error);
+            console.error('[Drive movimiento]', {
+                event: 'failed',
+                tipo: 'baja',
+                polizaId: String(poliza._id),
+                referenciaMovimientoId: String(registroMovimiento?._id || ''),
+                message: driveError
+            });
+        }
         return res.json({
             success: true,
             message: 'Unidad dada de baja, recibos pendientes recalculados y endoso registrado.',
+            driveStatus,
+            driveDetails,
+            ...(driveError ? { driveError } : {}),
             primaGlobalActualizada: true,
             unidad,
             poliza
@@ -10954,6 +12275,47 @@ const eliminarEndoso = async (req, res) => {
             return res.status(409).json({ success: false, error: 'No se puede eliminar un endoso pagado.' });
         }
 
+        const endosoId = String(endoso._id);
+        const pagosEndoso = (poliza.pagos || []).filter(pago =>
+            String(pago.reciboId || '') === endosoId
+        );
+        const referenciasEndoso = combinarReferenciasComprobante(
+            extraerReferenciasDriveComprobante(endoso),
+            ...pagosEndoso.map(extraerReferenciasDriveComprobante)
+        );
+        referenciasEndoso.urls = new Set(
+            [...referenciasEndoso.urls].filter(url =>
+                /\/(?:comprobantes-drive|documentos-drive)\//.test(url)
+            )
+        );
+        const documentosEndoso = (poliza.documentosDrive || []).filter(documento =>
+            String(documento.referenciaMovimientoId || '') === endosoId
+        );
+        for (const documento of documentosEndoso) {
+            if (documento.driveFileId) referenciasEndoso.ids.add(String(documento.driveFileId));
+        }
+
+        for (const pago of pagosEndoso) {
+            desligarReferenciasComprobante(pago, referenciasEndoso);
+        }
+        poliza.documentosDrive = (poliza.documentosDrive || []).filter(documento =>
+            String(documento.referenciaMovimientoId || '') !== endosoId
+        );
+        if (referenciasEndoso.ids.has(String(poliza.documentoDriveId || ''))) {
+            poliza.documentoDriveId = poliza.documentosDrive.find(documento => documento.tipo === 'poliza')?.driveFileId
+                || poliza.documentosDrive[0]?.driveFileId
+                || null;
+        }
+        if (!Array.isArray(poliza.historialComentarios)) poliza.historialComentarios = [];
+        poliza.historialComentarios.push({
+            texto: endoso.numeroRecibo
+                ? `Se eliminó el endoso ${endoso.numeroRecibo}.`
+                : 'Se eliminó un endoso de la póliza.',
+            gestor: req.user?._id || req.usuario?._id,
+            tipo: 'sistema',
+            fecha: new Date()
+        });
+
         if (endosoEnEndosos) poliza.endosos.pull(req.params.endosoId);
         else poliza.recibos.pull(req.params.endosoId);
         const pendientes = [...poliza.recibos, ...poliza.endosos].filter(item =>
@@ -10970,7 +12332,14 @@ const eliminarEndoso = async (req, res) => {
         poliza.estadoPago = poliza.saldoRestante === 0 ? 'pagado_completo' : 'al_corriente';
         poliza.markModified(endosoEnEndosos ? 'endosos' : 'recibos');
         await poliza.save();
-        return res.json({ success: true, message: 'Endoso eliminado.', poliza });
+        const drive = await procesarPapeleraComprobantesDrive(poliza, referenciasEndoso.ids);
+        return res.json({
+            success: true,
+            message: 'Endoso eliminado.',
+            poliza,
+            driveStatus: drive.driveStatus,
+            driveDetails: drive.driveDetails
+        });
     } catch (error) {
         console.error('[eliminarEndoso] Error:', error);
         return res.status(500).json({ success: false, error: 'No se pudo eliminar el endoso.' });
@@ -11402,6 +12771,9 @@ async function auditarVencidasReales(req, res) {
 module.exports = {
     construirCorreoCobranza,
     obtenerMontoRecibo,
+    obtenerFlotillasCliente,
+    crearFlotilla,
+    actualizarFlotilla,
     crearPoliza,
     previsualizarEmisionesExcel,
     confirmarEmisionesExcel,
@@ -11420,6 +12792,10 @@ module.exports = {
     registrarPago,
     registrarPagosMasivos,
     obtenerComprobantePago,
+    obtenerComprobantePagoDrive,
+    obtenerDocumentoPolizaDrive,
+    subirDocumentoPolizaDrive,
+    quitarDocumentoPolizaDrive,
     asignarAsesor,
     exportarReporteExcel,
     exportarReportePDF,

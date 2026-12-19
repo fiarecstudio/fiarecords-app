@@ -85,8 +85,63 @@ const manejarCargaExcel = (req, res, next) => {
 };
 const uploadComprobantesPago = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: 10 * 1024 * 1024, files: 10 }
+    limits: { fileSize: 5 * 1024 * 1024, files: 10 }
 });
+const uploadDocumentoPolizaPdf = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+    fileFilter: (req, file, callback) => {
+        if (file.mimetype !== 'application/pdf') {
+            return callback(Object.assign(new Error('El documento debe ser un PDF.'), { statusCode: 415 }));
+        }
+        return callback(null, true);
+    }
+});
+const manejarCargaDrive = (middleware, field) => (req, res, next) => {
+    middleware.single(field)(req, res, error => {
+        if (!error) return next();
+        const statusCode = error.code === 'LIMIT_FILE_SIZE' ? 413 : (error.statusCode || 400);
+        const message = statusCode === 413
+            ? 'El archivo no debe exceder 5 MB.'
+            : error.message || 'No se pudo recibir el archivo.';
+        console.error('[Drive pólizas]', {
+            event: 'rejected',
+            tipo: field === 'pdf' ? 'renovacion' : field === 'pdfOficial' ? 'endoso' : String(req.body?.tipo || 'poliza'),
+            polizaId: String(req.params.id || ''),
+            code: error.code || statusCode,
+            message
+        });
+        return res.status(statusCode).json({
+            success: false,
+            driveStatus: 'error',
+            error: message
+        });
+    });
+};
+const manejarCargaComprobantesPago = (req, res, next) => {
+    uploadComprobantesPago.fields([
+        { name: 'comprobantes', maxCount: 10 },
+        { name: 'comprobante', maxCount: 1 }
+    ])(req, res, error => {
+        if (!error) return next();
+        const statusCode = error.code === 'LIMIT_FILE_SIZE' ? 413 : (error.statusCode || 400);
+        const message = statusCode === 413
+            ? 'Cada comprobante debe ser válido y no exceder 5 MB.'
+            : error.message || 'No se pudieron recibir los comprobantes.';
+        console.error('[Drive pólizas]', {
+            event: 'rejected',
+            tipo: 'comprobante',
+            polizaId: String(req.params.id || ''),
+            code: error.code || statusCode,
+            message
+        });
+        return res.status(statusCode).json({
+            success: false,
+            driveStatus: 'error',
+            error: message
+        });
+    });
+};
 
 // ==========================================
 // RUTAS DE PÓLIZAS
@@ -95,6 +150,9 @@ router.post('/previsualizar-emisiones', auth, applyTenantFilter, manejarCargaExc
 router.post('/confirmar-emisiones', auth, applyTenantFilter, polizaController.confirmarEmisionesExcel);
 router.post('/importar-excel', auth, applyTenantFilter, manejarCargaExcel, polizaController.importarPolizasExcel);
 router.post('/calcular-vista-previa', auth, applyTenantFilter, polizaController.calcularVistaPreviaPoliza);
+router.get('/flotillas/cliente/:clienteId', auth, applyTenantFilter, polizaController.obtenerFlotillasCliente);
+router.post('/flotillas', auth, applyTenantFilter, polizaController.crearFlotilla);
+router.put('/flotillas/:flotillaId', auth, applyTenantFilter, polizaController.actualizarFlotilla);
 router.post('/', auth, applyTenantFilter, polizaController.crearPoliza);
 router.get('/', auth, applyTenantFilter, polizaController.obtenerPolizas);
 
@@ -103,18 +161,19 @@ router.get('/', auth, applyTenantFilter, polizaController.obtenerPolizas);
 // ==========================================
 router.post('/pagos/masivo', auth, applyTenantFilter, upload.single('comprobante'), polizaController.registrarPagosMasivos);
 router.get('/comprobantes/:filename', auth, applyTenantFilter, polizaController.obtenerComprobantePago);
+router.get('/comprobantes-drive/:fileId', auth, applyTenantFilter, polizaController.obtenerComprobantePagoDrive);
 router.get('/metricas-seguros', auth, applyTenantFilter, polizaController.obtenerMetricasSeguros);
 router.get('/dashboard-metrics', auth, applyTenantFilter, polizaController.obtenerMetricasDashboardPredictivo);
-router.post('/:id/resolver-cobranza', auth, applyTenantFilter, uploadComprobantesPago.fields([
-    { name: 'comprobantes', maxCount: 10 },
-    { name: 'comprobante', maxCount: 1 }
-]), polizaController.resolverCobranzaConPago);
+router.post('/:id/documentos-drive', auth, applyTenantFilter, manejarCargaDrive(uploadDocumentoPolizaPdf, 'archivo'), polizaController.subirDocumentoPolizaDrive);
+router.delete('/:id/documentos-drive/:fileId', auth, applyTenantFilter, polizaController.quitarDocumentoPolizaDrive);
+router.get('/:id/documentos-drive/:fileId', auth, applyTenantFilter, polizaController.obtenerDocumentoPolizaDrive);
+router.post('/:id/resolver-cobranza', auth, applyTenantFilter, manejarCargaComprobantesPago, polizaController.resolverCobranzaConPago);
 router.post('/:id/enviar-aviso-pago', auth, applyTenantFilter, polizaController.enviarAvisoPago);
 router.post('/:id/unidades/bulk', auth, applyTenantFilter, polizaController.importarUnidadesFlotillaMasivo);
 router.post('/:id/unidades', auth, applyTenantFilter, polizaController.agregarUnidadFlotilla);
 router.put('/:id/unidades/:unidadId', auth, applyTenantFilter, polizaController.actualizarUnidadFlotilla);
 router.patch('/:id/unidades/:unidadId/baja', auth, applyTenantFilter, polizaController.darDeBajaUnidadFlotilla);
-router.post('/:id/endosos', auth, applyTenantFilter, polizaController.agregarEndoso);
+router.post('/:id/endosos', auth, applyTenantFilter, manejarCargaDrive(uploadDocumentoPolizaPdf, 'pdfOficial'), polizaController.agregarEndoso);
 router.put('/:id/endosos/:endosoId/estatus', auth, applyTenantFilter, polizaController.actualizarEndosoPagado);
 router.post('/:id/endosos/:endosoId/aviso-pago', auth, applyTenantFilter, polizaController.enviarAvisoPagoEndoso);
 router.delete('/:id/endosos/:endosoId', auth, applyTenantFilter, polizaController.eliminarEndoso);
@@ -240,7 +299,7 @@ router.put('/:id/renovar-pago', auth, applyTenantFilter, polizaController.renova
 
 // FASE 8: RENOVACIÓN DE PÓLIZA (CRM)
 router.post('/:id/renovar-manual', auth, applyTenantFilter, polizaController.renovarPolizaManual);
-router.post('/:id/renovar', auth, applyTenantFilter, upload.single('pdf'), polizaController.renovarPoliza);
+router.post('/:id/renovar', auth, applyTenantFilter, manejarCargaDrive(uploadDocumentoPolizaPdf, 'pdf'), polizaController.renovarPoliza);
 
 // FASE 5: NOTIFICACIONES MANUALES
 router.post('/:id/notificar-manual', auth, applyTenantFilter, polizaController.enviarRecordatorioManual);
