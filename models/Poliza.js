@@ -21,6 +21,33 @@ const reciboSchema = new mongoose.Schema({
         type: Number,
         min: [0, 'El monto pagado del recibo debe ser mayor o igual a 0']
     },
+    montoOriginal: {
+        type: Number,
+        min: [0, 'El monto original del recibo debe ser mayor o igual a 0'],
+        default: null
+    },
+    ajuste: {
+        type: Number,
+        default: 0
+    },
+    montoOriginalRecibo: {
+        type: Number,
+        min: [0, 'El monto original del recibo debe ser mayor o igual a 0'],
+        default: null
+    },
+    liquidadoConAjuste: {
+        type: Boolean,
+        default: false
+    },
+    diferenciaAjuste: {
+        type: Number,
+        default: 0
+    },
+    notaAjuste: {
+        type: String,
+        trim: true,
+        default: ''
+    },
     montoPagoNeto: {
         type: Number,
         min: [0, 'El pago neto del recibo debe ser mayor o igual a 0']
@@ -453,6 +480,12 @@ const polizaSchema = new mongoose.Schema({
             enum: ['pagado', 'pendiente', 'atrasado'],
             default: 'pendiente'
         },
+        montoOriginalRecibo: { type: Number, min: 0, default: null },
+        montoOriginal: { type: Number, min: 0, default: null },
+        ajuste: { type: Number, default: 0 },
+        liquidadoConAjuste: { type: Boolean, default: false },
+        diferenciaAjuste: { type: Number, default: 0 },
+        notaAjuste: { type: String, trim: true, default: '' },
         metodoPago: { type: String },
         referenciaTransaccion: { type: String, trim: true, default: '' },
         notas: { type: String, trim: true, default: '' },

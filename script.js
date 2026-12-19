@@ -968,6 +968,12 @@ let proyectoIdEnEdicion = null;
     }
 
     function obtenerMontoRecibo(recibo, poliza) {
+        const montoRealPagado = Number(recibo?.montoPagado);
+        if (recibo?.liquidadoConAjuste === true
+            && Number.isFinite(montoRealPagado)
+            && montoRealPagado >= 0) {
+            return montoRealPagado;
+        }
         if (recibo && Object.prototype.hasOwnProperty.call(recibo, 'montoRecibo')
             && recibo.montoRecibo !== null && recibo.montoRecibo !== undefined) {
             const montoRecibo = Number(recibo.montoRecibo);
@@ -9348,11 +9354,17 @@ Fecha de firma: {{FECHA}}`;
         if (!query) return vistaPagosGlobales;
 
         return vistaPagosGlobales.filter(poliza => {
-            const recibosPagados = obtenerRecibosParaVistaPagos(poliza).filter(recibo =>
-                String(recibo?.estadoRecibo || recibo?.estado || '').toLowerCase() === 'pagado'
-            );
-            const montoPagado = recibosPagados.length
-                ? recibosPagados.reduce((total, recibo) => total + obtenerMontoRecibo(recibo, poliza), 0)
+            const recibos = obtenerRecibosParaVistaPagos(poliza);
+            const montoPagadoRecibos = recibos.reduce((total, recibo) => {
+                const montoReal = Number(recibo?.montoPagado) || 0;
+                if (montoReal > 0) return total + montoReal;
+                return recibo?.liquidadoConAjuste === true
+                    || String(recibo?.estadoRecibo || recibo?.estado || '').toLowerCase() === 'pagado'
+                    ? total + obtenerMontoRecibo(recibo, poliza)
+                    : total;
+            }, 0);
+            const montoPagado = montoPagadoRecibos > 0
+                ? montoPagadoRecibos
                 : poliza.pagos?.reduce((total, pago) => total + (Number(pago.monto) || 0), 0) || 0;
             const primaTotal = poliza.primaTotal || 0;
             const saldoRestante = poliza.saldoRestante !== undefined ? poliza.saldoRestante : primaTotal - montoPagado;
@@ -9438,11 +9450,16 @@ Fecha de firma: {{FECHA}}`;
             const estado = calcularEstadoPago(p.proximoPago);
             
             const recibosPoliza = obtenerRecibosParaVistaPagos(p);
-            const recibosPagados = recibosPoliza.filter(recibo =>
-                String(recibo?.estadoRecibo || recibo?.estado || '').toLowerCase() === 'pagado'
-            );
-            const montoPagado = recibosPagados.length
-                ? recibosPagados.reduce((sum, recibo) => sum + obtenerMontoRecibo(recibo, p), 0)
+            const montoPagadoRecibos = recibosPoliza.reduce((sum, recibo) => {
+                const montoReal = Number(recibo?.montoPagado) || 0;
+                if (montoReal > 0) return sum + montoReal;
+                return recibo?.liquidadoConAjuste === true
+                    || String(recibo?.estadoRecibo || recibo?.estado || '').toLowerCase() === 'pagado'
+                    ? sum + obtenerMontoRecibo(recibo, p)
+                    : sum;
+            }, 0);
+            const montoPagado = montoPagadoRecibos > 0
+                ? montoPagadoRecibos
                 : p.pagos && p.pagos.length > 0
                     ? p.pagos.reduce((sum, pago) => sum + (Number(pago.monto) || 0), 0)
                     : 0;
@@ -9786,7 +9803,7 @@ Fecha de firma: {{FECHA}}`;
 
                 recibos.forEach((recibo, index) => {
                     const estado = String(recibo?.estadoRecibo || recibo?.estado || '').toLowerCase();
-                    if (estado !== 'pendiente') return;
+                    if (recibo?.liquidadoConAjuste === true || estado !== 'pendiente') return;
                     const montoRecibo = obtenerMontoRecibo(recibo, poliza);
                     const montoPendienteRecibo = Math.max(0, montoRecibo - (Number(recibo.montoPagado) || 0));
                     pendientes.push({
@@ -10865,7 +10882,8 @@ Fecha de firma: {{FECHA}}`;
         const recargosTotales = subtotalPoliza - primaNetaCobrable - gastosExpedicionNumericos;
         const recibosActuales = Array.isArray(poliza?.recibos) ? poliza.recibos : [];
         const recibosPagadosActuales = recibosActuales.filter(recibo =>
-            String(recibo.estadoRecibo || recibo.estado || '').toLowerCase() === 'pagado'
+            recibo.liquidadoConAjuste === true
+                || String(recibo.estadoRecibo || recibo.estado || '').toLowerCase() === 'pagado'
         ).length;
         const diferenciaImportesManuales = Number(pagoInicial)
             + Number(montoAbono) * (totalCuotas - 1)
@@ -10943,7 +10961,9 @@ Fecha de firma: {{FECHA}}`;
                     : pagosNetosDistribuidos[indicePlan],
                 fechaVencimientoRecibo,
                 fechaFinGraciaRecibo: new Date(fechaVencimientoRecibo.getTime() + 30 * 24 * 60 * 60 * 1000),
-                estadoRecibo: reciboActual?.estadoRecibo || reciboActual?.estado || 'pendiente'
+                estadoRecibo: reciboActual?.liquidadoConAjuste === true
+                    ? 'pagado'
+                    : reciboActual?.estadoRecibo || reciboActual?.estado || 'pendiente'
             };
             if (forzarRecalculo) {
                 reciboCalculado.montoPagado = reciboActual?.montoPagado !== undefined
@@ -11008,10 +11028,12 @@ Fecha de firma: {{FECHA}}`;
             }
         }
         const recibosPagados = recibos.filter(recibo =>
-            String(recibo.estadoRecibo || '').toLowerCase() === 'pagado'
+            recibo.liquidadoConAjuste === true
+                || String(recibo.estadoRecibo || '').toLowerCase() === 'pagado'
         );
         const recibosPendientes = recibos.filter(recibo =>
-            String(recibo.estadoRecibo || '').toLowerCase() === 'pendiente'
+            recibo.liquidadoConAjuste !== true
+                && ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || '').toLowerCase())
         );
 
         return {
@@ -11026,10 +11048,13 @@ Fecha de firma: {{FECHA}}`;
                 total: costoInicial
             },
             sumaPagados: redondearCentavos(recibosPagados.reduce(
-                (total, recibo) => total + (Number(recibo.montoRecibo) || 0), 0
+                (total, recibo) => total + (Number(recibo.montoPagado) || Number(recibo.montoRecibo) || 0), 0
             )),
             saldoRestante: redondearCentavos(recibosPendientes.reduce(
-                (total, recibo) => total + (Number(recibo.montoRecibo) || 0), 0
+                (total, recibo) => total + Math.max(
+                    0,
+                    (Number(recibo.montoRecibo) || 0) - (Number(recibo.montoPagado) || 0)
+                ), 0
             )),
             cuotasPendientes: recibosPendientes.length
         };
@@ -15226,10 +15251,12 @@ Fecha de firma: {{FECHA}}`;
                         const moneda = document.getElementById('poliza-moneda').value || 'MXN';
                         const tablaVistaPrevia = document.getElementById('tablaVistaPreviaRecibos');
                         const recibosPagados = poliza.recibos.filter(recibo =>
-                            String(recibo.estadoRecibo || '').toLowerCase() === 'pagado'
+                            recibo.liquidadoConAjuste === true
+                                || String(recibo.estadoRecibo || '').toLowerCase() === 'pagado'
                         ).length;
                         const recibosPendientes = poliza.recibos.filter(recibo =>
-                            String(recibo.estadoRecibo || '').toLowerCase() !== 'pagado'
+                            recibo.liquidadoConAjuste !== true
+                                && String(recibo.estadoRecibo || '').toLowerCase() !== 'pagado'
                         ).length;
                         tablaVistaPrevia.innerHTML = poliza.recibos.map(recibo => {
                             const montoRecibo = obtenerMontoRecibo(recibo, poliza);
@@ -16569,7 +16596,8 @@ Fecha de firma: {{FECHA}}`;
             return fecha;
         };
         const obtenerEstadoVisual = recibo => {
-            if (String(recibo.estadoRecibo || '').toLowerCase() === 'pagado') {
+            if (recibo.liquidadoConAjuste === true
+                || String(recibo.estadoRecibo || '').toLowerCase() === 'pagado') {
                 return { texto: 'Pagado', clase: 'recibo-status-paid' };
             }
             const fechaGracia = obtenerFechaGracia(recibo);
@@ -16587,7 +16615,9 @@ Fecha de firma: {{FECHA}}`;
         const recibosHTML = recibos.length > 0 
             ? recibosOrdenados.map(({ recibo: r, indiceOriginal: index }, indiceVista) => {
                 const estadoVisual = obtenerEstadoVisual(r);
-                const estadoRecibo = String(r.estadoRecibo || '').toLowerCase();
+                const estadoRecibo = r.liquidadoConAjuste === true
+                    ? 'pagado'
+                    : String(r.estadoRecibo || '').toLowerCase();
                 const fechaVencimiento = formatearFechaCorta(obtenerFechaVencimiento(r)) || '—';
                 const fechaGracia = formatearFechaCorta(obtenerFechaGracia(r)) || 'Sin fecha';
                 const fechaPago = estadoRecibo !== 'pagado'
@@ -16603,13 +16633,37 @@ Fecha de firma: {{FECHA}}`;
                 const advertenciaMonto = renderizarAdvertenciaMontoRecibo(r, poliza, poliza.moneda || 'MXN');
                 const tieneDetalle = Boolean(
                     r.referenciaPago || r.convenio || r.cuentaPago || r.notas || r.comentarioCobranza
+                    || r.liquidadoConAjuste === true || r.notaAjuste
                 );
                 const pagoNeto = r.montoPagoNeto ?? calcularPagoNeto(montoRecibo, indiceVista);
+                const montoRealPagado = Number(r.montoPagado)
+                    || (estadoRecibo === 'pagado' ? montoRecibo : 0);
+                const montoOriginalGuardado = r.montoOriginal ?? r.montoOriginalRecibo;
+                const montoOriginalValido = montoOriginalGuardado !== null
+                    && montoOriginalGuardado !== undefined
+                    && montoOriginalGuardado !== ''
+                    && Number.isFinite(Number(montoOriginalGuardado))
+                    && Number(montoOriginalGuardado) >= 0;
+                const montoOriginal = montoOriginalValido ? Number(montoOriginalGuardado) : 0;
+                const ajusteCanonico = Number(r.ajuste);
+                const ajusteHeredado = Number(r.diferenciaAjuste);
+                const ajuste = Number.isFinite(ajusteHeredado) && ajusteHeredado !== 0
+                    ? ajusteHeredado
+                    : ajusteCanonico;
+                const ajusteValido = Number.isFinite(ajuste);
+                const detalleAjusteHTML = r.liquidadoConAjuste === true
+                    ? `<div><strong>Liquidado con ajuste:</strong> ${formatCurrency(montoRealPagado, monedaRecibos)}</div>
+                        ${montoOriginalValido ? `<div><strong>Monto original:</strong> ${formatCurrency(montoOriginal, monedaRecibos)}</div>` : ''}
+                        ${ajusteValido ? `<div><strong>Ajuste:</strong> ${ajuste > 0 ? '+' : ''}${formatCurrency(ajuste, monedaRecibos)}</div>` : ''}
+                        ${r.notaAjuste ? `<div class="recibo-detail-note"><strong>Motivo del ajuste:</strong> ${escapeHTML(r.notaAjuste)}</div>` : ''}`
+                    : '';
                 const detalleHTML = `
                     <tr class="recibo-detail-row" data-detalle-recibo="${index}" hidden>
                         <td colspan="7">
                             <div class="recibo-detail-content">
                                 <div><strong>Pago neto (base comisión):</strong> ${formatCurrency(pagoNeto, monedaRecibos)}</div>
+                                ${estadoRecibo === 'pagado' ? `<div><strong>Monto real pagado:</strong> ${formatCurrency(montoRealPagado, monedaRecibos)}</div>` : ''}
+                                ${detalleAjusteHTML}
                                 <div><strong>Referencia:</strong> ${escapeHTML(r.referenciaPago || '—')}</div>
                                 <div><strong>Convenio:</strong> ${escapeHTML(r.convenio || '—')}</div>
                                 <div><strong>Cuenta:</strong> ${escapeHTML(r.cuentaPago || '—')}</div>
@@ -16639,6 +16693,7 @@ Fecha de firma: {{FECHA}}`;
                         <td data-label="Periodo" class="recibo-nowrap numeric-value recibo-period-cell">${escapeHTML(r.periodoCobertura || `${indiceVista + 1}/${recibosOrdenados.length}`)}</td>
                         <td data-label="Monto" class="recibo-nowrap currency-value recibo-amount-cell">
                             <strong>${formatCurrency(montoRecibo, monedaRecibos)}${advertenciaMonto}</strong>
+                            ${estadoRecibo === 'pagado' ? `<small class="d-block text-muted">Real pagado: ${formatCurrency(montoRealPagado, monedaRecibos)}${r.liquidadoConAjuste === true ? ' · liquidado con ajuste' : ''}</small>` : ''}
                             ${comentarioHTML}
                         </td>
                         <td data-label="Vencimiento" class="recibo-nowrap date-value recibo-due-cell">
@@ -16663,16 +16718,32 @@ Fecha de firma: {{FECHA}}`;
             obtenerEstadoVisual(recibo).texto !== 'Pagado'
         )?.recibo;
         const montoTotalPoliza = recibos.reduce(
-            (total, recibo) => total + Math.round(obtenerMontoRecibo(recibo, poliza) * 100),
+            (total, recibo) => {
+        const original = Number(recibo.montoOriginal ?? recibo.montoOriginalRecibo);
+        const monto = recibo.liquidadoConAjuste === true
+            && Number.isFinite(original)
+            && original >= 0
+            ? original
+            : obtenerMontoRecibo(recibo, poliza);
+        return total + Math.round(monto * 100);
+            },
             0
         ) / 100;
         const montoTotalPagado = recibos.reduce(
-            (total, recibo) => total + (obtenerEstadoVisual(recibo).texto === 'Pagado'
-                ? Math.round(obtenerMontoRecibo(recibo, poliza) * 100)
-                : 0),
+            (total, recibo) => total + Math.round((
+                Number(recibo.montoPagado)
+                || (obtenerEstadoVisual(recibo).texto === 'Pagado' ? obtenerMontoRecibo(recibo, poliza) : 0)
+            ) * 100),
             0
         ) / 100;
-        const montoSaldoPendiente = montoTotalPoliza - montoTotalPagado;
+        const montoSaldoPendiente = recibos.reduce((total, recibo) => {
+            const pagado = recibo.liquidadoConAjuste === true
+                || String(recibo.estadoRecibo || '').toLowerCase() === 'pagado';
+            return total + (pagado ? 0 : Math.max(
+                0,
+                obtenerMontoRecibo(recibo, poliza) - (Number(recibo.montoPagado) || 0)
+            ));
+        }, 0);
         const fechaSiguienteVencimiento = siguienteReciboPendiente
             ? formatearFechaCorta(obtenerFechaVencimiento(siguienteReciboPendiente))
             : null;
@@ -18043,6 +18114,9 @@ Fecha de firma: {{FECHA}}`;
         const montoReciboModal = recibo
             ? Math.max(0, obtenerMontoRecibo(recibo, poliza) - (Number(recibo.montoPagado) || 0))
             : null;
+        const montoReciboOriginalModal = recibo
+            ? Number(recibo.montoOriginalRecibo ?? obtenerMontoRecibo(recibo, poliza))
+            : null;
         const advertenciaMontoModal = recibo
             ? renderizarAdvertenciaMontoRecibo(recibo, poliza, poliza?.moneda || 'MXN')
             : '';
@@ -18069,6 +18143,16 @@ Fecha de firma: {{FECHA}}`;
                     ${datosReferenciaPagoModal ? `<div class="alert alert-light py-2 small" id="datos-referencia-pago-modal">${datosReferenciaPagoModal}</div>` : ''}
                     <label for="pago-monto-unificado" style="display: block; font-weight: bold; margin-bottom: 5px;">Monto a registrar</label>
                     <input id="pago-monto-unificado" type="number" min="0.01" step="0.01" value="${escapeHTML(montoInicial)}" style="width: 100%; box-sizing: border-box; margin-bottom: 15px;">
+                    ${recibo ? `<div id="pago-ajuste-liquidacion-container" hidden style="margin: 0 0 12px;">
+                        <div style="display: flex; align-items: flex-start; gap: 8px;">
+                            <input type="checkbox" id="pago-liquidar-ajuste" style="margin-top: 4px;" disabled>
+                            <label for="pago-liquidar-ajuste" style="margin: 0;">Liquidar recibo con este monto real (ajuste / cambio en flotilla)</label>
+                        </div>
+                        <div id="pago-nota-ajuste-container" hidden style="margin-top: 8px;">
+                            <label for="pago-nota-ajuste" style="display: block; font-weight: bold; margin-bottom: 5px;">Motivo / nota del ajuste (opcional)</label>
+                            <textarea id="pago-nota-ajuste" maxlength="500" rows="2" style="width: 100%; box-sizing: border-box;" placeholder="Ej. cambio de flotilla, alta o baja de endoso"></textarea>
+                        </div>
+                    </div>` : ''}
                     <div class="comprobante-pago-autofill">
                         <div class="comprobante-pago-autofill__title">Opcional: Sube o pega (Ctrl+V) el PDF o captura del pago para autocompletar</div>
                         <input type="file" id="pago-comprobante-autofill" accept=".pdf,image/jpeg,image/png,image/webp,application/pdf" aria-label="Subir comprobante de pago">
@@ -18131,6 +18215,27 @@ Fecha de firma: {{FECHA}}`;
             cancelButtonText: 'Cancelar',
             confirmButtonColor: '#28a745',
             didOpen: popup => {
+                const inputMontoPago = popup.querySelector('#pago-monto-unificado');
+                const seccionLiquidacionAjuste = popup.querySelector('#pago-ajuste-liquidacion-container');
+                const checkboxLiquidacionAjuste = popup.querySelector('#pago-liquidar-ajuste');
+                const seccionNotaAjuste = popup.querySelector('#pago-nota-ajuste-container');
+                const actualizarDisponibilidadAjuste = () => {
+                    if (!checkboxLiquidacionAjuste || !seccionLiquidacionAjuste) return;
+                    const montoCapturado = Number(inputMontoPago?.value);
+                    const esperado = [montoReciboOriginalModal, montoReciboModal]
+                        .filter(Number.isFinite);
+                    const hayDiferencia = Number.isFinite(montoCapturado) && montoCapturado > 0
+                        && esperado.some(monto => Math.abs(montoCapturado - monto) > 0.009);
+                    seccionLiquidacionAjuste.hidden = !hayDiferencia;
+                    checkboxLiquidacionAjuste.disabled = !hayDiferencia;
+                    if (!hayDiferencia) checkboxLiquidacionAjuste.checked = false;
+                    if (seccionNotaAjuste) seccionNotaAjuste.hidden = !checkboxLiquidacionAjuste.checked;
+                };
+                inputMontoPago?.addEventListener('input', actualizarDisponibilidadAjuste);
+                checkboxLiquidacionAjuste?.addEventListener('change', () => {
+                    if (seccionNotaAjuste) seccionNotaAjuste.hidden = !checkboxLiquidacionAjuste.checked;
+                });
+                actualizarDisponibilidadAjuste();
                 const inputAutoFill = popup.querySelector('#pago-comprobante-autofill');
                 const statusAutoFill = popup.querySelector('#pago-comprobante-autofill-status');
                 const alertaDiferencia = popup.querySelector('#pago-comprobante-autofill-difference');
@@ -18149,6 +18254,7 @@ Fecha de firma: {{FECHA}}`;
                         camposAutoFill.metodo.value = valoresInicialesAutocompletado.metodo;
                         camposAutoFill.notas.value = valoresInicialesAutocompletado.notas;
                     }
+                    actualizarDisponibilidadAjuste();
                     valoresInicialesAutocompletado = null;
                     if (alertaDiferencia) {
                         alertaDiferencia.hidden = true;
@@ -18201,6 +18307,7 @@ Fecha de firma: {{FECHA}}`;
                             camposAutoFill.metodo.value = datos.metodoPago;
                         }
                         if (datos.notasSugeridas) camposAutoFill.notas.value = datos.notasSugeridas;
+                        actualizarDisponibilidadAjuste();
                         if (alertaDiferencia) {
                             const extraido = Number(datos.monto);
                             const esperado = Number(opciones.monto ?? montoReciboModal);
@@ -18326,6 +18433,8 @@ Fecha de firma: {{FECHA}}`;
                 const metodoPago = popup.querySelector('#pago-metodo-unificado')?.value;
                 const gestor = popup.querySelector('#pago-gestor-unificado')?.value;
                 const montoFinal = Number(popup.querySelector('#pago-monto-unificado')?.value);
+                const liquidarConAjuste = popup.querySelector('#pago-liquidar-ajuste')?.checked === true;
+                const notaAjuste = popup.querySelector('#pago-nota-ajuste')?.value.trim() || '';
                 const fechaPago = popup.querySelector('#pago-fecha-unificado')?.value || '';
                 const referenciaPago = popup.querySelector('#pago-referencia-unificado')?.value.trim() || '';
                 const correoDestino = popup.querySelector('#correoDestino')?.value.trim() || '';
@@ -18380,6 +18489,10 @@ Fecha de firma: {{FECHA}}`;
                     comentarioCobranza: comentario,
                     montoPagado: montoFinal
                 };
+                if (liquidarConAjuste) {
+                    body.liquidadoConAjuste = true;
+                    body.notaAjuste = notaAjuste;
+                }
                 if (['recibo', 'endoso', 'endosoLegacy'].includes(opciones.reciboTipo)) {
                     body.reciboTipo = opciones.reciboTipo;
                 }
@@ -18448,8 +18561,22 @@ Fecha de firma: {{FECHA}}`;
             if (correoPagoParaRevisar) {
                 const asuntoSugerido = correoPagoParaRevisar.asunto
                     || `Aplicación de pago // ${clienteCorreo} // POLIZA ${numeroPolizaCorreo} ${aseguradoraCorreo}`.trim();
-                const cuerpoSugerido = correoPagoParaRevisar.cuerpo
-                    || 'Hola,\n\n¿Me ayudas con la aplicación del pago en mención?\n\nAl pendiente, saludos.';
+                const recibosCorreo = opciones.reciboTipo === 'endoso'
+                    ? polizaCorreo.endosos || []
+                    : polizaCorreo.recibos || [];
+                const reciboCorreo = recibosCorreo.find((item, index) =>
+                    String(item._id) === String(reciboId) || String(index) === String(reciboId)
+                );
+                const notaPagoReal = reciboCorreo
+                    ? `\n\nDetalle del pago registrado:\nMonto real pagado del recibo: ${formatCurrency(Number(reciboCorreo.montoPagado) || Number(reciboCorreo.montoRecibo) || 0, polizaCorreo.moneda || 'MXN')}`
+                        + (reciboCorreo.liquidadoConAjuste === true
+                            ? `\nLiquidado con ajuste (diferencia ${Number(reciboCorreo.diferenciaAjuste) > 0 ? '+' : ''}${formatCurrency(Number(reciboCorreo.diferenciaAjuste) || 0, polizaCorreo.moneda || 'MXN')})`
+                                + (reciboCorreo.notaAjuste ? `\nMotivo: ${reciboCorreo.notaAjuste}` : '')
+                            : '')
+                    : '';
+                const cuerpoSugerido = (correoPagoParaRevisar.cuerpo
+                    || 'Hola,\n\n¿Me ayudas con la aplicación del pago en mención?\n\nAl pendiente, saludos.')
+                    + notaPagoReal;
                 const { value: correoConfirmado } = await Swal.fire({
                     title: 'Revisar y Enviar Correo',
                     html: `
@@ -18795,7 +18922,7 @@ Fecha de firma: {{FECHA}}`;
                             for (const poliza of grupo.polizas) {
                                 for (const recibo of (poliza.recibos || [])) {
                                     const estado = String(recibo.estadoRecibo || recibo.estado || 'pendiente').toLowerCase();
-                                    if (estado === 'pagado' || !recibo._id) continue;
+                                    if (recibo.liquidadoConAjuste === true || estado === 'pagado' || !recibo._id) continue;
                                     filasActuales.push({
                                         clave: `${poliza._id}:${recibo._id}`,
                                         poliza,
@@ -18950,14 +19077,18 @@ Fecha de firma: {{FECHA}}`;
             polizaId,
             recibo._id || reciboIndex,
             poliza.aseguradora,
-            { monto: obtenerMontoRecibo(recibo, poliza) }
+            { monto: Math.max(
+                0,
+                obtenerMontoRecibo(recibo, poliza) - (Number(recibo.montoPagado) || 0)
+            ) }
         );
     };
 
     window.revertirPago = async function(polizaId, reciboIndex) {
         const poliza = polizaActualPagos;
         const recibo = poliza?.recibos?.[reciboIndex];
-        if (!recibo || String(recibo.estadoRecibo || '').toLowerCase() !== 'pagado') {
+        if (!recibo || (recibo.liquidadoConAjuste !== true
+            && String(recibo.estadoRecibo || '').toLowerCase() !== 'pagado')) {
             await Swal.fire('Error', 'El recibo seleccionado no está pagado', 'error');
             return;
         }
@@ -19076,7 +19207,8 @@ Fecha de firma: {{FECHA}}`;
 
             const cliente = poliza.cliente || 'Asegurado';
             const reciboPendiente = poliza.recibos?.find(recibo =>
-                String(recibo.estadoRecibo || recibo.estado || '').toLowerCase() === 'pendiente'
+                recibo.liquidadoConAjuste !== true
+                    && String(recibo.estadoRecibo || recibo.estado || '').toLowerCase() === 'pendiente'
             );
             const montoPendiente = obtenerMontoRecibo(reciboPendiente, poliza);
             if (!telefono) {
@@ -19196,7 +19328,8 @@ Fecha de firma: {{FECHA}}`;
                 const clienteNombre = poliza.cliente || 'Asegurado';
                 const numeroPolizaClean = poliza.numeroPoliza || 'N/A';
                 const reciboPendiente = Array.isArray(poliza.recibos)
-                    ? poliza.recibos.find(recibo => String(recibo.estadoRecibo || recibo.estado || '').toLowerCase() === 'pendiente')
+                    ? poliza.recibos.find(recibo => recibo.liquidadoConAjuste !== true
+                        && String(recibo.estadoRecibo || recibo.estado || '').toLowerCase() === 'pendiente')
                     : null;
                 const montoPendiente = obtenerMontoRecibo(reciboPendiente, poliza);
                 let texto = '';
