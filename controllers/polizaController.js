@@ -500,19 +500,24 @@ const calcularPagosNetosConAbonosManuales = ({
     otrosServiciosContratados,
     primaTotal,
     gastosExpedicion,
+    recargos,
     montoAbono,
     primerPago,
     emisionEnPrimerPago,
-    numeroPagos
+    numeroPagos,
+    montosRecibo
 }) => {
     return financialCalculator.calcularPagosNetosConAbonosManuales({
         primaNeta,
         otrosServiciosContratados,
         primaTotal,
         gastosExpedicion,
+        recargos,
         montoAbono,
         emisionEnPrimerPago,
-        numeroPagos
+        primerPago,
+        numeroPagos,
+        montosRecibo
     });
 };
 
@@ -1440,7 +1445,7 @@ function crearVistaPreviaMovimientoFlotilla(poliza, {
     };
 }
 
-function reestructurarRecibosPorPrimerMonto(recibos, primaTotal, montoPrimerRecibo) {
+function reestructurarRecibosPorPrimerMonto(recibos, primaTotal, montoPrimerRecibo, opciones = {}) {
     if (!Array.isArray(recibos) || !recibos.length || !Number.isFinite(Number(montoPrimerRecibo))) {
         return recibos;
     }
@@ -1449,35 +1454,92 @@ function reestructurarRecibosPorPrimerMonto(recibos, primaTotal, montoPrimerReci
     );
     const primero = recibosResultado[0];
     const estadoPrimero = String(primero.estadoRecibo || primero.estado || '').toLowerCase();
-    if (!['pendiente', 'atrasado'].includes(estadoPrimero)) return recibosResultado;
+    if (esReciboBloqueado(primero) || !['pendiente', 'atrasado'].includes(estadoPrimero)) {
+        return recibosResultado;
+    }
 
     const primerMontoCentavos = Math.round(Number(montoPrimerRecibo) * 100);
     primero.montoRecibo = primerMontoCentavos / 100;
     const recibosRestantesPendientes = recibosResultado
         .slice(1)
         .map((recibo, indice) => ({ recibo, indice: indice + 1 }))
-        .filter(({ recibo }) =>
-            ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || recibo.estado || '').toLowerCase())
-        );
-    if (!recibosRestantesPendientes.length) return recibosResultado;
+        .filter(({ recibo }) => !esReciboBloqueado(recibo)
+            && ['pendiente', 'atrasado'].includes(String(recibo.estadoRecibo || recibo.estado || '').toLowerCase()));
+    if (recibosRestantesPendientes.length) {
+        const montoBloqueadoCentavos = recibosResultado
+            .slice(1)
+            .filter(recibo => esReciboBloqueado(recibo)
+                || !['pendiente', 'atrasado'].includes(
+                    String(recibo.estadoRecibo || recibo.estado || '').toLowerCase()
+                ))
+            .reduce((total, recibo) => total + Math.round((Number(recibo.montoRecibo) || 0) * 100), 0);
+        const totalCentavos = Math.round((Number(primaTotal) || 0) * 100);
+        const saldoCentavos = Math.max(0, totalCentavos - primerMontoCentavos - montoBloqueadoCentavos);
+        const montoBaseCentavos = Math.floor(saldoCentavos / recibosRestantesPendientes.length);
+        let centavosRestantes = saldoCentavos - montoBaseCentavos * recibosRestantesPendientes.length;
 
-    const montoBloqueadoCentavos = recibosResultado
-        .slice(1)
-        .filter(recibo => !['pendiente', 'atrasado'].includes(
-            String(recibo.estadoRecibo || recibo.estado || '').toLowerCase()
-        ))
-        .reduce((total, recibo) => total + Math.round((Number(recibo.montoRecibo) || 0) * 100), 0);
-    const totalCentavos = Math.round((Number(primaTotal) || 0) * 100);
-    const saldoCentavos = Math.max(0, totalCentavos - primerMontoCentavos - montoBloqueadoCentavos);
-    const montoBaseCentavos = Math.floor(saldoCentavos / recibosRestantesPendientes.length);
-    let centavosRestantes = saldoCentavos - montoBaseCentavos * recibosRestantesPendientes.length;
-
-    recibosRestantesPendientes.forEach(({ recibo }) => {
-        const montoCentavos = montoBaseCentavos + (centavosRestantes > 0 ? 1 : 0);
-        if (centavosRestantes > 0) centavosRestantes -= 1;
-        recibo.montoRecibo = montoCentavos / 100;
-    });
+        recibosRestantesPendientes.forEach(({ recibo }) => {
+            const montoCentavos = montoBaseCentavos + (centavosRestantes > 0 ? 1 : 0);
+            if (centavosRestantes > 0) centavosRestantes -= 1;
+            recibo.montoRecibo = montoCentavos / 100;
+        });
+    }
+    if (opciones.recalcularPagoNeto === true) {
+        asignarMontosNetosPendientes(recibosResultado, {
+            ...opciones,
+            primaTotal,
+            numeroPagos: recibosResultado.length,
+            montosRecibo: recibosResultado.map(recibo => recibo.montoRecibo)
+        });
+    }
     return recibosResultado;
+}
+
+function esReciboBloqueado(recibo) {
+    return recibo?.liquidadoConAjuste === true
+        || ['pagado', 'pagado_completo'].includes(
+            String(recibo?.estadoRecibo || recibo?.estado || '').toLowerCase()
+        );
+}
+
+function asignarMontosNetosPendientes(recibos, opciones) {
+    const netosCalculados = calcularPagosNetosConAbonosManuales({
+        ...opciones,
+        numeroPagos: recibos.length,
+        montosRecibo: recibos.map(recibo => recibo.montoRecibo)
+    }).map(financialCalculator.toCents);
+    const pendientes = [];
+    let montoNetoBloqueadoCentavos = 0;
+    recibos.forEach((recibo, indice) => {
+        const estado = String(recibo.estadoRecibo || recibo.estado || '').toLowerCase();
+        if (esReciboBloqueado(recibo)
+            || !['pendiente', 'atrasado'].includes(estado)) {
+            montoNetoBloqueadoCentavos += financialCalculator.toCents(recibo.montoPagoNeto);
+        } else {
+            pendientes.push(indice);
+        }
+    });
+    if (!pendientes.length) return;
+
+    const montoNetoObjetivoCentavos = netosCalculados.reduce((total, monto) => total + monto, 0)
+        - montoNetoBloqueadoCentavos;
+    let diferenciaCentavos = montoNetoObjetivoCentavos - pendientes.reduce(
+        (total, indice) => total + netosCalculados[indice],
+        0
+    );
+    if (diferenciaCentavos >= 0) {
+        netosCalculados[pendientes[0]] += diferenciaCentavos;
+    } else {
+        for (const indice of pendientes) {
+            const ajuste = Math.min(netosCalculados[indice], -diferenciaCentavos);
+            netosCalculados[indice] -= ajuste;
+            diferenciaCentavos += ajuste;
+            if (diferenciaCentavos === 0) break;
+        }
+    }
+    pendientes.forEach(indice => {
+        recibos[indice].montoPagoNeto = financialCalculator.fromCents(netosCalculados[indice]);
+    });
 }
 
 const generarCalendarioRecibos = (primaTotal, fechaInicio, tipoPago, primerPago, montoAbono, opciones = {}) => {
@@ -1500,6 +1562,7 @@ const generarCalendarioRecibos = (primaTotal, fechaInicio, tipoPago, primerPago,
         fechaInicio,
         primaNeta: opciones.primaNeta,
         otrosServiciosContratados: opciones.otrosServiciosContratados,
+        recargos: opciones.recargos,
         gastosExpedicion: opciones.gastosExpedicion,
         montoAbono,
         primerPago,
@@ -1513,10 +1576,12 @@ const generarCalendarioRecibos = (primaTotal, fechaInicio, tipoPago, primerPago,
         otrosServiciosContratados: opciones.otrosServiciosContratados,
         primaTotal,
         gastosExpedicion: opciones.gastosExpedicion,
+        recargos: opciones.recargos,
         montoAbono,
         primerPago,
         emisionEnPrimerPago: opciones.emisionEnPrimerPago,
-        numeroPagos: totalRecibos
+        numeroPagos: totalRecibos,
+        montosRecibo: montosPlan
     });
     const fechaBase = normalizarFechaLocal(fechaInicio) || new Date(`${String(fechaInicio).slice(0, 10)}T12:00:00`);
     
@@ -1570,13 +1635,14 @@ const regenerarRecibosPendientes = ({
     otrosServiciosContratados,
     gastosExpedicion,
     emisionEnPrimerPago = false,
+    recalcularPagoNeto = false,
     forzarRecalculo = false
 }) => {
     const duracionNormalizada = normalizarDuracionMeses(duracionMeses) || 12;
     const cantidadTotal = obtenerNumeroRecibosPorTipo(tipoPago, duracionNormalizada);
     const redondearCentavos = monto => Number((Number(monto) || 0).toFixed(2));
     const costoTotal = redondearCentavos(Math.max(0, Number(primaTotal) || 0));
-    const recibosPagadosActuales = recibosActuales.filter(esReciboPagado).length;
+    const recibosPagadosActuales = recibosActuales.filter(esReciboBloqueado).length;
     const diferenciaImportesManuales = Number(primerPago) + Number(montoAbono) * (cantidadTotal - 1) - costoTotal;
     const importesManuales = Array(cantidadTotal).fill(financialCalculator.toCents(montoAbono));
     importesManuales[0] = financialCalculator.toCents(primerPago);
@@ -1615,10 +1681,12 @@ const regenerarRecibosPendientes = ({
         otrosServiciosContratados,
         primaTotal: costoTotal,
         gastosExpedicion,
+        recargos,
         montoAbono: recalcularDesdeDesglose ? 0 : montoAbono,
         primerPago,
         emisionEnPrimerPago,
-        numeroPagos: cantidadTotal
+        numeroPagos: cantidadTotal,
+        montosRecibo: montosPlan
     });
     const recibosPorIndice = new Map();
 
@@ -1638,15 +1706,13 @@ const regenerarRecibosPendientes = ({
             recibosPorIndice.set(indicePlan, recibo.toObject ? recibo.toObject() : { ...recibo });
         }
     });
-    const montosNetosExistentes = Array.from(recibosPorIndice.values())
-        .filter(recibo => recibo.montoPagoNeto !== null
-            && recibo.montoPagoNeto !== undefined
-            && recibo.montoPagoNeto !== '')
-        .map(recibo => Number(recibo.montoPagoNeto))
-        .filter(monto => Number.isFinite(monto) && monto >= 0);
-    const conservarDistribucionPagoNeto = new Set(
-        montosNetosExistentes.map(monto => financialCalculator.toCents(monto))
-    ).size > 1;
+    const conservarDistribucionPagoNeto = !recalcularPagoNeto
+        && Array.from({ length: cantidadTotal }, (_, indice) => recibosPorIndice.get(indice))
+            .every(recibo => recibo?.montoPagoNeto !== null
+                && recibo?.montoPagoNeto !== undefined
+                && recibo?.montoPagoNeto !== ''
+                && Number.isFinite(Number(recibo.montoPagoNeto))
+                && Number(recibo.montoPagoNeto) >= 0);
     if (conservarDistribucionPagoNeto) {
         pagosNetosDistribuidos = pagosNetosDistribuidos.map((monto, indice) => {
             const montoExistente = Number(recibosPorIndice.get(indice)?.montoPagoNeto);
@@ -1663,7 +1729,8 @@ const regenerarRecibosPendientes = ({
         const estadoRecibo = String(reciboActual.estadoRecibo || reciboActual.estado || 'pendiente').toLowerCase();
         const fechaVencimiento = sumarMesesSeguro(fechaBase, indicePlan * mesesIntervalo);
 
-        if (!forzarRecalculo && estadoRecibo !== 'pendiente' && estadoRecibo !== 'atrasado') {
+        if (esReciboBloqueado(reciboActual)
+            || (!forzarRecalculo && estadoRecibo !== 'pendiente' && estadoRecibo !== 'atrasado')) {
             return reciboActual;
         }
 
@@ -1697,10 +1764,11 @@ const regenerarRecibosPendientes = ({
         let montoNetoBloqueadoCentavos = 0;
         recibosRegenerados.forEach((recibo, indice) => {
             const estado = String(recibo.estadoRecibo || recibo.estado || '').toLowerCase();
-            if (estado === 'pendiente' || estado === 'atrasado') {
+            if (!esReciboBloqueado(recibo)
+                && (estado === 'pendiente' || estado === 'atrasado')) {
                 recibosRecalculables.push(indice);
                 montoBloqueadoCentavos += Math.round((Number(recibo.montoPagado) || 0) * 100);
-            } else if (estado === 'pagado') {
+            } else if (esReciboBloqueado(recibo)) {
                 montoBloqueadoCentavos += Math.round(
                     (Number(recibo.montoPagado ?? recibo.montoRecibo) || 0) * 100
                 );
@@ -1775,7 +1843,7 @@ const regenerarRecibosPendientes = ({
                     }
                 );
             }
-            if (!conservarDistribucionPagoNeto) {
+            if (!conservarDistribucionPagoNeto && !recalcularPagoNeto) {
                 const montoNetoDisponibleCentavos = Math.round(
                     pagosNetosDistribuidos.reduce((total, monto) => total + (Number(monto) || 0), 0) * 100
                 ) - montoNetoBloqueadoCentavos;
@@ -1788,6 +1856,18 @@ const regenerarRecibosPendientes = ({
                 }
             }
         }
+    }
+    if (recalcularPagoNeto) {
+        asignarMontosNetosPendientes(recibosRegenerados, {
+            primaNeta,
+            otrosServiciosContratados,
+            primaTotal: costoTotal,
+            gastosExpedicion,
+            recargos,
+            montoAbono,
+            primerPago,
+            emisionEnPrimerPago
+        });
     }
 
     return recibosRegenerados;
@@ -2217,6 +2297,7 @@ const crearPoliza = async (req, res) => {
                     primaNeta: primaNetaFinal,
                     otrosServiciosContratados,
                     gastosExpedicion: gastosExpedicionFinal,
+                    recargos: recargoPagoFraccionadoFinal,
                     emisionEnPrimerPago: emisionEnPrimerPago === true
                 }
             );
@@ -2225,7 +2306,18 @@ const crearPoliza = async (req, res) => {
                 recibosIniciales = reestructurarRecibosPorPrimerMonto(
                     recibosIniciales,
                     primaTotalFinal,
-                    Number(req.body.montoPrimerReciboManual)
+                    Number(req.body.montoPrimerReciboManual),
+                    {
+                        primaNeta: primaNetaFinal,
+                        otrosServiciosContratados,
+                        primaTotal: primaTotalFinal,
+                        gastosExpedicion: gastosExpedicionFinal,
+                        recargos: recargoPagoFraccionadoFinal,
+                        montoAbono,
+                        primerPago: primerPagoFinal,
+                        emisionEnPrimerPago: emisionEnPrimerPago === true,
+                        recalcularPagoNeto: true
+                    }
                 );
             }
             if (validarImportesRecibosConConfirmacion(
@@ -3755,7 +3847,16 @@ const actualizarPoliza = async (req, res) => {
         const duracionMesesNueva = datosActualizacion.duracionMeses ?? duracionMesesActual;
         const duracionMesesCambio = duracionMesesNueva !== duracionMesesActual;
         const sinPagosRegistrados = !polizaExistente.pagos || polizaExistente.pagos.length === 0;
-        const cambioImportePlan = ['primaTotal', 'primaNeta', 'otrosServiciosContratados', 'gastosExpedicion', 'primerPago', 'montoAbono'].some(campo =>
+        const cambioImportePlan = [
+            'primaTotal',
+            'primaNeta',
+            'otrosServiciosContratados',
+            'gastosExpedicion',
+            'recargoPagoFraccionado',
+            'iva',
+            'primerPago',
+            'montoAbono'
+        ].some(campo =>
             datosActualizacion[campo] !== undefined
             && (Number(datosActualizacion[campo]) || 0) !== (Number(polizaExistente[campo]) || 0)
         );
@@ -3804,16 +3905,36 @@ const actualizarPoliza = async (req, res) => {
                 primerPago,
                 montoAbono,
                 primaNeta: datosActualizacion.primaNeta ?? polizaExistente.primaNeta,
+                recargos: datosActualizacion.recargoPagoFraccionado ?? polizaExistente.recargoPagoFraccionado,
                 otrosServiciosContratados: datosActualizacion.otrosServiciosContratados ?? polizaExistente.otrosServiciosContratados,
                 gastosExpedicion: datosActualizacion.gastosExpedicion ?? polizaExistente.gastosExpedicion,
                 emisionEnPrimerPago: datosActualizacion.emisionEnPrimerPago ?? polizaExistente.emisionEnPrimerPago,
+                recalcularPagoNeto: cambioEmisionEnPrimerPago
+                    || cambioImportePlan
+                    || montoPrimerReciboCambio,
                 forzarRecalculo
             });
             if (montoPrimerReciboCambio) {
                 datosActualizacion.recibos = reestructurarRecibosPorPrimerMonto(
                     datosActualizacion.recibos,
                     primaTotal,
-                    montoPrimerReciboSolicitado
+                    montoPrimerReciboSolicitado,
+                    {
+                        primaNeta: datosActualizacion.primaNeta ?? polizaExistente.primaNeta,
+                        otrosServiciosContratados: datosActualizacion.otrosServiciosContratados
+                            ?? polizaExistente.otrosServiciosContratados,
+                        gastosExpedicion: datosActualizacion.gastosExpedicion
+                            ?? polizaExistente.gastosExpedicion,
+                        recargos: datosActualizacion.recargoPagoFraccionado
+                            ?? polizaExistente.recargoPagoFraccionado,
+                        montoAbono: datosActualizacion.montoAbono ?? polizaExistente.montoAbono,
+                        primerPago: datosActualizacion.primerPago ?? polizaExistente.primerPago,
+                        emisionEnPrimerPago: datosActualizacion.emisionEnPrimerPago
+                            ?? polizaExistente.emisionEnPrimerPago,
+                        recalcularPagoNeto: cambioEmisionEnPrimerPago
+                            || cambioImportePlan
+                            || montoPrimerReciboCambio
+                    }
                 );
             }
             if (validarImportesRecibosConConfirmacion(
@@ -3958,16 +4079,28 @@ const recalcularRecibos = async (req, res) => {
             primerPago,
             montoAbono,
             primaNeta: req.body.primaNeta ?? poliza.primaNeta,
+            recargos: req.body.recargoPagoFraccionado ?? poliza.recargoPagoFraccionado,
             otrosServiciosContratados,
             gastosExpedicion: req.body.gastosExpedicion ?? poliza.gastosExpedicion,
-            emisionEnPrimerPago
+            emisionEnPrimerPago,
+            recalcularPagoNeto: true
         });
         if (req.body.montoPrimerReciboManual !== undefined
             && req.body.montoPrimerReciboManual !== null) {
             poliza.recibos = reestructurarRecibosPorPrimerMonto(
                 poliza.recibos,
                 primaTotal,
-                Number(req.body.montoPrimerReciboManual)
+                Number(req.body.montoPrimerReciboManual),
+                {
+                    primaNeta: req.body.primaNeta ?? poliza.primaNeta,
+                    otrosServiciosContratados,
+                    gastosExpedicion: req.body.gastosExpedicion ?? poliza.gastosExpedicion,
+                    recargos: req.body.recargoPagoFraccionado ?? poliza.recargoPagoFraccionado,
+                    montoAbono,
+                    primerPago,
+                    emisionEnPrimerPago,
+                    recalcularPagoNeto: true
+                }
             );
         }
         if (validarImportesRecibosConConfirmacion(
@@ -4518,6 +4651,36 @@ const calcularVistaPreviaPoliza = async (req, res) => {
             otrosServicios,
             ivaPct
         });
+        const emisionEnPrimerPago = typeof body.forzarDerechoPrimerPago === 'boolean'
+            ? body.forzarDerechoPrimerPago
+            : body.emisionEnPrimerPago === true;
+        const valoresFinancierosActuales = body.valoresFinancierosActuales || {};
+        const valoresFinancierosNuevos = {
+            primaTotal,
+            primaNeta,
+            gastosExpedicion: derechoEmision,
+            recargos: recargo,
+            iva: body.iva,
+            otrosServiciosContratados: otrosServicios,
+            montoAbono: body.montoAbono,
+            primerPago: body.primerPago
+        };
+        const cambioImporteBase = Object.entries(valoresFinancierosNuevos).some(([campo, valorNuevo]) =>
+            valoresFinancierosActuales[campo] !== undefined
+            && financialCalculator.toCents(valorNuevo) !== financialCalculator.toCents(valoresFinancierosActuales[campo])
+        );
+        const primerReciboActual = (Array.isArray(body.recibos) ? body.recibos : []).find(recibo =>
+            /^REC-1$/i.test(String(recibo.numeroRecibo || ''))
+        ) || body.recibos?.[0];
+        const montoPrimerReciboManual = body.montoPrimerReciboManual;
+        const cambioMontoPrimerRecibo = montoPrimerReciboManual !== undefined
+            && montoPrimerReciboManual !== null
+            && financialCalculator.toCents(montoPrimerReciboManual)
+                !== financialCalculator.toCents(primerReciboActual?.montoRecibo);
+        const recalcularPagoNeto = (
+            typeof body.emisionEnPrimerPagoActual === 'boolean'
+            && body.emisionEnPrimerPagoActual !== emisionEnPrimerPago
+        ) || cambioImporteBase || cambioMontoPrimerRecibo;
         const recibos = regenerarRecibosPendientes({
             recibosActuales: Array.isArray(body.recibos) ? body.recibos : [],
             primaTotal,
@@ -4527,15 +4690,25 @@ const calcularVistaPreviaPoliza = async (req, res) => {
             primerPago: body.primerPago,
             montoAbono: body.montoAbono,
             primaNeta,
+            recargos: desglose.recargo,
             otrosServiciosContratados: otrosServicios,
             gastosExpedicion: derechoEmision,
-            emisionEnPrimerPago: body.forzarDerechoPrimerPago === true
-                || body.emisionEnPrimerPago === true,
+            emisionEnPrimerPago,
+            recalcularPagoNeto,
             forzarRecalculo: body.forzarRecalculo === true
         });
         const recibosPrevisualizados = body.montoPrimerReciboManual !== undefined
             && body.montoPrimerReciboManual !== null
-            ? reestructurarRecibosPorPrimerMonto(recibos, primaTotal, Number(body.montoPrimerReciboManual))
+            ? reestructurarRecibosPorPrimerMonto(recibos, primaTotal, Number(body.montoPrimerReciboManual), {
+                primaNeta,
+                otrosServiciosContratados: otrosServicios,
+                gastosExpedicion: derechoEmision,
+                recargos: desglose.recargo,
+                montoAbono: body.montoAbono,
+                primerPago: body.primerPago,
+                emisionEnPrimerPago,
+                recalcularPagoNeto
+            })
             : recibos;
         const analisisImportes = analizarImportesRecibosP1(recibosPrevisualizados, primaTotal);
         const resumenFinanciero = {
@@ -7778,10 +7951,29 @@ const renovarPolizaManual = async (req, res) => {
                 duracionMeses: nuevaPoliza.duracionMeses,
                 primaNeta: nuevaPoliza.primaNeta,
                 otrosServiciosContratados: nuevaPoliza.otrosServiciosContratados,
+                recargos: nuevaPoliza.recargoPagoFraccionado,
                 gastosExpedicion: nuevaPoliza.gastosExpedicion,
                 emisionEnPrimerPago: nuevaPoliza.emisionEnPrimerPago
             }
         );
+        if (req.body.montoPrimerReciboManual !== undefined
+            && req.body.montoPrimerReciboManual !== null) {
+            nuevaPoliza.recibos = reestructurarRecibosPorPrimerMonto(
+                nuevaPoliza.recibos,
+                nuevaPoliza.primaTotal,
+                Number(req.body.montoPrimerReciboManual),
+                {
+                    primaNeta: nuevaPoliza.primaNeta,
+                    otrosServiciosContratados: nuevaPoliza.otrosServiciosContratados,
+                    gastosExpedicion: nuevaPoliza.gastosExpedicion,
+                    recargos: nuevaPoliza.recargoPagoFraccionado,
+                    montoAbono: nuevaPoliza.montoAbono,
+                    primerPago: nuevaPoliza.primerPago,
+                    emisionEnPrimerPago: nuevaPoliza.emisionEnPrimerPago,
+                    recalcularPagoNeto: true
+                }
+            );
+        }
         const errorImportes = validarImportesRecibos(nuevaPoliza.recibos, nuevaPoliza.primaTotal);
         if (errorImportes) {
             return res.status(400).json({ error: errorImportes });
@@ -8260,8 +8452,27 @@ const renovarPoliza = async (req, res) => {
             otrosServiciosContratados: nuevaPoliza.otrosServiciosContratados,
             gastosExpedicion: nuevaPoliza.gastosExpedicion,
             emisionEnPrimerPago: nuevaPoliza.emisionEnPrimerPago,
+            recalcularPagoNeto: true,
             forzarRecalculo: true
         });
+        if (req.body.montoPrimerReciboManual !== undefined
+            && req.body.montoPrimerReciboManual !== null) {
+            nuevaPoliza.recibos = reestructurarRecibosPorPrimerMonto(
+                nuevaPoliza.recibos,
+                nuevaPoliza.primaTotal,
+                Number(req.body.montoPrimerReciboManual),
+                {
+                    primaNeta: nuevaPoliza.primaNeta,
+                    otrosServiciosContratados: nuevaPoliza.otrosServiciosContratados,
+                    gastosExpedicion: nuevaPoliza.gastosExpedicion,
+                    recargos: nuevaPoliza.recargoPagoFraccionado,
+                    montoAbono: nuevaPoliza.montoAbono,
+                    primerPago: nuevaPoliza.primerPago,
+                    emisionEnPrimerPago: nuevaPoliza.emisionEnPrimerPago,
+                    recalcularPagoNeto: true
+                }
+            );
+        }
         if (nuevaPoliza.primaTotal > 0) {
             const errorImportes = validarImportesRecibos(nuevaPoliza.recibos, nuevaPoliza.primaTotal);
             if (errorImportes) {

@@ -10885,6 +10885,8 @@ Fecha de firma: {{FECHA}}`;
         pagoInicial,
         montoAbono,
         gastosExpedicion,
+        montoPrimerReciboManual = null,
+        iva,
         emisionEnPrimerPago = false,
         tipoPago,
         duracionMeses,
@@ -10904,9 +10906,36 @@ Fecha de firma: {{FECHA}}`;
         const subtotalPoliza = costoInicial / 1.16;
         const recargosTotales = subtotalPoliza - primaNetaCobrable - gastosExpedicionNumericos;
         const recibosActuales = Array.isArray(poliza?.recibos) ? poliza.recibos : [];
+        const valoresActuales = [
+            [costoInicial, poliza?.primaTotal],
+            [primaNetaNumerica, poliza?.primaNeta],
+            [gastosExpedicionNumericos, poliza?.gastosExpedicion],
+            [recargosTotales, poliza?.recargoPagoFraccionado],
+            [Number(otrosServiciosContratados) || 0, poliza?.otrosServiciosContratados],
+            [Number(montoAbono) || 0, poliza?.montoAbono],
+            [Number(pagoInicial) || 0, poliza?.primerPago],
+            ...(iva !== undefined ? [[Number(iva) || 0, poliza?.iva]] : [])
+        ];
+        const cambioImporteBase = valoresActuales.some(([nuevo, actual]) =>
+            actual !== undefined && Math.round(Number(nuevo) * 100) !== Math.round(Number(actual) * 100)
+        );
+        const primerReciboActual = recibosActuales.find(recibo =>
+            /^REC-1$/i.test(String(recibo.numeroRecibo || ''))
+        ) || recibosActuales[0];
+        const cambioMontoPrimerRecibo = montoPrimerReciboManual !== null
+            && montoPrimerReciboManual !== undefined
+            && Math.round(Number(montoPrimerReciboManual) * 100)
+                !== Math.round((Number(primerReciboActual?.montoRecibo) || 0) * 100);
+        const recalcularPagoNeto = Boolean(poliza) && (
+            emisionEnPrimerPago !== (poliza.emisionEnPrimerPago === true)
+            || cambioImporteBase
+            || cambioMontoPrimerRecibo
+        );
         const recibosPagadosActuales = recibosActuales.filter(recibo =>
             recibo.liquidadoConAjuste === true
-                || String(recibo.estadoRecibo || recibo.estado || '').toLowerCase() === 'pagado'
+                || ['pagado', 'pagado_completo'].includes(
+                    String(recibo.estadoRecibo || recibo.estado || '').toLowerCase()
+                )
         ).length;
         const diferenciaImportesManuales = Number(pagoInicial)
             + Number(montoAbono) * (totalCuotas - 1)
@@ -10924,16 +10953,6 @@ Fecha de firma: {{FECHA}}`;
         const recalcularDesdeDesglose = recibosPagadosActuales === 0
             && totalCuotas > 1
             && !usarImportesManuales;
-        const pagosNetosDistribuidos = calcularPagosNetosConAbonosManuales({
-            primaNeta: primaNetaNumerica,
-            otrosServiciosContratados: otrosServiciosNumericos,
-            primaTotal: costoInicial,
-            gastosExpedicion: gastosExpedicionNumericos,
-            montoAbono: recalcularDesdeDesglose ? 0 : montoAbono,
-            primerPago: pagoInicial,
-            emisionEnPrimerPago,
-            cantidadRecibos: totalCuotas
-        });
         let montosPlan = calcularMontosRecibos({
             primaTotal: costoInicial,
             primaNeta: primaNetaNumerica,
@@ -10948,6 +10967,16 @@ Fecha de firma: {{FECHA}}`;
         if (usarImportesManuales) {
             montosPlan = importesManuales.map(importe => importe / 100);
         }
+        const pagosNetosDistribuidos = calcularPagosNetosConAbonosManuales({
+            primaNeta: primaNetaNumerica,
+            otrosServiciosContratados: otrosServiciosNumericos,
+            primaTotal: costoInicial,
+            gastosExpedicion: gastosExpedicionNumericos,
+            montoAbono: recalcularDesdeDesglose ? 0 : montoAbono,
+            primerPago: pagoInicial,
+            emisionEnPrimerPago,
+            cantidadRecibos: totalCuotas
+        });
         const recibosOrigenPorIndice = [];
         for (let indicePlan = 0; indicePlan < totalCuotas; indicePlan += 1) {
             recibosOrigenPorIndice[indicePlan] = recibosActuales.find(recibo => {
@@ -10963,9 +10992,8 @@ Fecha de firma: {{FECHA}}`;
                 && recibo?.montoPagoNeto !== '')
             .map(recibo => Number(recibo?.montoPagoNeto))
             .filter(monto => Number.isFinite(monto) && monto >= 0);
-        const conservarDistribucionPagoNeto = new Set(
-            montosNetosExistentes.map(monto => Math.round(monto * 100))
-        ).size > 1;
+        const conservarDistribucionPagoNeto = !recalcularPagoNeto
+            && new Set(montosNetosExistentes.map(monto => Math.round(monto * 100))).size > 1;
         const recibos = Array.from({ length: totalCuotas }, (_, indicePlan) => {
             const reciboActual = recibosOrigenPorIndice[indicePlan];
             const montoRecibo = montosPlan[indicePlan];
@@ -11037,7 +11065,7 @@ Fecha de firma: {{FECHA}}`;
                     montoDisponibleCentavos,
                     (indice, monto) => { recibos[indice].montoRecibo = monto; }
                 );
-                if (!conservarDistribucionPagoNeto) {
+                if (!conservarDistribucionPagoNeto && !recalcularPagoNeto) {
                     const montoNetoDisponibleCentavos = Math.round(
                         pagosNetosDistribuidos.reduce((total, monto) => total + (Number(monto) || 0), 0) * 100
                     ) - montoNetoBloqueadoCentavos;
@@ -11856,6 +11884,7 @@ Fecha de firma: {{FECHA}}`;
                                 primaNeta: nuevaPrimaNeta,
                                 otrosServicios: nuevosOtrosServicios,
                                 recargo: parseFloat(document.getElementById('poliza-recargo-fraccionado').value) || 0,
+                                iva: parseFloat(document.getElementById('poliza-iva').value) || 0,
                                 derechoEmision: nuevoGastosExpedicion,
                                 tipoPago: nuevoTipoPago,
                                 duracionMeses: nuevaDuracionMeses,
@@ -11863,6 +11892,17 @@ Fecha de firma: {{FECHA}}`;
                                 primerPago: nuevoPagoInicial,
                                 montoAbono: nuevoMontoAbono,
                                 forzarDerechoPrimerPago: document.getElementById('emisionEnPrimerPago').checked,
+                                emisionEnPrimerPagoActual: poliza?.emisionEnPrimerPago === true,
+                                valoresFinancierosActuales: poliza ? {
+                                    primaTotal: poliza.primaTotal,
+                                    primaNeta: poliza.primaNeta,
+                                    gastosExpedicion: poliza.gastosExpedicion,
+                                    recargos: poliza.recargoPagoFraccionado,
+                                    iva: poliza.iva,
+                                    otrosServiciosContratados: poliza.otrosServiciosContratados,
+                                    montoAbono: poliza.montoAbono,
+                                    primerPago: poliza.primerPago
+                                } : {},
                                 recibos: Array.isArray(poliza?.recibos) ? poliza.recibos : [],
                                 ...(montoPrimerReciboManual !== null ? { montoPrimerReciboManual } : {}),
                                 forzarRecalculo: document.getElementById('poliza-forzar-recalculo')?.checked === true
@@ -15397,6 +15437,8 @@ Fecha de firma: {{FECHA}}`;
                                     primaTotal: nuevoCostoTotal,
                                     primaNeta: nuevaPrimaNeta,
                                     otrosServicios: nuevosOtrosServicios,
+                                    recargo: parseFloat(document.getElementById('poliza-recargo-fraccionado').value) || 0,
+                                    iva: parseFloat(document.getElementById('poliza-iva').value) || 0,
                                     derechoEmision: nuevoGastosExpedicion,
                                     tipoPago: nuevoTipoPago,
                                     duracionMeses: Number(document.getElementById('duracionMeses').value) || 12,
@@ -15404,6 +15446,17 @@ Fecha de firma: {{FECHA}}`;
                                     primerPago: nuevoPagoInicial,
                                     montoAbono: nuevoMontoAbono,
                                     forzarDerechoPrimerPago: document.getElementById('emisionEnPrimerPago').checked,
+                                    emisionEnPrimerPagoActual: poliza.emisionEnPrimerPago === true,
+                                    valoresFinancierosActuales: {
+                                        primaTotal: poliza.primaTotal,
+                                        primaNeta: poliza.primaNeta,
+                                        gastosExpedicion: poliza.gastosExpedicion,
+                                        recargos: poliza.recargoPagoFraccionado,
+                                        iva: poliza.iva,
+                                        otrosServiciosContratados: poliza.otrosServiciosContratados,
+                                        montoAbono: poliza.montoAbono,
+                                        primerPago: poliza.primerPago
+                                    },
                                     recibos: Array.isArray(poliza.recibos) ? poliza.recibos : [],
                                     forzarRecalculo: false
                                 })

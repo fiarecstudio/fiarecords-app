@@ -185,27 +185,60 @@ function calcularPagosNetosConAbonosManuales({
     otrosServiciosContratados,
     primaTotal,
     gastosExpedicion,
+    recargos,
     montoAbono,
+    primerPago,
     emisionEnPrimerPago,
-    numeroPagos
+    numeroPagos,
+    montosRecibo
 }) {
     const netPayableCents = toCents(primaNeta) + toCents(otrosServiciosContratados);
     const count = Math.max(1, Number(numeroPagos) || 1);
-    const abonoCents = toCents(montoAbono);
-    if (abonoCents <= 0) return calcularPagosNetosDistribuidos(fromCents(netPayableCents), count);
-
     const expensesCents = toCents(gastosExpedicion);
-    const installmentSubtotalCents = Math.round(abonoCents / 1.16);
     const totalSubtotalCents = Math.round(toCents(primaTotal) / 1.16);
-    const surchargesCents = totalSubtotalCents - netPayableCents - expensesCents;
+    if (!Array.isArray(montosRecibo) && !Number.isFinite(Number(primaTotal))) {
+        return calcularPagosNetosDistribuidos(fromCents(netPayableCents), count);
+    }
+
+    const grossPaymentsCents = Array.isArray(montosRecibo) && montosRecibo.length === count
+        ? montosRecibo.map(toCents)
+        : calcularMontosRecibos({
+            primaTotal,
+            primaNeta,
+            otrosServiciosContratados,
+            recargos,
+            gastosExpedicion,
+            montoAbono,
+            primerPago,
+            emisionEnPrimerPago,
+            numeroPagos: count
+        }).map(toCents);
+    const surchargesCents = recargos === undefined
+        ? totalSubtotalCents - netPayableCents - expensesCents
+        : toCents(recargos);
     const baseTotalCents = netPayableCents + surchargesCents;
-    const expensePerInstallmentCents = emisionEnPrimerPago ? 0 : expensesCents / count;
-    const installmentBaseCents = installmentSubtotalCents - expensePerInstallmentCents;
     const netRatio = baseTotalCents > 0 ? netPayableCents / baseTotalCents : 1;
-    const subsequentNetCents = Math.max(0, Math.round(installmentBaseCents * netRatio));
-    const firstNetCents = Math.max(0, netPayableCents - subsequentNetCents * (count - 1));
-    return Array.from({ length: count }, (_, index) =>
-        fromCents(index === 0 ? firstNetCents : subsequentNetCents));
+    const expensesByInstallment = emisionEnPrimerPago
+        ? [expensesCents, ...Array(count - 1).fill(0)]
+        : distribuirCentavos(expensesCents, count);
+    const netAmountsCents = grossPaymentsCents.map((grossCents, index) => Math.max(
+        0,
+        Math.round((Math.round(grossCents / 1.16) - expensesByInstallment[index]) * netRatio)
+    ));
+    let roundingDifference = netPayableCents
+        - netAmountsCents.reduce((total, amount) => total + amount, 0);
+
+    if (roundingDifference >= 0) {
+        netAmountsCents[0] += roundingDifference;
+    } else {
+        for (let index = 0; index < netAmountsCents.length && roundingDifference < 0; index += 1) {
+            const adjustment = Math.min(netAmountsCents[index], -roundingDifference);
+            netAmountsCents[index] -= adjustment;
+            roundingDifference += adjustment;
+        }
+    }
+
+    return netAmountsCents.map(fromCents);
 }
 
 function calcularMontosRecibos({
