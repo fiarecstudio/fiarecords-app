@@ -18881,11 +18881,11 @@ Fecha de firma: {{FECHA}}`;
                 };
                 const agregarArchivoComprobante = archivo => {
                     if (archivo.size > 5 * 1024 * 1024) {
-                        showToast(`El archivo ${archivo.name} excede 5 MB y no se adjuntó a Drive.`, 'warning');
+                        if (statusAutoFill) statusAutoFill.textContent = `El archivo ${archivo.name} excede 5 MB y no se adjuntó a Drive.`;
                         return false;
                     }
                     if (!['application/pdf', 'image/jpeg', 'image/png', 'application/xml', 'text/xml'].includes(archivo.type)) {
-                        showToast(`El archivo ${archivo.name} debe ser PDF, PNG, JPEG o XML para archivarse.`, 'warning');
+                        if (statusAutoFill) statusAutoFill.textContent = `El archivo ${archivo.name} debe ser PDF, PNG, JPEG o XML para archivarse.`;
                         return false;
                     }
                     const duplicado = archivosSeleccionados.some(item =>
@@ -18893,7 +18893,7 @@ Fecha de firma: {{FECHA}}`;
                     );
                     if (duplicado) return false;
                     if (archivosSeleccionados.length >= 10) {
-                        showToast('Se permiten hasta 10 archivos por pago.', 'warning');
+                        if (statusAutoFill) statusAutoFill.textContent = 'Se permiten hasta 10 archivos por pago.';
                         return false;
                     }
                     archivosSeleccionados.push(archivo);
@@ -18917,11 +18917,11 @@ Fecha de firma: {{FECHA}}`;
                 const analizarComprobante = async archivo => {
                     const tiposPermitidos = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
                     if (!tiposPermitidos.includes(archivo.type)) {
-                        showToast('El comprobante debe ser PDF, JPG, PNG o WEBP.', 'warning');
+                        if (statusAutoFill) statusAutoFill.textContent = 'El comprobante debe ser PDF, JPG, PNG o WEBP.';
                         return;
                     }
                     if (archivo.size > 10 * 1024 * 1024) {
-                        showToast('El comprobante no debe exceder 10 MB.', 'warning');
+                        if (statusAutoFill) statusAutoFill.textContent = 'El comprobante no debe exceder 10 MB.';
                         return;
                     }
                     if (!valoresInicialesAutocompletado) {
@@ -18975,8 +18975,7 @@ Fecha de firma: {{FECHA}}`;
                         }
                         if (statusAutoFill) statusAutoFill.textContent = 'Datos extraídos; revísalos antes de registrar el pago.';
                     } catch (error) {
-                        if (statusAutoFill) statusAutoFill.textContent = '';
-                        showToast(error.message || 'No se pudo analizar el comprobante.', 'error');
+                        if (statusAutoFill) statusAutoFill.textContent = error.message || 'No se pudo analizar el comprobante.';
                     } finally {
                         if (botonConfirmar) botonConfirmar.disabled = false;
                     }
@@ -18988,22 +18987,98 @@ Fecha de firma: {{FECHA}}`;
                         if (['application/pdf', 'image/jpeg', 'image/png'].includes(archivo.type)) {
                             agregarArchivoComprobante(archivo);
                         } else if (archivo.type === 'image/webp') {
-                            showToast('WEBP se usará solo para OCR; no se archiva en Google Drive.', 'info');
+                            if (statusAutoFill) statusAutoFill.textContent = 'WEBP se usará solo para OCR; no se archiva en Google Drive.';
                         }
                         analizarComprobante(archivo);
                     }
                 });
                 popup.querySelector('#pago-comprobante-autofill-clear')?.addEventListener('click', limpiarAutoFill);
+                const crearNombreComprobantePegado = (archivo, indice) => {
+                    const nombreOriginal = String(archivo.name || '').trim();
+                    const nombreGenerico = /^(?:image\.(?:png|jpe?g)|blob|clipboard(?:[-_ ]?\d*)?|captura(?:[-_ ]?\d*)?)$/i.test(nombreOriginal);
+                    if (nombreOriginal && !nombreGenerico && nombreOriginal !== 'Untitled') return archivo;
+
+                    const tipo = archivo.type || 'application/octet-stream';
+                    const extension = tipo === 'application/pdf'
+                        ? 'pdf'
+                        : tipo === 'image/jpeg'
+                            ? 'jpg'
+                            : tipo === 'image/png'
+                                ? 'png'
+                                : tipo === 'image/webp'
+                                    ? 'webp'
+                                    : 'bin';
+                    const fecha = new Date();
+                    const sello = [
+                        fecha.getFullYear(),
+                        String(fecha.getMonth() + 1).padStart(2, '0'),
+                        String(fecha.getDate()).padStart(2, '0'),
+                        '_',
+                        String(fecha.getHours()).padStart(2, '0'),
+                        String(fecha.getMinutes()).padStart(2, '0'),
+                        String(fecha.getSeconds()).padStart(2, '0')
+                    ].join('');
+                    const nombre = `comprobante_pegado_${sello}${indice ? `_${indice + 1}` : ''}.${extension}`;
+                    return new File([archivo], nombre, {
+                        type: tipo,
+                        lastModified: Number.isFinite(archivo.lastModified) ? archivo.lastModified : fecha.getTime()
+                    });
+                };
+                const procesarArchivosComprobantePegados = archivos => {
+                    const archivosValidos = Array.from(archivos || []).filter(archivo =>
+                        archivo && (archivo.type || archivo.size > 0)
+                    );
+                    if (!archivosValidos.length) return false;
+
+                    archivosValidos.forEach((archivoOriginal, indice) => {
+                        const tipoReal = archivoOriginal.type || 'application/octet-stream';
+                        const archivo = crearNombreComprobantePegado(
+                            tipoReal === archivoOriginal.type
+                                ? archivoOriginal
+                                : new File([archivoOriginal], archivoOriginal.name || '', { type: tipoReal }),
+                            indice
+                        );
+
+                        if (['application/pdf', 'image/jpeg', 'image/png', 'application/xml', 'text/xml'].includes(archivo.type)) {
+                            const agregado = agregarArchivoComprobante(archivo);
+                            if (agregado) {
+                                if (statusAutoFill) statusAutoFill.textContent = 'Comprobante pegado listo para guardarse en Drive.';
+                            }
+                        } else if (archivo.type === 'image/webp') {
+                            if (statusAutoFill) statusAutoFill.textContent = 'WEBP se usará solo para OCR; no se archiva en Google Drive.';
+                        } else {
+                            if (statusAutoFill) statusAutoFill.textContent = `El archivo ${archivo.name} debe ser PDF, PNG, JPEG o XML para archivarse.`;
+                        }
+                        if (['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(archivo.type)) {
+                            analizarComprobante(archivo);
+                        }
+                    });
+                    return true;
+                };
                 popup.addEventListener('paste', event => {
                     const items = Array.from(event.clipboardData?.items || []);
-                    const itemImagen = items.find(item =>
-                        item.kind === 'file' && ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].includes(item.type)
-                    );
-                    if (!itemImagen) return;
-                    const archivo = itemImagen.getAsFile();
-                    if (!archivo) return;
+                    const archivos = items
+                        .filter(item => item.kind === 'file')
+                        .map(item => {
+                            const archivo = item.getAsFile();
+                            if (archivo && !archivo.type && item.type) {
+                                return new File([archivo], archivo.name || '', {
+                                    type: item.type,
+                                    lastModified: archivo.lastModified
+                                });
+                            }
+                            return archivo;
+                        })
+                        .filter(Boolean);
+                    if (!archivos.length) return;
                     event.preventDefault();
-                    analizarComprobante(archivo);
+                    procesarArchivosComprobantePegados(archivos);
+                });
+                popup.addEventListener('drop', event => {
+                    const archivos = Array.from(event.dataTransfer?.files || []);
+                    if (!archivos.length) return;
+                    event.preventDefault();
+                    procesarArchivosComprobantePegados(archivos);
                 });
                 popup.addEventListener('click', event => {
                     if (!event.target.closest('[data-copiar-referencia-modal]')) return;
